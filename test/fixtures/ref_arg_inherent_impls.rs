@@ -23,6 +23,10 @@ impl<'a, T: ?Sized> Split<Ptr<'a, T>> {
     pub fn via_immutable(self) -> usize { self.mid + 100 }
 }
 
+fn by_param(v: &Vec<u8>) -> usize {
+    W(v).n()
+}
+
 fn main() {
     let x = 5u8;
     let a = W(&x);
@@ -36,4 +40,12 @@ fn main() {
     let mut m = [0u8; 2];
     let s3 = Split { source: &mut m[..], mid: 3 };
     println!("{} {} {}", s1.via_immutable(), s2.via_immutable(), s3.via_mutable());
+    // A reference to a `Vec` takes the reference's impl, written `W(&v)`, through a binding
+    // of a reference, or through a binding of such a receiver.
+    let v = vec![1u8, 2];
+    let r = &v;
+    let w = W(&v);
+    println!("{} {} {} {} {}", W(&v).n(), W(v.clone()).n(), W(r).n(), w.n(), by_param(&v));
+    let s4 = Split { source: &v, mid: 4 };
+    println!("{}", s4.via_immutable());
 }

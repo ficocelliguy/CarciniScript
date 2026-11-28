@@ -143,6 +143,9 @@ pub struct Method {
     /// U> PartialEq<U> for Sp<T>`, `C` and `D` of `impl<A, B, C, D> Equivalent<(C, D)> for (A,
     /// B)`): fresh at each call.
     pub trait_params: Vec<String>,
+    /// The method's own type parameters bounded `SliceIndex<[T]>`, with `T` (see
+    /// `FnSig::slice_outputs`).
+    pub slice_outputs: Vec<(String, Ty)>,
 }
 
 impl Method {

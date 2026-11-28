@@ -224,6 +224,10 @@ pub struct Types {
     pub dyn_nums: HashMap<(usize, usize), String>,
     /// Method calls that go to one of several impls of a generic trait: the method's key.
     pub method_keys: HashMap<(usize, usize), String>,
+    /// `Box::new(x).f()` / `b.f()` with `b: Box<X>` where `f`'s trait has an impl for `Box<T>`
+    /// of its own: the wrappers around the receiver's value (`box`, `rc`, `arc`), innermost
+    /// first, for a call through `κσ.$wrapT(..)`'s class (the box is erased).
+    pub box_recvs: HashMap<(usize, usize), Vec<&'static str>>,
     /// `a == b` / `a < b` that a `T: PartialEq<R>` / `PartialOrd<R>` bound with `R` another type
     /// allowed (`κσ.$eqTo` / `$pcmpTo`: `a`'s own impl when `b` isn't of its class).
     pub bound_cmps: std::collections::HashSet<(usize, usize)>,
@@ -327,6 +331,9 @@ pub struct FnSig {
     /// The slot shape of each parameter written as a tuple holding such a `&mut T` (`t: (usize,
     /// &mut i32)`, `t: &mut (usize, &mut i32)`): a tuple literal argument keeps its slots.
     tuple_slot_params: Vec<Option<slots::SlotShape>>,
+    /// Type parameters bounded `SliceIndex<[T]>` (no `Output = ..`), with `T`: a call's
+    /// `I::Output` is `T` for an index and `[T]` for a range.
+    pub slice_outputs: Vec<(String, Ty)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -493,6 +500,7 @@ impl<'a> Checker<'a> {
             ret_slot: None,
             pending_cell_args: Vec::new(),
             method_keys: Default::default(),
+            box_recvs: Default::default(),
             bound_cmps: Default::default(),
             derefs: Default::default(),
             deref_steps: Default::default(),
@@ -552,6 +560,7 @@ impl<'a> Checker<'a> {
             cmp_args: HashMap::new(),
             lenient_projs: Default::default(),
             slice_index_params: HashMap::new(),
+            pending_slice_outputs: Vec::new(),
             pending_projections: Vec::new(),
             pending_trait_args: Vec::new(),
             bound_arg_calls: Vec::new(),
@@ -623,6 +632,7 @@ impl<'a> Checker<'a> {
                     })
                     .collect();
                 bound_args.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+                let slice_outputs = self.slice_outputs_of(None);
                 self.leave_generics();
                 let ref_params = f
                     .param_list()
@@ -666,6 +676,7 @@ impl<'a> Checker<'a> {
                     ret_slot,
                     opt_slot_params,
                     tuple_slot_params,
+                    slice_outputs,
                 };
                 if self
                     .fns
@@ -861,6 +872,7 @@ pub fn check(
     let self_assoc_dicts = std::mem::take(&mut c.self_assoc_dicts);
     let elem_methods = std::mem::take(&mut c.elem_methods);
     let method_keys = std::mem::take(&mut c.method_keys);
+    let box_recvs = std::mem::take(&mut c.box_recvs);
     let bound_cmps = std::mem::take(&mut c.bound_cmps);
     let derefs = std::mem::take(&mut c.derefs);
     let deref_steps = std::mem::take(&mut c.deref_steps);
@@ -926,6 +938,7 @@ pub fn check(
             elem_methods,
             dyn_nums,
             method_keys,
+            box_recvs,
             bound_cmps,
             derefs,
             deref_steps,
@@ -1162,6 +1175,7 @@ struct Checker<'a> {
     /// after the call's arguments are inferred (a slot-valued call, `o.unwrap()`).
     pending_cell_args: Vec<ast::Expr>,
     method_keys: HashMap<(usize, usize), String>,
+    box_recvs: HashMap<(usize, usize), Vec<&'static str>>,
     bound_cmps: std::collections::HashSet<(usize, usize)>,
     derefs: HashMap<(usize, usize), (bool, Ty)>,
     deref_steps: HashMap<(usize, usize), Vec<bool>>,
@@ -1290,6 +1304,9 @@ struct Checker<'a> {
     /// `I: SliceIndex<[T]>` (`Output = O` when written): `T`, and `O`; `I::Output` is unchecked.
     /// (`I: SliceIndex<str>`: `str` for both.)
     pub(super) slice_index_params: HashMap<String, (Ty, Option<Ty>)>,
+    /// Calls' `I::Output` of an `I: SliceIndex<[T]>` waiting for `I`: (`I`'s variable, `T`, the
+    /// output's variable). See `resolve_slice_outputs`.
+    pub(super) pending_slice_outputs: Vec<(Ty, Ty, Ty)>,
     /// Generic calls' projections waiting for their type argument: (`S`'s variable, trait,
     /// associated type, the projection's variable).
     pub(super) pending_projections: Vec<(Ty, String, String, Ty)>,
@@ -2117,6 +2134,13 @@ impl<'a> Checker<'a> {
                     None => Ty::Unit,
                 };
                 Ty::Future(Box::new(out))
+            }
+            // `x: impl Tr` naming the file's trait: an anonymous type parameter too, so its class
+            // can be handed on (`impl_arg_params`).
+            ast::Type::ImplTraitType(_)
+                if self.generics.contains_key(&generic::impl_arg_key(t)) =>
+            {
+                self.generics[&generic::impl_arg_key(t)].clone()
             }
             ast::Type::ImplTraitType(_) | ast::Type::DynTraitType(_)
                 if self.user_trait_type(t).is_some() =>
@@ -5532,9 +5556,16 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // `&mut v[a..b]`: a view of that part of `v`.
+                // (Also with a range value, `&mut v[r]`.)
                 if r.mut_token().is_some()
                     && let ast::Expr::IndexExpr(ix) = strip_parens(&inner)
-                    && matches!(ix.index(), Some(ast::Expr::RangeExpr(_)))
+                    && (matches!(ix.index(), Some(ast::Expr::RangeExpr(_)))
+                        || ix.index().is_some_and(|i| {
+                            matches!(
+                                self.raw.get(&self.range(i.syntax())).map(|t| self.shallow(t)),
+                                Some(Ty::Range(..))
+                            )
+                        }))
                 {
                     let base = ix
                         .base()
@@ -5791,7 +5822,13 @@ impl<'a> Checker<'a> {
                 }
             }
             ast::Expr::CallExpr(c) => self.call(c, expected),
-            ast::Expr::MethodCallExpr(m) => self.method(m, expected),
+            ast::Expr::MethodCallExpr(m) => {
+                let t = self.method(m, expected);
+                if !self.pending_slice_outputs.is_empty() {
+                    self.resolve_slice_outputs(false);
+                }
+                t
+            }
             ast::Expr::FieldExpr(f) => {
                 let Some(recv) = f.expr() else {
                     return Ty::Unknown;
@@ -6226,9 +6263,9 @@ impl<'a> Checker<'a> {
                 };
             }
             if let Some(sig) = self.fns.get(name.text()) {
-                let (is_async, tps) = (sig.is_async, sig.type_params.clone());
+                let (is_async, tps, sos) = (sig.is_async, sig.type_params.clone(), sig.slice_outputs.clone());
                 let (params, ret) = (fn_value_params(sig), sig.ret.clone());
-                let (params, ret) = self.instantiate(p.syntax(), &tps, &params, &ret, &[]);
+                let (params, ret) = self.instantiate(p.syntax(), &tps, &params, &ret, &[], &sos);
                 let ret = if is_async {
                     Ty::Future(Box::new(ret))
                 } else {
@@ -6289,9 +6326,9 @@ impl<'a> Checker<'a> {
                 return t;
             }
             if let Some(sig) = self.fns.get(single) {
-                let (is_async, tps) = (sig.is_async, sig.type_params.clone());
+                let (is_async, tps, sos) = (sig.is_async, sig.type_params.clone(), sig.slice_outputs.clone());
                 let (params, ret) = (fn_value_params(sig), sig.ret.clone());
-                let (params, ret) = self.instantiate(p.syntax(), &tps, &params, &ret, &[]);
+                let (params, ret) = self.instantiate(p.syntax(), &tps, &params, &ret, &[], &sos);
                 let ret = if is_async {
                     Ty::Future(Box::new(ret))
                 } else {
@@ -8040,6 +8077,7 @@ impl<'a> Checker<'a> {
         let type_params = sig.type_params.clone();
         let ref_params_raw = sig.ref_params.clone();
         let bound_args = sig.bound_args.clone();
+        let slice_outputs = sig.slice_outputs.clone();
         let (params, ret) = if type_params.is_empty() {
             (params, ret)
         } else {
@@ -8051,7 +8089,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .filter_map(|g| self.generic_arg_ty(g))
                 .collect();
-            let inst = self.instantiate(c.syntax(), &type_params, &params, &ret, &turbofish);
+            let inst = self.instantiate(c.syntax(), &type_params, &params, &ret, &turbofish, &slice_outputs);
             // `S: Store<T>`: `T` follows from `S`'s impl of `Store`, once `S` is known.
             if !bound_args.is_empty() {
                 let m: HashMap<String, Ty> = type_params
@@ -8516,6 +8554,8 @@ impl<'a> Checker<'a> {
             return Ty::Bool;
         }
         let mut rt = self.infer(&recv, None);
+        // (`Box::new(1u8).name()` with `impl<T: Name> Name for Box<T>`: the box's impl.)
+        self.note_box_recv(m, &recv, &method);
         // `v.as_mut_ptr().add(1)`, `p.add(1).read()`: a method of the pointer the receiver made.
         if let ast::Expr::MethodCallExpr(rm) = strip_parens(&recv)
             && self.ptr_made(&rm)
@@ -11764,8 +11804,27 @@ impl Checker<'_> {
                     None => i += 1,
                 }
             }
+            // (`impl IndexMut<Range<usize>>`'s `&mut self.data[r]`: a view of that part, as
+            // `&mut v[a..b]` is, not a cell.)
+            let range_index = imp
+                .trait_()
+                .and_then(|t| match t {
+                    ast::Type::PathType(p) => p.path()?.segment()?.generic_arg_list(),
+                    _ => None,
+                })
+                .and_then(|l| l.generic_args().next())
+                .is_some_and(|g| match g {
+                    ast::GenericArg::TypeArg(ta) => matches!(ta.ty(), Some(ast::Type::PathType(p))
+                        if p.path().and_then(|p| p.segment()).and_then(|s| s.name_ref())
+                            .is_some_and(|n| n.text().starts_with("Range"))),
+                    _ => false,
+                });
             for e in results {
                 match strip_parens(&e) {
+                    ast::Expr::RefExpr(r)
+                        if r.mut_token().is_some()
+                            && matches!(r.expr().map(|x| strip_parens(&x)), Some(ast::Expr::IndexExpr(ix))
+                                if range_index || matches!(ix.index(), Some(ast::Expr::RangeExpr(_)))) => {}
                     ast::Expr::RefExpr(r) if r.mut_token().is_some() => {
                         let rr = self.range(r.syntax());
                         self.cell_returns.insert(rr);
@@ -12034,6 +12093,13 @@ impl Checker<'_> {
             self.note_wrapper_static(c, t, &trait_name, &method, &self_ty);
         }
         let local_trait = def.module.is_none();
+        // `<A as Conv<u16>>::make()` beside an `impl Conv<u8> for A`: that impl's function.
+        if !receiver
+            && !trait_args.is_empty()
+            && let Ty::Adt(n, _) = self.shallow(&self_ty)
+        {
+            self.pick_trait_arg_assoc(c, &n, &trait_name, &method, &trait_args);
+        }
         let r = self.range(c.syntax());
         // (Several impls of a generic trait for one type, `Conv<u8>` and `Conv<u16>`: the trait
         // arguments' classes pick one, as in a method call.)

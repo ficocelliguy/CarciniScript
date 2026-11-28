@@ -461,6 +461,7 @@ impl Checker<'_> {
                     opt_slot_params: vec![],
                     cell_self: false,
                     trait_params: vec![],
+                    slice_outputs: vec![],
                 });
         }
     }
@@ -689,6 +690,11 @@ impl Checker<'_> {
             self.pending_projections.push((sv, tr, a, x.clone()));
             map.insert(p, x);
         }
+        // `I::Output` of the method's own `I: SliceIndex<[T]>`: by what the index is.
+        if !m.slice_outputs.is_empty() {
+            let outs = self.slice_output_vars(&m.slice_outputs, &map);
+            map.extend(outs);
+        }
         // `impl<A, B, C, D> Equivalent<(C, D)> for (A, B)`, `impl<T: PartialEq<U>, U>
         // PartialEq<U> for Sp<T>`: impl parameters only the trait's arguments name are fresh per
         // call (unless the call is in that impl, where they're in scope).
@@ -725,6 +731,7 @@ impl Checker<'_> {
             opt_slot_params: m.opt_slot_params.clone(),
             cell_self: m.cell_self,
             trait_params: m.trait_params.clone(),
+            slice_outputs: m.slice_outputs.clone(),
         }
     }
 
@@ -936,7 +943,7 @@ impl Checker<'_> {
         // (`where String: Borrow<Q>`: a map of `String`s looked up by a `&Q`.)
         self.record_concrete_borrow_bounds(f.where_clause());
         // `x: impl Display`: an anonymous parameter of the method's, after the written ones.
-        for (name, bounds, key) in super::generic::impl_arg_params(f) {
+        for (name, bounds, key) in super::generic::impl_arg_params(f, &|n| self.is_user_trait_name(n)) {
             self.generics.insert(key, Ty::Param(name.clone()));
             self.generics.insert(name.clone(), Ty::Param(name.clone()));
             self.param_bounds.insert(name.clone(), bounds);
@@ -2167,6 +2174,46 @@ impl Checker<'_> {
                     _ => {}
                 }
             }
+            // (An associated function of a generic trait of the file, as its consts are: by the
+            // impl's trait arguments, under the key it gets below, for `<A as Conv<u16>>::make()`
+            // and a `C: Conv<u16>` bound's `C::make()`.)
+            if method.receiver.is_none()
+                && let Some(tr) = trait_name.as_deref()
+                && self.adts.traits.get(tr).is_some_and(|d| !d.type_params.is_empty())
+                && let Some(ast::Type::PathType(tp)) = imp.trait_()
+            {
+                let n = name.text().to_string();
+                let key = match self.adts.methods.get(&type_name) {
+                    Some(ms) if ms.contains_key(n.as_str()) => {
+                        let len = self
+                            .adts
+                            .method_alts
+                            .get(&format!("{type_name}::{n}"))
+                            .map_or(1, |a| a.len());
+                        format!("{n}${len}")
+                    }
+                    _ => n.clone(),
+                };
+                let targs: Vec<Ty> = tp
+                    .path()
+                    .and_then(|p| p.segment())
+                    .and_then(|s| s.generic_arg_list())
+                    .into_iter()
+                    .flat_map(|l| l.generic_args())
+                    .filter_map(|g| match g {
+                        ast::GenericArg::TypeArg(ta) => ta.ty(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(|t| self.lower_type(t))
+                    .collect();
+                self.adts
+                    .trait_arg_consts
+                    .entry((type_name.clone(), tr.to_string()))
+                    .or_default()
+                    .push((targs, n, key));
+            }
             // A generic trait's second impl for this type (`impl IntoS<u16> for Vec<u8>` after
             let foreign_cmp = matches!(trait_name.as_deref(), Some("PartialEq" | "PartialOrd"))
                 && foreign_rhs(imp, &type_name);
@@ -2526,6 +2573,7 @@ impl Checker<'_> {
             opt_slot_params,
             cell_self: false,
             trait_params: vec![],
+            slice_outputs: self.slice_outputs_of(Some(&own)),
         };
         for p in &own {
             self.generics.remove(p);
@@ -2987,6 +3035,40 @@ impl Checker<'_> {
             node,
             format!("no {what} named `{m}` found for {kind} `{adt}` in the current scope"),
         );
+    }
+
+    /// The key of `<adt as Tr<A>>::m()` among a generic trait's impls for `adt` (see
+    /// `trait_arg_consts`), by the trait arguments `targs`; recorded for codegen. None when
+    /// they don't pick one impl.
+    pub(super) fn pick_trait_arg_assoc(
+        &mut self,
+        c: &ast::CallExpr,
+        adt: &str,
+        tr: &str,
+        m: &str,
+        targs: &[Ty],
+    ) -> Option<String> {
+        if !self.adts.method_alts.contains_key(&format!("{adt}::{m}")) {
+            return None;
+        }
+        let targs: Vec<Ty> = targs.iter().map(|t| self.zonk(t)).collect();
+        let entries = self.adts.trait_arg_consts.get(&(adt.to_string(), tr.to_string()))?;
+        let mut picked: Vec<String> = entries
+            .iter()
+            .filter(|(ta, base, _)| {
+                base == m
+                    && ta.len() == targs.len()
+                    && !ta.iter().zip(&targs).any(|(a, b)| crate::adt::disjoint_args(a, b))
+            })
+            .map(|(.., key)| key.clone())
+            .collect();
+        picked.dedup();
+        let [key] = &picked[..] else {
+            return None;
+        };
+        let r = self.range(c.syntax());
+        self.method_keys.insert(r, key.clone());
+        Some(key.clone())
     }
 
     /// The key of `adt::m` among inherent impls for several instantiations, by the path's type

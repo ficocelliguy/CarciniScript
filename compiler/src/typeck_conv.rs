@@ -517,7 +517,29 @@ impl Checker<'_> {
             .clone();
         // Inherent impls for other instantiations: the one for the receiver's type arguments.
         if self.adts.inherent_alts.contains(&format!("{ty}::{method}")) {
+            let all = keys.clone();
             keys = self.alts_for_args(ty, keys, targs);
+            // (`W(&v)` with `v: Vec<u8>`: `impl<T> W<&T>`'s, not `W<Vec<T>>`'s, though the
+            // reference is erased from the type argument.)
+            let written = m
+                .receiver()
+                .map(|r| self.written_ref_targs(&r, ty, 0))
+                .unwrap_or_default();
+            if written.contains(&true) {
+                let refd: Vec<String> = all
+                    .into_iter()
+                    .filter(|k| {
+                        let r = self.adts.ref_param_args.get(&format!("{ty}::{k}"));
+                        written
+                            .iter()
+                            .enumerate()
+                            .all(|(i, w)| !*w || r.and_then(|r| r.get(i)) == Some(&true))
+                    })
+                    .collect();
+                if !refd.is_empty() {
+                    keys = self.alts_for_args(ty, refd, targs);
+                }
+            }
             // (`W(2).get()` with `impl W<i32>` and `impl W<u8>`: the literal's type isn't
             // settled yet, so rustc can't choose.)
             let mut open_lit = false;
@@ -1804,6 +1826,37 @@ impl Checker<'_> {
             .get(adt)
             .is_some_and(|v| v.iter().any(|i| i.trait_name == "IndexMut"));
         let assigned = assigned || (receiver && has_index_mut);
+        // `&mut v[1..3]`, `v[1..3][0] = x`, `v[1..3].reverse()` with `impl IndexMut<Range<..>>`:
+        // its `index_mut`, whose `&mut self.data[r]` is a view of that part (see
+        // `scan_index_mut`), so writes reach `v`.
+        if matches!(self.shallow(&one.rhs), Ty::Range(..)) {
+            let mut outer = ix.syntax().clone();
+            while let Some(p) = outer.parent().filter(|p| ast::ParenExpr::can_cast(p.kind())) {
+                outer = p;
+            }
+            let mut_ref = outer
+                .parent()
+                .and_then(ast::RefExpr::cast)
+                .is_some_and(|r| r.mut_token().is_some());
+            let mut_method = outer
+                .parent()
+                .and_then(ast::MethodCallExpr::cast)
+                .filter(|m| m.receiver().is_some_and(|r| r.syntax() == &outer))
+                .and_then(|m| m.name_ref())
+                .is_some_and(|n| crate::ty::slice_mut_method(n.text()) || n.text() == "iter_mut");
+            let rhs = self.describe(&one.rhs);
+            let index_mut = self.adts.op_impls.get(adt).and_then(|v| {
+                v.iter()
+                    .find(|i| i.trait_name == "IndexMut" && self.describe(&i.rhs) == rhs)
+                    .cloned()
+            });
+            if (assigned || mut_ref || mut_method)
+                && let Some(im) = index_mut
+            {
+                self.record_conv(ix.syntax(), Conv::Method { key: im.key.clone() });
+                return ret;
+            }
+        }
         if assigned {
             // `grid[i] = v`: `impl IndexMut<I>` for the same index type hands out the place.
             // (The `IndexMut` beside the `Index` picked: its index type, as instantiated.)

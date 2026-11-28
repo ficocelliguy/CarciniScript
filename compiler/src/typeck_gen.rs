@@ -133,6 +133,48 @@ pub(super) fn std_impl_bounds(t: &ast::Type) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `x: impl Tr` / `&impl Tr + Debug` naming a trait of the file without trait arguments: its
+/// bounds (std ones as `std_impl_bounds` takes them), for an anonymous type parameter whose
+/// class the function can hand on (`fn per(x: impl Tr) { get(x) }` with `get<T: Tr>`).
+fn user_impl_bounds(t: &ast::Type, user_trait: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
+    let ast::Type::ImplTraitType(i) = t else {
+        return None;
+    };
+    let mut out = Vec::new();
+    let mut user = false;
+    for b in i.type_bound_list()?.bounds() {
+        if b.lifetime().is_some() {
+            continue;
+        }
+        if b.question_mark_token().is_some() {
+            return None;
+        }
+        let ast::Type::PathType(p) = b.ty()? else {
+            return None;
+        };
+        let path = p.path()?;
+        if path.qualifier().is_some() {
+            return None;
+        }
+        let seg = path.segment()?;
+        if seg.generic_arg_list().is_some() || seg.parenthesized_arg_list().is_some() {
+            return None;
+        }
+        let n = seg.name_ref()?.text().to_string();
+        if user_trait(&n) {
+            user = true;
+            out.push(n);
+        } else if STD_IMPL_BOUNDS.contains(&n.as_str()) {
+            if !matches!(n.as_str(), "Send" | "Sync" | "Unpin") {
+                out.push(n);
+            }
+        } else {
+            return None;
+        }
+    }
+    user.then_some(out)
+}
+
 /// Whether a `Ty::Dyn` names std traits (`Display`, `Ord+Debug`: see `std_impl_bounds`).
 pub(super) fn is_std_dyn(tr: &str) -> bool {
     tr.split('+').all(|b| STD_IMPL_BOUNDS.contains(&b))
@@ -159,7 +201,10 @@ pub(super) fn impl_arg_key(t: &ast::Type) -> String {
 /// `x: impl Display` / `t: &impl Ord + Debug` in `f`'s parameters: an anonymous type parameter,
 /// as rustc has it, named by its bounds (`impl_Display`, then `impl_Display_2` ..), with them
 /// and its `generics` key.
-pub(super) fn impl_arg_params(f: &ast::Fn) -> Vec<(String, Vec<String>, String)> {
+pub(super) fn impl_arg_params(
+    f: &ast::Fn,
+    user_trait: &dyn Fn(&str) -> bool,
+) -> Vec<(String, Vec<String>, String)> {
     let mut out: Vec<(String, Vec<String>, String)> = Vec::new();
     for p in f.param_list().into_iter().flat_map(|l| l.params()) {
         let Some(ty) = p.ty() else { continue };
@@ -167,7 +212,8 @@ pub(super) fn impl_arg_params(f: &ast::Fn) -> Vec<(String, Vec<String>, String)>
             if !matches!(t, ast::Type::ImplTraitType(_)) {
                 continue;
             }
-            let Some(bounds) = std_impl_bounds(&t) else {
+            let Some(bounds) = std_impl_bounds(&t).or_else(|| user_impl_bounds(&t, user_trait))
+            else {
                 continue;
             };
             // (A JS name: the generated code passes a parameter's formatters as `$dbg$<name>`.)
@@ -462,6 +508,19 @@ fn str_slice_index(b: &SyntaxNode) -> bool {
         .is_some_and(|g| matches!(g, ast::GenericArg::TypeArg(t) if t.syntax().text() == "str"))
 }
 
+/// Whether the bound `b` is `SliceIndex<[T]>`.
+fn slice_slice_index(b: &SyntaxNode) -> bool {
+    use ra_ap_syntax::ast::HasGenericArgs;
+    let Some(ast::Type::PathType(p)) = ast::TypeBound::cast(b.clone()).and_then(|b| b.ty()) else {
+        return false;
+    };
+    p.path()
+        .and_then(|p| p.segment())
+        .and_then(|s| s.generic_arg_list())
+        .and_then(|l| l.generic_args().next())
+        .is_some_and(|g| matches!(g, ast::GenericArg::TypeArg(t) if matches!(t.ty(), Some(ast::Type::SliceType(_)))))
+}
+
 /// The parameter or projection a `where` predicate's subject names: `I::Item` for `I::Item`,
 /// `<I as IntoIterator>::Item` and `<I::Item as IntoIterator>::Item` alike (`I::Item::Item`).
 fn where_subject(t: &ast::Type) -> Option<String> {
@@ -717,8 +776,9 @@ impl Checker<'_> {
             for (b, bnode) in bound_names(&lists) {
                 if KNOWN_BOUNDS.contains(&b.as_str()) || self.adts.traits.contains_key(&b) {
                     bounds.push(b);
-                } else if b == "SliceIndex" && str_slice_index(&bnode) {
-                    // (`I: SliceIndex<str>`: a range into a string, see
+                } else if b == "SliceIndex" && (str_slice_index(&bnode) || slice_slice_index(&bnode)) {
+                    // (`I: SliceIndex<str>`: a range into a string; `I: SliceIndex<[T]>`: an index or a
+                    // range into a slice, see
                     // `record_slice_index_bound`.)
                 } else if report {
                     self.error(
@@ -758,7 +818,7 @@ impl Checker<'_> {
             }
         }
         // `x: impl Display`: after the written ones (no turbofish names it).
-        for (name, bounds, key) in impl_arg_params(f) {
+        for (name, bounds, key) in impl_arg_params(f, &|n| self.is_user_trait_name(n)) {
             self.generics.insert(key, Ty::Param(name.clone()));
             self.generics.insert(name.clone(), Ty::Param(name.clone()));
             self.param_bounds.insert(name.clone(), bounds.clone());
@@ -1041,6 +1101,58 @@ impl Checker<'_> {
         let r = self.range(node);
         self.slice_param_indexes.insert(r);
         Some(out.unwrap_or(Ty::Param(format!("{p}::Output"))))
+    }
+
+    /// The type parameters bounded `SliceIndex<[T]>` without `Output = ..` (of `own` only, when
+    /// given), with `T`, for a signature's `slice_outputs`.
+    pub(super) fn slice_outputs_of(&self, own: Option<&[String]>) -> Vec<(String, Ty)> {
+        let mut out: Vec<(String, Ty)> = self
+            .slice_index_params
+            .iter()
+            .filter(|(p, (elem, o))| {
+                o.is_none() && *elem != Ty::Str && own.is_none_or(|own| own.contains(p))
+            })
+            .map(|(p, (elem, _))| (p.clone(), elem.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// A call's `I::Output` variables for a signature's `slice_outputs`, given its type
+    /// parameters' instantiation `map`; settled by `resolve_slice_outputs`.
+    pub(super) fn slice_output_vars(
+        &mut self,
+        outs: &[(String, Ty)],
+        map: &HashMap<String, Ty>,
+    ) -> HashMap<String, Ty> {
+        let mut m = HashMap::new();
+        for (p, elem) in outs {
+            let Some(iv) = map.get(p).cloned() else { continue };
+            let x = self.fresh(VarKind::General);
+            self.pending_slice_outputs.push((iv, subst(elem, map), x.clone()));
+            m.insert(format!("{p}::Output"), x);
+        }
+        m
+    }
+
+    /// `I::Output` of `I: SliceIndex<[T]>` at a call: `T` for an index, `[T]` for a range.
+    pub(super) fn resolve_slice_outputs(&mut self, last: bool) {
+        for (iv, elem, x) in std::mem::take(&mut self.pending_slice_outputs) {
+            match self.shallow(&iv) {
+                Ty::Int(_) | Ty::IntLit => {
+                    self.unify(&x, &elem);
+                }
+                // (A range literal checked against a variable is an iterator here.)
+                Ty::Range(..) | Ty::Iter { .. } => {
+                    self.unify(&x, &Ty::Vec(Box::new(elem)));
+                }
+                Ty::Var(_) if self.var_kind(&iv) == Some(VarKind::Int) => {
+                    self.unify(&x, &elem);
+                }
+                Ty::Var(_) if !last => self.pending_slice_outputs.push((iv, elem, x)),
+                _ => {}
+            }
+        }
     }
 
     /// `T: From<X>`: `X`, for `T::from(x)` (and `T: Borrow<X>`, for a map lookup by `X`; only that
@@ -1389,6 +1501,7 @@ impl Checker<'_> {
         params: &[Ty],
         ret: &Ty,
         turbofish: &[Ty],
+        slice_outputs: &[(String, Ty)],
     ) -> (Vec<Ty>, Ty) {
         let mut m = HashMap::new();
         self.last_type_args.clear();
@@ -1456,6 +1569,9 @@ impl Checker<'_> {
                 .push((sv, tr, assoc.to_string(), x.clone()));
             m.insert(p.clone(), x);
         }
+        // `I::Output` of an `I: SliceIndex<[T]>`: settled by what the index is.
+        let outs = self.slice_output_vars(slice_outputs, &m);
+        m.extend(outs);
         (
             params.iter().map(|p| subst(p, &m)).collect(),
             subst(ret, &m),

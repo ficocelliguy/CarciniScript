@@ -1508,6 +1508,7 @@ impl Checker<'_> {
     /// Settle generic calls' projections (`S::Unit` of a call with `S = Square` is `Square`'s
     /// `type Unit`) whose `S` is known. `last` gives up on the rest.
     pub(super) fn resolve_projections(&mut self, last: bool) {
+        self.resolve_slice_outputs(last);
         // `S: Store<T>` with `S = Bag<String>` and `impl<T> Store<T> for Bag<T>`: `T` is
         // `String`. (Only when one impl of the trait is there to pick.)
         for (s, tr, args) in std::mem::take(&mut self.pending_trait_args) {
@@ -1580,6 +1581,11 @@ impl Checker<'_> {
     }
 
     /// `dyn Trait` / `impl Trait` naming a user trait.
+    /// Whether `n` names a trait of the file (or a bundled one), as `user_trait_type` takes it.
+    pub(super) fn is_user_trait_name(&self, n: &str) -> bool {
+        self.adts.traits.contains_key(n) || self.file_trait_names.contains(n)
+    }
+
     pub(super) fn user_trait_type(&self, t: &ast::Type) -> Option<String> {
         let list = match t {
             ast::Type::ImplTraitType(i) => i.type_bound_list()?,
@@ -1775,5 +1781,6 @@ pub fn subst_method(m: &Method, sub: &HashMap<String, Ty>) -> Method {
         opt_slot_params: m.opt_slot_params.clone(),
         cell_self: m.cell_self,
         trait_params: m.trait_params.clone(),
+        slice_outputs: m.slice_outputs.clone(),
     }
 }

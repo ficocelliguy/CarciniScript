@@ -6735,6 +6735,13 @@ impl<'a> Codegen<'a> {
             }
             let key = if q.alias {
                 format!("{}${}", q.trait_name, q.method)
+            } else if q.adt.is_some() && !q.receiver {
+                // (`<A as Conv<u16>>::make()`: that impl's key, `make$1`.)
+                self.types
+                    .method_keys
+                    .get(&self.range_of(c.syntax()))
+                    .cloned()
+                    .unwrap_or_else(|| q.method.clone())
             } else {
                 q.method.clone()
             };
@@ -7581,6 +7588,25 @@ impl<'a> Codegen<'a> {
         let name_off = self.off(name.syntax());
         let method = name.text().to_string();
         let node = m.syntax().clone();
+        // `Box::new(1u8).name()` with `impl<T: Name> Name for Box<T>`: through the box's class
+        // (`box_recvs`), as a generic caller handed `Box<u8>` would call it.
+        if let Some(kinds) = self.types.box_recvs.get(&self.range_of(m.syntax())).cloned()
+            && let Some(inner) = self.ty_of(recv.syntax())
+        {
+            let mut cls = self.dict_of(&inner);
+            for k in kinds {
+                cls = format!("κσ.$wrapT($extRegs, \"{k}\", {cls})");
+            }
+            let (rf, _) = self.receiver(&recv);
+            let args = self.emit_args(m.arg_list(), &[]);
+            let mut f = Frag::mapped(name_off, format!("κσ.$dcallT($extRegs, {cls}, "));
+            f.append(rf).push(format!(", {}", js_string(&adt_gen::prop(&method))));
+            for a in args {
+                f.push(", ").append(a);
+            }
+            f.push(")");
+            return (f, self.ty_of(m.syntax()).unwrap_or(Ty::Unknown));
+        }
         // `s.get_or_insert_with(String::new).push_str(..)`: a JS string can't change in place, so
         // the option is filled first and the method works on it as a place.
         if self.recv_override.is_none()
@@ -7968,6 +7994,7 @@ impl<'a> Codegen<'a> {
         if let ast::Expr::IndexExpr(ix) = strip_refs(&recv)
             && matches!(ix.index(), Some(ast::Expr::RangeExpr(_)))
             && crate::ty::slice_mut_method(&method)
+            && self.conv_of(ix.syntax()).is_none()
             && self.recv_override.is_none()
         {
             return self.emit_slice_mut(m, &recv, &ix);
@@ -9869,7 +9896,16 @@ impl<'a> Codegen<'a> {
             let (bf, bt) = self.receiver(&base);
             let (rf, _) = self.emit_expr(&index, None);
             let loc = js_string(&self.location(ix.syntax()));
-            let name = if bt == Ty::Str { "$strSlice" } else { "$slice" };
+            // (`&mut v[r]`: a view of that part, as `&mut v[a..b]` is.)
+            let name = if bt == Ty::Str {
+                "$strSlice"
+            } else if std::mem::take(&mut self.slice_view)
+                || self.types.slice_views.contains(&self.range_of(ix.syntax()))
+            {
+                "$sliceMut"
+            } else {
+                "$slice"
+            };
             let mut f = Frag::mapped(self.off(ix.syntax()), format!("κσ.$sliceBy(\"{name}\", "));
             f.append(bf).push(", ").append(rf).push(format!(", {loc})"));
             let ty = self.ty_of(ix.syntax()).unwrap_or(bt);

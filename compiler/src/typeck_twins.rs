@@ -951,6 +951,46 @@ impl Checker<'_> {
         method
     }
 
+    /// `Box::new(1u8).name()`, or `b.name()` with a `b` declared `Box<u8>`, where `name`'s trait
+    /// has an impl for `Box<T>` (`Rc<T>`, `Arc<T>`) that does more than `T`'s: rustc's probe
+    /// stops at the box by value, so the call goes through the box's class (the box is erased,
+    /// so the receiver's own type would pick the inner value's impl). Recorded for codegen.
+    pub(super) fn note_box_recv(&mut self, m: &ast::MethodCallExpr, recv: &ast::Expr, method: &str) {
+        let is_box = |k: &str| matches!(k, "box" | "rc" | "arc");
+        if !self.adts.ext_types.iter().any(|k| ["$box", "$rc", "$arc"].iter().any(|s| k.ends_with(s))) {
+            return;
+        }
+        let wraps: Vec<&'static str> = self
+            .arg_wraps(recv, 0)
+            .into_iter()
+            .skip_while(|k| matches!(*k, "ref" | "refmut"))
+            .collect();
+        let Some(&outer) = wraps.first().filter(|k| is_box(k)) else {
+            return;
+        };
+        // (One trait declares the method, and its impl for that wrapper has it.)
+        let declaring: Vec<&String> = self
+            .adts
+            .traits
+            .iter()
+            .filter(|(_, d)| d.methods.iter().any(|tm| tm.name == method))
+            .map(|(n, _)| n)
+            .collect();
+        let [tr] = declaring[..] else {
+            return;
+        };
+        let key = format!("{tr}${outer}");
+        if !self.adts.ext_types.contains(&key)
+            || !self.adts.method(&key, method).is_some_and(|s| s.receiver.is_some())
+        {
+            return;
+        }
+        let mut kinds: Vec<&'static str> = wraps.into_iter().take_while(|k| is_box(k)).collect();
+        kinds.reverse();
+        let r = self.range(m.syntax());
+        self.box_recvs.insert(r, kinds);
+    }
+
     /// Whether `e` is written as a reference: `&x` / `&mut x`, or a local or parameter declared
     /// as one (`r: &f32`, `let r = &mut s;`). Some(true) for `&mut`; None when it isn't one.
     pub(super) fn written_ref(&self, e: &ast::Expr) -> Option<bool> {
@@ -995,5 +1035,79 @@ impl Checker<'_> {
         }
         _ => None,
     }
+    }
+
+    /// Which of the type arguments of a receiver of struct `adt` are written as references:
+    /// `W(&v)`, `W(r)` with `r: &Vec<u8>`, `W { f: &v }`, or a binding of such (`let w =
+    /// W(&v);`). A reference is erased, so `W<&Vec<u8>>` looks like `W<Vec<u8>>`; this tells
+    /// `impl<T> W<&T>` from `impl<T> W<Vec<T>>`.
+    pub(super) fn written_ref_targs(&self, e: &ast::Expr, adt: &str, depth: usize) -> Vec<bool> {
+        let Some(def) = self.adts.defs.get(adt) else { return Vec::new() };
+        let mut out = vec![false; def.type_params.len()];
+        let Some(var) = def.variants.first().filter(|_| !def.is_enum) else { return out };
+        let mut mark = |field: usize, arg: &ast::Expr, out: &mut Vec<bool>| {
+            if let Some(crate::ty::Ty::Param(p)) = var.fields.get(field).map(|f| &f.ty)
+                && let Some(k) = def.type_params.iter().position(|x| x == p)
+                && self.written_ref(arg).is_some()
+            {
+                out[k] = true;
+            }
+        };
+        let names_adt = |p: Option<ast::Path>| {
+            p.and_then(|p| p.segment())
+                .and_then(|s| s.name_ref())
+                .is_some_and(|n| n.text() == adt)
+        };
+        match super::strip_parens(e) {
+            ast::Expr::CallExpr(c) => {
+                let callee = match c.expr() {
+                    Some(ast::Expr::PathExpr(p)) => p.path(),
+                    _ => None,
+                };
+                if names_adt(callee) {
+                    for (i, a) in c.arg_list().into_iter().flat_map(|l| l.args()).enumerate() {
+                        mark(i, &a, &mut out);
+                    }
+                }
+            }
+            ast::Expr::RecordExpr(r) if names_adt(r.path()) => {
+                for f in r.record_expr_field_list().into_iter().flat_map(|l| l.fields()) {
+                    let Some(n) = f.field_name() else { continue };
+                    let Some(i) = var.fields.iter().position(|x| x.name == n.text().to_string()) else {
+                        continue;
+                    };
+                    // (A shorthand `W { v }` isn't looked through.)
+                    if let Some(a) = f.expr() {
+                        mark(i, &a, &mut out);
+                    }
+                }
+            }
+            ast::Expr::PathExpr(p) if depth < 4 => {
+                let Some(n) = p.path().and_then(|p| p.as_single_name_ref()) else { return out };
+                // (In a macro's re-parsed arguments, by the offset in the file.)
+                let found = match e.syntax().ancestors().find_map(ast::Fn::cast) {
+                    Some(f) => Some((f, e.syntax().text_range().start())),
+                    None => self
+                        .enclosing_fn(e.syntax())
+                        .zip(TextSize::try_from(self.range(e.syntax()).0).ok()),
+                };
+                let Some((f, at)) = found else { return out };
+                // (The last `let` of that name before the use, without a written type.)
+                let mut init = None;
+                for l in f.syntax().descendants().filter_map(ast::LetStmt::cast) {
+                    if l.syntax().text_range().start() >= at
+                        || !matches!(l.pat(), Some(ast::Pat::IdentPat(ip)) if ip.name().is_some_and(|x| x.text() == n.text()))
+                    {
+                        continue;
+                    }
+                    init = if l.ty().is_some() { None } else { l.initializer() };
+                }
+                if let Some(i) = init {
+                    return self.written_ref_targs(&i, adt, depth + 1);
+                }
+            }
+            _ => {}
+        }
+        out
     }
 }

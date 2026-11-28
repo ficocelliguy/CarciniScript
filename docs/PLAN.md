@@ -303,9 +303,8 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
   different bodies (itertools `peeking_take_while.rs`: `as_slice()` for `vec::IntoIter`,
   `as_str()` for `string::Drain`, a clone for the rest; nothing at run time says which std
   iterator a value is); `[u8; N]` vs `[u8]` with bodies that differ other than by forwarding
-  (arrays are `Vec`s before type checking; phf's real impl forwards and compiles); two boxes of
-  one kind in one trait (`impl Tr for Box<str>` and `impl Tr for Box<Path>`: one `Tr$box`
-  class). Landed 2026-11-27 (`fixtures/instantiation_trait_impls.rs`): one trait for several
+  (arrays are `Vec`s before type checking; phf's real impl forwards and compiles).
+  Landed 2026-11-27 (`fixtures/instantiation_trait_impls.rs`): one trait for several
   instantiations (`W<u8>` / `W<u16>`, `Cell<u8>` / `Cell<u16>`, `UniformInt<$ty>`,
   `Wrapping<u32>` / `<u64>`) picked by the type arguments, also through a type parameter; impls
   for JS-identical types (`[T; N]` / `[T]`, `X` / `&X`, `&T` / `&mut T`, `Rc<T>` / `Box<T>`,
@@ -335,6 +334,8 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
     or a binding's declared type; an error when it can't tell):
     `fixtures/ref_mut_blanket_impls.rs`;
   - inherent `Split<&T>` vs `Split<Ptr<T>>` (`c19b` / `c19d`): `fixtures/ref_arg_inherent_impls.rs`;
+    also `W<&T>` vs `W<Vec<T>>` for a receiver written `W(&v)` with `v: Vec<_>` (or `W(r)`, `r` a
+    reference, or a binding of either), which took the `Vec` impl;
   - `Box<str>` vs `String` and `Box<Path>` vs `PathBuf` (clap's `ValueParserFactory`), `Box<[T]>`
     vs `[T]` (wasm-bindgen describe), associated functions: `fixtures/boxed_concrete_impls.rs`;
   - the `[T]` / `Vec<T>` (and `str` / `String`) twin rule with default methods: the owned impl
@@ -348,17 +349,19 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
     with the type argument only in the return type is still "needs its type argument".
 
   Importance: low.
-- [ ] **Indexing user types, remaining shapes.** With no
-  `Deref`, `&mut v[a..b]` through your `index_mut` is a view only inside its body (a use site
-  gets a copy); ascii's
-  `[Self::Inner]` in a trait method signature. `impl<T, I: SliceIndex<[T]>> Index<I>` /
+- [ ] **Indexing user types, remaining shapes.** ascii's `[Self::Inner]` in a trait method
+  signature. `impl<T, I: SliceIndex<[T]>> Index<I>` /
   `IndexMut<I>` (smallvec, thin-vec, bumpalo; `fixtures/index_slice_index.rs`) and `c[ix] = e` /
   `c[ix] += 1` through a `C: IndexMut<Ix>` bound (`fixtures/index_param_assign.rs`) landed
   2026-11-27. `c[i].push(..)` with `Output = String` through a bound landed 2026-11-28
   (`fixtures/index_bound_string_output.rs`). `I: SliceIndex<str>` on a function's or
   method's parameter (`&s[i]`, `s.get(i)`, `I::Output` as `str`) and `s.get(r)` with a range
   value landed 2026-11-28 (`fixtures/slice_index_str.rs`); `I: SliceIndex<[T]>` on a free
-  function is still rejected (see Known bugs for why). A few files. Importance: low.
+  function, and a call's `I::Output` as `T` for an index and `[T]` for a range (`{:?}`
+  printed JS's `String()` of it), landed 2026-11-28 (`fixtures/slice_index_output.rs`), as did `&mut v[a..b]` through
+  your `impl IndexMut<Range<..>>` as a view at the use site (`v[a..b][i] = x`, `.reverse()`,
+  `iter_mut`; it was a copy) and `&mut v[r]` of a Vec with a range value
+  (`fixtures/index_mut_range_view.rs`). A few files. Importance: low.
 
 ### Survey tooling notes
 
@@ -384,28 +387,7 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
 Found in passing and not fixed yet (checked against the current tree, 2026-11-26). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- **`{:?}` of an `I::Output` of `I: SliceIndex<[T]>` prints JS's `String()` of it.** `fn pick<I:
-  SliceIndex<[i32]>>(&self, i: I) -> &I::Output` in an impl, `println!("{:?} {:?}",
-  w.pick(1..3), w.pick(0))`: rustc `[20, 30] 10`, here `20,30 10.0`. The projection stays
-  unchecked (`lenient_projs`), so the call's type is unknown and the formatter guesses; it
-  needs the projection resolved at the call site (a range gives `[T]`, a `usize` gives `T`).
-  That is also why the bound stays rejected on free functions.
-- **An `impl Tr` argument handed on to a generic function that needs its class passes
-  `undefined`.** `fn get<T: Tr>(_: T) -> u32 { T::V }`, `fn per(x: impl Tr) -> u32 { get(x) }`,
-  `per(3u8)`: rustc `1`, here a panic reading `V` of `undefined`. The `impl Tr` parameter takes
-  no class of its own to pass along. (2026-11-28.)
-- **A method call on a `Box<T>` value misses `impl<T: Tr> Tr for Box<T>`.** With `impl Name for
-  u8` and `impl<T: Name> Name for Box<T>`, `Box::new(1u8).name()`: rustc `box`, here `u8`
-  (the box is erased, so the call goes to the inner value's impl). Generic calls and paths
-  (`<Box<u8>>::f()`) already reach it. (2026-11-28.)
-- **A generic trait's associated function without arguments, called by path with its trait
-  arguments, takes the first impl.** `impl Conv<u8> for A { fn make() -> u32 { 1 } }` and
-  `impl Conv<u16> for A { .. 2 }`, `<A as Conv<u16>>::make()`: rustc `2`, here `1`. Methods and
-  consts pick by the trait arguments; this path doesn't. (2026-11-28.)
-- **`W<&T>` beside `W<Vec<T>>`: a receiver `W(&v)` with `v: Vec<_>` takes the `Vec` impl.**
-  `impl<T> W<&T> { fn kind() .. "ref" }`, `impl<T> W<Vec<T>> { .. "vec" }`, `W(&v).kind()`:
-  rustc `ref`, here `vec` (the reference is erased from the type argument; a written `W<&T>`
-  annotation or a non-`Vec` referent picks right). (2026-11-28.)
+None open.
 
 ## Risks
 
