@@ -3247,6 +3247,11 @@ impl Checker<'_> {
                 }
                 self.arg_count(c.syntax(), "function", params.len(), args.len());
                 for (i, (a, p)) in args.iter().zip(&params).enumerate() {
+                    // (`S::bump(&mut x)` with `fn bump(n: &mut i32)`: `x`'s cell, as for a
+                    // method call.)
+                    if cell_params.get(i) == Some(&true) {
+                        self.cell_arg(a);
+                    }
                     if into_params.get(i) == Some(&true) {
                         self.check_into_arg(a, p);
                     } else {

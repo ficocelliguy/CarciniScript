@@ -26,7 +26,7 @@ pub fn array_try_from_len(path: &ast::Path) -> Option<usize> {
 /// type, or `u32::from_le_bytes(..)` and the like, through `?`, `.unwrap()`, `.expect(..)`,
 /// `.unwrap_or(..)` and `.ok()`.
 pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
-    use ra_ap_syntax::SyntaxKind;
+    use ra_ap_syntax::{SyntaxKind, ast::HasLoopBody};
     let mut n = m.syntax().clone();
     // Whether the `Result` (or the `Option` of `.ok()`) has been unwrapped.
     let mut unwrapped = false;
@@ -90,6 +90,53 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                 params.extend(pl.params().map(|p| p.ty()));
                 return type_len(params.get(i)?.as_ref()?);
             }
+            // `a = s.try_into().unwrap();` with `let mut a: [u8; 4]`.
+            SyntaxKind::BIN_EXPR => {
+                let b = ast::BinExpr::cast(p.clone())?;
+                if b.rhs()?.syntax() != &n
+                    || !matches!(b.op_kind()?, ast::BinaryOp::Assignment { op: None })
+                {
+                    return None;
+                }
+                let t = place_written_type(&b.lhs()?)?;
+                return if unwrapped {
+                    type_len(&t)
+                } else {
+                    type_len(&first_type_arg(&t)?)
+                };
+            }
+            // `match s.try_into() { Ok(b) => a = b, .. }` / `if let Ok(b) = s.try_into() { a = b }`
+            // with `let mut a: [u8; 4]`: what the `Ok` binding is assigned to.
+            SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR if !unwrapped => {
+                let pats: Vec<(ast::Pat, ra_ap_syntax::SyntaxNode)> =
+                    if let Some(me) = ast::MatchExpr::cast(p.clone()) {
+                        if me.expr()?.syntax() != &n {
+                            return None;
+                        }
+                        me.match_arm_list()?
+                            .arms()
+                            .filter_map(|a| Some((a.pat()?, a.expr()?.syntax().clone())))
+                            .collect()
+                    } else {
+                        let le = ast::LetExpr::cast(p.clone())?;
+                        if le.expr()?.syntax() != &n {
+                            return None;
+                        }
+                        // (`if let` / `while let`: the body.)
+                        let body = p.ancestors().skip(1).find_map(|a| {
+                            ast::IfExpr::cast(a.clone())
+                                .and_then(|i| i.then_branch())
+                                .map(|b| b.syntax().clone())
+                                .or_else(|| {
+                                    ast::WhileExpr::cast(a)
+                                        .and_then(|w| w.loop_body())
+                                        .map(|b| b.syntax().clone())
+                                })
+                        })?;
+                        vec![(le.pat()?, body)]
+                    };
+                return pats.iter().find_map(|(pat, body)| ok_binding_len(pat, body));
+            }
             SyntaxKind::RETURN_EXPR => {
                 let f = p.ancestors().find_map(ast::Fn::cast)?;
                 let t = f.ret_type()?.ty()?;
@@ -120,6 +167,61 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
         }
         n = p;
     }
+}
+
+/// `Ok(b)` (or `Some(b)`, after `.ok()`) matched against a `try_into()`, with `body` where `b`
+/// is in scope: the length of what `b` is assigned to there (`a = b` with `let mut a: [u8; 4]`).
+fn ok_binding_len(pat: &ast::Pat, body: &ra_ap_syntax::SyntaxNode) -> Option<usize> {
+    use ra_ap_syntax::ast::HasName;
+    let ast::Pat::TupleStructPat(tp) = pat else { return None };
+    if !matches!(tp.path()?.segment()?.syntax().text().to_string().as_str(), "Ok" | "Some") {
+        return None;
+    }
+    let ast::Pat::IdentPat(ip) = tp.fields().next()? else { return None };
+    let name = ip.name()?.text().to_string();
+    // (The body may itself be the assignment: `Ok(b) => a = b`.)
+    std::iter::once(body.clone())
+        .chain(body.descendants())
+        .filter_map(ast::BinExpr::cast)
+        .filter(|b| matches!(b.op_kind(), Some(ast::BinaryOp::Assignment { op: None })))
+        .filter(|b| {
+            matches!(b.rhs().map(|r| super::strip_parens(&r)), Some(ast::Expr::PathExpr(p))
+                if p.path().and_then(|p| p.as_single_name_ref()).is_some_and(|n| n.text() == name))
+        })
+        .find_map(|b| type_len(&place_written_type(&b.lhs()?)?))
+}
+
+/// The written type of the local an assignment's left side names (`a` of `let mut a: [u8; 4]`,
+/// or a parameter `a: &mut [u8; 4]` assigned as `*a`): the nearest `let` before it in its
+/// function, else the parameter.
+fn place_written_type(lhs: &ast::Expr) -> Option<ast::Type> {
+    use ra_ap_syntax::ast::HasName;
+    let path = match super::strip_parens(lhs) {
+        ast::Expr::PathExpr(p) => p,
+        ast::Expr::PrefixExpr(pe) if pe.op_kind() == Some(ast::UnaryOp::Deref) => {
+            match super::strip_parens(&pe.expr()?) {
+                ast::Expr::PathExpr(p) => p,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let name = path.path()?.as_single_name_ref()?.text().to_string();
+    let at = lhs.syntax().text_range().start();
+    let f = lhs.syntax().ancestors().find_map(ast::Fn::cast)?;
+    let named = |p: Option<ast::Pat>| {
+        matches!(p, Some(ast::Pat::IdentPat(ip)) if ip.name().is_some_and(|n| n.text() == name))
+    };
+    let local = f
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|l| l.syntax().text_range().end() <= at && named(l.pat()))
+        .last();
+    if let Some(l) = local {
+        return l.ty();
+    }
+    f.param_list()?.params().find(|p| named(p.pat()))?.ty()
 }
 
 /// The length of an array type (or a reference to one) written with a literal or a `const` of

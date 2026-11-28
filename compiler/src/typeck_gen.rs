@@ -1812,7 +1812,9 @@ impl Checker<'_> {
         }
         match b {
             "Sized" | "Send" | "Sync" | "Unpin" | "UnwindSafe" | "RefUnwindSafe"
-            | "BuildHasher" | "Allocator" => true,
+            | "BuildHasher" | "Allocator"
+            // (Every `'static` type: values here don't carry lifetimes.)
+            | "Any" => true,
             "FromStr" => match t {
                 Ty::Int(_) | Ty::IntLit | Ty::Float { .. } | Ty::Bool | Ty::Char | Ty::Str => true,
                 Ty::Adt(n, _) => self.adts.method(n, "from_str").is_some(),

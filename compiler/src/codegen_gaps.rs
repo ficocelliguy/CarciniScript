@@ -387,6 +387,8 @@ impl Codegen<'_> {
             Ty::Tuple(es) => format!("(Array.isArray({v}) && {v}.length === {})", es.len()),
             Ty::Map(..) => format!("{v} instanceof κσ.HashMap"),
             Ty::Set(_) => format!("{v} instanceof κσ.HashSet"),
+            // (A type parameter: by the class the caller passed for it.)
+            Ty::Param(_) => format!("κσ.$anyIsT({v}, {})", self.dict_of(t)),
             _ => "false".into(),
         }
     }

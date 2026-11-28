@@ -25,6 +25,9 @@ impl TokenStream {
         Span
     }
 
+    /// (Spans aren't tracked: a no-op.)
+    pub fn set_span(&mut self, _span: Span) {}
+
     pub fn __tt(&self) -> String {
         self.__text.clone()
     }
@@ -78,6 +81,27 @@ impl Span {
     pub fn join(&self, _other: Span) -> Option<Span> {
         Some(Span)
     }
+
+    pub fn def_site() -> Span {
+        Span
+    }
+
+    pub fn resolved_at(&self, _other: Span) -> Span {
+        Span
+    }
+
+    pub fn located_at(&self, _other: Span) -> Span {
+        Span
+    }
+
+    /// (`proc_macro2::Span` to `proc_macro::Span`: the same here.)
+    pub fn unwrap(self) -> Span {
+        Span
+    }
+
+    pub fn source_text(&self) -> Option<String> {
+        None
+    }
 }
 
 /// One token, or a delimited group of them.
@@ -93,6 +117,9 @@ impl TokenTree {
     pub fn span(&self) -> Span {
         Span
     }
+
+    /// (Spans aren't tracked: a no-op.)
+    pub fn set_span(&mut self, _span: Span) {}
 
     pub fn __tt(&self) -> String {
         match self {
@@ -177,6 +204,9 @@ impl Group {
         Span
     }
 
+    /// (Spans aren't tracked: a no-op.)
+    pub fn set_span(&mut self, _span: Span) {}
+
     pub fn __tt(&self) -> String {
         let inner = self.__stream.__tt();
         match self.__delimiter {
@@ -228,6 +258,9 @@ impl Punct {
         Span
     }
 
+    /// (Spans aren't tracked: a no-op.)
+    pub fn set_span(&mut self, _span: Span) {}
+
     pub fn __tt(&self) -> String {
         self.__ch.to_string()
     }
@@ -262,8 +295,30 @@ impl Ident {
         Span
     }
 
+    /// (Spans aren't tracked: a no-op.)
+    pub fn set_span(&mut self, _span: Span) {}
+
     pub fn __tt(&self) -> String {
         self.__text.clone()
+    }
+}
+
+impl PartialEq for Ident {
+    fn eq(&self, other: &Ident) -> bool {
+        self.__text == other.__text
+    }
+}
+
+/// (`ident == "name"`.)
+impl PartialEq<str> for Ident {
+    fn eq(&self, other: &str) -> bool {
+        self.__text == other
+    }
+}
+
+impl PartialEq<&str> for Ident {
+    fn eq(&self, other: &&str) -> bool {
+        self.__text == *other
     }
 }
 
@@ -373,6 +428,9 @@ impl Literal {
     pub fn span(&self) -> Span {
         Span
     }
+
+    /// (Spans aren't tracked: a no-op.)
+    pub fn set_span(&mut self, _span: Span) {}
 
     pub fn __tt(&self) -> String {
         self.__text.clone()

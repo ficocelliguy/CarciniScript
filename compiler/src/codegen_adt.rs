@@ -1365,7 +1365,7 @@ impl Codegen<'_> {
                 .adts
                 .method_alts
                 .get(&format!("{key}::{}", n.text()))
-                .filter(|_| crate::adt::tuple_arity(key).is_some() || key == "RefCell")
+                .filter(|_| crate::adt::array_alts_key(key) || key == "RefCell")
                 .cloned();
             if let Some(alts) = alts {
                 for k in alts {
@@ -1373,6 +1373,8 @@ impl Codegen<'_> {
                         let own = match (key, sig.impl_args.as_slice()) {
                             // (`Cell<u16>` next to `Cell<u8>`: a copy for each too.)
                             ("RefCell", [e]) => Ty::RefCell(Box::new(e.clone())),
+                            // (`[u8]` next to `[Ch]`: the same.)
+                            ("Vec", [e]) => Ty::Vec(Box::new(e.clone())),
                             _ => Ty::Tuple(sig.impl_args.clone()),
                         };
                         let k = (k != n.text()).then_some(k);

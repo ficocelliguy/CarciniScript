@@ -145,6 +145,9 @@ pub struct Types {
     /// `slice[i]` with `i` of a type parameter bounded `SliceIndex<[T]>` (and `Index::index(slice,
     /// i)`): an element or a part by what `i` is at run time (`κσ.$sliceIndex`).
     pub slice_param_indexes: std::collections::HashSet<(usize, usize)>,
+    /// `v.get(r)` / `v.get_mut(r)` with `r` of an `R: SliceIndex<[T], Output = [T]>`: a range at
+    /// run time (`κσ.$getRangeBy`).
+    pub slice_param_gets: std::collections::HashSet<(usize, usize)>,
     /// `for x in v` iterables naming a `&mut` collection (`v: &mut [T]`): looped by index like
     /// `for x in &mut v`, so `*x = ..` writes the element.
     pub mut_ref_loops: std::collections::HashSet<(usize, usize)>,
@@ -439,6 +442,7 @@ impl<'a> Checker<'a> {
             slot_bindings: Default::default(),
             param_indexes: Default::default(),
             slice_param_indexes: Default::default(),
+            slice_param_gets: Default::default(),
             mut_ref_loops: Default::default(),
             copy_arrays: Default::default(),
             copy_array_consts: Default::default(),
@@ -484,6 +488,8 @@ impl<'a> Checker<'a> {
             slot_unwraps: Default::default(),
             slot_wraps: Default::default(),
             ret_item_slots: Default::default(),
+            ret_tuple_slots: Default::default(),
+            ret_tuple_slot: None,
             ret_slot_param: false,
             shared_slot_ok: false,
             slot_param_ok: false,
@@ -849,6 +855,7 @@ pub fn check(
     let slot_bindings = std::mem::take(&mut c.slot_bindings);
     let param_indexes = std::mem::take(&mut c.param_indexes);
     let slice_param_indexes = std::mem::take(&mut c.slice_param_indexes);
+    let slice_param_gets = std::mem::take(&mut c.slice_param_gets);
     let mut_ref_loops = std::mem::take(&mut c.mut_ref_loops);
     let array_reads = std::mem::take(&mut c.array_reads);
     let iter_of_args = std::mem::take(&mut c.iter_of_args);
@@ -912,6 +919,7 @@ pub fn check(
             slot_bindings,
             param_indexes,
             slice_param_indexes,
+            slice_param_gets,
             mut_ref_loops,
             array_reads,
             iter_of_args,
@@ -1065,6 +1073,7 @@ struct Checker<'a> {
     slot_bindings: std::collections::HashSet<(usize, usize)>,
     param_indexes: std::collections::HashSet<(usize, usize)>,
     slice_param_indexes: std::collections::HashSet<(usize, usize)>,
+    slice_param_gets: std::collections::HashSet<(usize, usize)>,
     mut_ref_loops: std::collections::HashSet<(usize, usize)>,
     /// Locals and parameters that are fixed-size arrays of `Copy` values, by declaration.
     copy_arrays: std::collections::HashSet<(usize, usize)>,
@@ -1145,6 +1154,11 @@ struct Checker<'a> {
     /// Functions (by name) and methods (`Adt::name`) declared `-> impl Iterator<Item = (usize,
     /// &mut T)>`: where their items hold slots.
     ret_item_slots: HashMap<String, slots::SlotShape>,
+    /// Functions and methods (keyed as `ret_item_slots`) declared `-> (u8, &mut i32)`: where the
+    /// tuple they return holds slots.
+    ret_tuple_slots: HashMap<String, slots::SlotShape>,
+    /// The same for the function being checked: what its returned tuples keep as slots.
+    ret_tuple_slot: Option<slots::SlotShape>,
     /// The function being checked is declared `-> &mut T` / `-> Option<&mut T>` with `T` a type
     /// parameter (`ret_slot` is set): it returns a slot on every path (`keep_generic_ret`).
     ret_slot_param: bool,
@@ -3000,6 +3014,11 @@ impl<'a> Checker<'a> {
         self.slot_items.clear();
         // `-> &mut i32` / `-> Option<&mut i32>`: what's returned is kept as a slot (`keep_slot`).
         self.ret_slot = self.ret_slot_kind(f, &ret);
+        // `-> (u8, &mut i32)`: the `&mut`s of what's returned are kept as slots.
+        self.ret_tuple_slot = match f.ret_type().and_then(|r| r.ty()) {
+            Some(t @ ast::Type::TupleType(_)) => self.ret_tuple_slot_shape(&t),
+            _ => None,
+        };
         self.ret_slot_param = self.ret_slot.is_some_and(|opt| {
             let r = match self.zonk(&ret) {
                 Ty::Option(i) if opt => *i,
@@ -3041,9 +3060,14 @@ impl<'a> Checker<'a> {
                         self.mut_ref_opts.insert(n.text().to_string());
                     }
                     // `o: Option<&mut i32>`: `null` or a slot; `if let Some(n) = o` binds the slot.
+                    // (`r: Result<&mut i32, E>`: `Ok(slot)` or the error.)
                     if opt_slot.get(i) == Some(&true) {
-                        self.slot_options
-                            .insert(n.text().to_string(), slots::SlotShape::Slot);
+                        let set = if matches!(self.zonk(&ty), Ty::Result(..)) {
+                            &mut self.slot_results
+                        } else {
+                            &mut self.slot_options
+                        };
+                        set.insert(n.text().to_string(), slots::SlotShape::Slot);
                     }
                     if reference == Some(true) && self.cell_param(&ty) {
                         let r = self.range(n.syntax());
@@ -3418,6 +3442,12 @@ impl<'a> Checker<'a> {
         {
             self.keep_ret_slot(&tail, opt);
         }
+        if let Some(shape) = self.ret_tuple_slot.clone()
+            && b.syntax().parent().is_some_and(|p| ast::Fn::can_cast(p.kind()))
+            && let Some(tail) = list.tail_expr()
+        {
+            self.keep_ret_tuple(&tail, &shape);
+        }
         self.scopes.pop();
         self.record(b.syntax(), ty)
     }
@@ -3520,7 +3550,16 @@ impl<'a> Checker<'a> {
             .or_else(|| self.tuple_let_slot_shape(l.ty().as_ref(), l.initializer().as_ref()))
             .or_else(|| {
                 l.initializer()
-                    .filter(|i| matches!(strip_parens(i), ast::Expr::PathExpr(_) | ast::Expr::RefExpr(_)))
+                    // (A call: `let t = pick(&mut x);` of your `-> (u8, &mut i32)`.)
+                    .filter(|i| {
+                        matches!(
+                            strip_parens(i),
+                            ast::Expr::PathExpr(_)
+                                | ast::Expr::RefExpr(_)
+                                | ast::Expr::CallExpr(_)
+                                | ast::Expr::MethodCallExpr(_)
+                        )
+                    })
                     .and_then(|i| self.tuple_slot_shape(&i))
             });
         if let Some(ast::Expr::RefExpr(r)) = l.initializer()
@@ -6090,6 +6129,9 @@ impl<'a> Checker<'a> {
                         self.check(&v, &ret);
                         if let Some(opt) = self.ret_slot {
                             self.keep_ret_slot(&v, opt);
+                        }
+                        if let Some(shape) = self.ret_tuple_slot.clone() {
+                            self.keep_ret_tuple(&v, &shape);
                         }
                     }
                     None if !self.unify(&Ty::Unit, &ret) => {
@@ -8783,7 +8825,7 @@ impl<'a> Checker<'a> {
         }
         // `x.type_id()`, `any.is::<T>()` / `downcast_ref::<T>()`.
         if !matches!(self.shallow(&rt), Ty::Adt(n, _) if self.adts.method(&n, &method).is_some())
-            && let Some(t) = self.any_method(m, &rt, &method, &args)
+            && let Some(t) = self.any_method(m, &rt, &method, &args, expected)
         {
             return t;
         }
@@ -9352,6 +9394,28 @@ impl<'a> Checker<'a> {
                         for b in [r.start(), r.end()].into_iter().flatten() {
                             self.check(&b, &USIZE);
                         }
+                        Ty::Option(Box::new(Ty::Vec(Box::new(elem))))
+                    }
+                    // `self.get(range)` / `get_mut(range)` with `range: R` of `R: SliceIndex<[T],
+                    // Output = [T]>` (ascii's `slice_ascii`): `Some` of the part (a view for
+                    // `get_mut`).
+                    "get" | "get_mut"
+                        if args.len() == 1 && {
+                            let t = self.infer(&args[0], None);
+                            match self.shallow(&t) {
+                                Ty::Param(p) => self
+                                    .slice_index_params
+                                    .get(&p)
+                                    .is_some_and(|(_, o)| matches!(o, Some(Ty::Vec(_)))),
+                                _ => false,
+                            }
+                        } =>
+                    {
+                        if m2 == "get_mut" {
+                            self.check_mutable(&recv, Mutation::Borrow);
+                        }
+                        let r = self.range(m.syntax());
+                        self.slice_param_gets.insert(r);
                         Ty::Option(Box::new(Ty::Vec(Box::new(elem))))
                     }
                     "pop" | "first" | "last" => sig(self, &[], Ty::Option(Box::new(elem))),
@@ -13451,7 +13515,7 @@ pub(super) fn written_mut_ref(t: &ast::Type) -> bool {
         ast::Type::PathType(p) => p
             .path()
             .and_then(|p| p.segment())
-            .filter(|s| s.name_ref().is_some_and(|n| n.text() == "Option"))
+            .filter(|s| s.name_ref().is_some_and(|n| n.text() == "Option" || n.text() == "Result"))
             .and_then(|s| s.generic_arg_list())
             .and_then(|g| g.generic_args().next())
             .is_some_and(|a| match a {

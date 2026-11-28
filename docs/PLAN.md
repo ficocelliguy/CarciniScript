@@ -277,12 +277,10 @@ scratchpad). Most of these items skip a check rather than reject a program, so t
 survey file; for those the count is files using the construct, and none would flip.
 
 - [ ] **Proc-macro API edges.** `syn::Expr` / `syn::Type` matched as enums (they are token lists
-  here), `Span` values beyond `call_site()`, `ParseStream::step` / `cursor`. Estimate: 1 day for a
-  token-list-backed `Expr` enum with the common variants; the rest as needed. Importance: low.
-  Corpus: about 50 files (proc-macro crates and syn itself): 37 match `Expr::` / `Type::`
-  variants, 12 use `Span` beyond `call_site()`, 6 use `step` / `cursor`. None fail on it in the
-  survey, since `syn` names count as another crate there (133 files report `Expr` / `Type` as
-  unresolved).
+  here). Estimate: 1 day for a token-list-backed `Expr` enum with the common variants.
+  Importance: low. Corpus: 37 files (proc-macro crates and syn itself) match `Expr::` / `Type::`
+  variants. None fail on it in the survey, since `syn` names count as another crate there (133
+  files report `Expr` / `Type` as unresolved).
 
 ## Corpus gaps by files affected (2026-11-27)
 
@@ -304,64 +302,7 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
   `as_str()` for `string::Drain`, a clone for the rest; nothing at run time says which std
   iterator a value is); `[u8; N]` vs `[u8]` with bodies that differ other than by forwarding
   (arrays are `Vec`s before type checking; phf's real impl forwards and compiles).
-  Landed 2026-11-27 (`fixtures/instantiation_trait_impls.rs`): one trait for several
-  instantiations (`W<u8>` / `W<u16>`, `Cell<u8>` / `Cell<u16>`, `UniformInt<$ty>`,
-  `Wrapping<u32>` / `<u64>`) picked by the type arguments, also through a type parameter; impls
-  for JS-identical types (`[T; N]` / `[T]`, `X` / `&X`, `&T` / `&mut T`, `Rc<T>` / `Box<T>`,
-  `dyn Tr` / `+ Send`, `Path` / `PathBuf`) that do the same thing or forward to one another
-  share one (`erased_twins.rs`); marker traits for such types (`Cow<str>` / `Cow<[T]>`).
-  Conflict errors are gone from about a dozen corpus files (bitvec, log, miow, quote, rand,
-  regex, ring, stable_deref_trait), most with other errors left. And 2026-11-28
-  (`fixtures/cell_iter_impl_twins.rs`): std's `Cell<T>` / `RefCell<T>` (`q9b`) and std's
-  iterators (`vec::IntoIter`, `array::IntoIter`, `vec::Drain`, `string::Drain`, `slice::Iter`,
-  ..; `c8`) doing the same thing share one, a struct of the file with one of those names
-  excepted; the impl's parameters of an impl for a std iterator bind from the receiver's items
-  (`v.pn()` was `Option<T>`); `*self = saved` in one replaces the iterator's state; and a trait
-  with an `Iterator` supertrait and methods of its own, implemented only for std's iterators
-  (itertools' `PeekingNext`), is an iterator as a bound (`it.next()`, `Self::Item`). Also
-  2026-11-28, impls that differ:
-  - generic-trait consts per trait argument (`impl MultipleOf<Nano, u16> for Micro { const
-    VALUE }`, `c17` / time-core; `<X as Tr<A>>::K` and `<Self as Tr<A>>::K`, and through a `T:
-    Tr<A>` bound): `fixtures/trait_arg_consts.rs`;
-  - fn pointers of different arity carrying consts (`c14`, js-sys `impl_fn!`), also through a
-    type parameter: `fixtures/fn_ptr_arity_impls.rs`;
-  - `[u8; 1]` vs `[u8; 2]` with different bodies (`agentB/c6*`): one impl that matches on
-    `self.len()`, `fixtures/array_len_impls.rs`;
-  - `Rc<T>` / `Arc<T>` vs `Box<T>` wrapper impls with associated functions only
-    (`<Rc<u8>>::f()`, `agentD/q9c`): `fixtures/box_rc_arc_impls.rs`;
-  - `X` vs `&X` for a type of the file (`c11b`): `fixtures/ref_beside_own_impls.rs`;
-  - `&T` vs `&mut T` blankets (`c3`), picked by how the receiver is written (`&x` / `&mut x`,
-    or a binding's declared type; an error when it can't tell):
-    `fixtures/ref_mut_blanket_impls.rs`;
-  - inherent `Split<&T>` vs `Split<Ptr<T>>` (`c19b` / `c19d`): `fixtures/ref_arg_inherent_impls.rs`;
-    also `W<&T>` vs `W<Vec<T>>` for a receiver written `W(&v)` with `v: Vec<_>` (or `W(r)`, `r` a
-    reference, or a binding of either), which took the `Vec` impl;
-  - `Box<str>` vs `String` and `Box<Path>` vs `PathBuf` (clap's `ValueParserFactory`), `Box<[T]>`
-    vs `[T]` (wasm-bindgen describe), associated functions: `fixtures/boxed_concrete_impls.rs`;
-  - the `[T]` / `Vec<T>` (and `str` / `String`) twin rule with default methods: the owned impl
-    gets its own copies of the defaults it inherits (borsh's `Write`, `c16*`):
-    `fixtures/twin_default_methods.rs`;
-  - `HashMap<K, V, S>` vs `HashMap<K, V>` (`c5c`, ahash's `HashMapExt`): one impl, std's
-    default's, where they differ only in building the map with the hasher; and `HashMap::new()`
-    beside a trait's `new` is std's (it called the trait's, recursing):
-    `fixtures/hashmap_hasher_impls.rs`;
-  - `B<dyn Any>` vs `B<dyn Any + Send>` (`c18`) already shared one; its `self.0.downcast()`
-    with the type argument only in the return type is still "needs its type argument".
-
   Importance: low.
-- [ ] **Indexing user types, remaining shapes.** ascii's `[Self::Inner]` in a trait method
-  signature. `impl<T, I: SliceIndex<[T]>> Index<I>` /
-  `IndexMut<I>` (smallvec, thin-vec, bumpalo; `fixtures/index_slice_index.rs`) and `c[ix] = e` /
-  `c[ix] += 1` through a `C: IndexMut<Ix>` bound (`fixtures/index_param_assign.rs`) landed
-  2026-11-27. `c[i].push(..)` with `Output = String` through a bound landed 2026-11-28
-  (`fixtures/index_bound_string_output.rs`). `I: SliceIndex<str>` on a function's or
-  method's parameter (`&s[i]`, `s.get(i)`, `I::Output` as `str`) and `s.get(r)` with a range
-  value landed 2026-11-28 (`fixtures/slice_index_str.rs`); `I: SliceIndex<[T]>` on a free
-  function, and a call's `I::Output` as `T` for an index and `[T]` for a range (`{:?}`
-  printed JS's `String()` of it), landed 2026-11-28 (`fixtures/slice_index_output.rs`), as did `&mut v[a..b]` through
-  your `impl IndexMut<Range<..>>` as a view at the use site (`v[a..b][i] = x`, `.reverse()`,
-  `iter_mut`; it was a copy) and `&mut v[r]` of a Vec with a range value
-  (`fixtures/index_mut_range_view.rs`). A few files. Importance: low.
 
 ### Survey tooling notes
 
@@ -382,9 +323,73 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
   the cfg'd `compile_error!` files are a feature artifact, not a gap); `TypeId::of::<T>()` /
   `type_name::<T>()` (36 files) are by design.
 
+## RUST_GAPS "Not supported yet" and "Silent differences" (2026-11-28)
+
+One item per shape, each checked with a probe that rustc accepts (probes in the 2026-11-28
+session scratchpad, `probes/`; `node tools/diff-one.mjs` over each). The goal is to empty both
+sections. When an item lands, take its shape out of the RUST_GAPS entry and add a fixture; delete
+the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()` and seeds above
+2^53 stay rounded, since a `u64` is a JS number. That clause stays in RUST_GAPS (or moves to
+"Integers").
+
+**Whole items of a `Vec<(usize, &mut T)>` from `iter_mut()`** (over numbers, strings or bools;
+today a compile error that suggests binding the item):
+
+- [ ] **Passed as `&mut`:** `fn bump(t: &mut (usize, &mut i32))` called as `bump(&mut rs[1])`.
+  Importance: medium.
+- [ ] **Wrapped:** `Some(&mut rs[1])` given to an `Option<&mut (usize, &mut i32)>` parameter.
+  Importance: low.
+
+**A `get_mut(..).ok_or(e)` `Result` kept in a local** (over numbers, strings or bools; today a
+compile error unless the local is matched, `?`-ed or unwrapped):
+
+- [ ] **Given to a combinator:** `r.map(|v| *v += 5)`, plus `and_then` / `map_err` / `is_ok_and`.
+  Importance: low.
+- [ ] **Printed:** `println!("{:?}", r)` (reads a copy). Importance: low.
+- [ ] **Passed on:** `add(r)` where `fn add(r: Result<&mut i32, &str>)`. Importance: low.
+- [ ] **Returned:** `m.get_mut(k).ok_or(..)` as the tail of a `-> Result<&'a mut i32, String>`
+  (the error is currently the plain `HashMap::get_mut` one). Importance: medium (a lookup helper
+  is a common shape).
+
+**A tuple holding a `&mut` to a number, string or bool, out of sight of where it's built**
+(silent today: writes through `.1` are lost):
+
+- [ ] **In a struct field:** `H { t: (1, &mut x) }`, then `*h.t.1 += 10`. Importance: low.
+- [ ] **Taken out of a collection by value:** `v.pop().unwrap()` from a
+  `Vec<(u8, &mut i32)>`, then `*last.1 += 100` (`*v[0].1 += 10` and `for (_, r) in v` already
+  write back). Also `remove(i)` and `into_iter().next()`. Importance: low.
+
+**`try_into()` from a slice or `Vec` to an array** (silent today: `Ok` of a copy whatever the
+length):
+
+- [ ] **Built into a struct field:** `v.as_slice().try_into().map(|a| S { a })` where
+  `struct S { a: [u8; 4] }`, and `S { a: v.try_into().unwrap() }`. Importance: low.
+
+**Seeded rand sequences** (silent today: different numbers than rand 0.8 for a seed):
+
+- [ ] **`Uniform::sample` over integers rejects with `gen_range`'s zone.** rand's
+  `Uniform::new` / `new_inclusive` keep their own zone (`ints_to_reject`); ours skips values
+  rand keeps. Seed 7: `Uniform::new_inclusive(-50i32, 50)` parts at the 7th sample,
+  `-50i64..=50`, `u64` and `usize` at the 4th. `gen_range` already matches for every type, and
+  `f32` / `f64` `Uniform` match. For 64-bit, check that the widening multiply is exact.
+  Importance: low.
+- [ ] **`chain`'s `size_hint` for `IteratorRandom::choose`.** Seed 7:
+  `(0..10).chain(20..30).choose(..)` is `Some(26)`, rand gives `Some(8)`. Importance: low.
+- [ ] **`chars().skip(n)`'s `size_hint` for `choose`.** Seed 7: `"hello world".chars().skip(2)`
+  gives `'r'`, rand gives `'o'`. Check the other adapters `choose` sees while here (`flat_map`
+  matched on its probe). Importance: low.
+- [ ] **`rand_distr::Normal` / `StandardNormal` via rand_distr's ziggurat** (then `LogNormal`,
+  which is built on it). Seed 7: `-0.0871`, rand gives `-1.0436`. Importance: low.
+- [ ] **`rand_distr::Exp` / `Exp1` via the ziggurat.** Seed 7: `0.1539`, rand gives `0.4902`.
+  Importance: low.
+- [ ] **`rand_distr::Poisson` via rand_distr's algorithm** (direct method under λ = 12,
+  rejection above). Seed 7, λ 3: `3`, rand gives `2`. Importance: low.
+- [ ] **The other `rand_distr` distributions**, one at a time (`Gamma` first, since `Beta`,
+  `ChiSquared`, `StudentT` and friends build on it; then `Binomial`). Importance: low.
+
 ## Known bugs
 
-Found in passing and not fixed yet (checked against the current tree, 2026-11-26). Gaps that are
+Found in passing and not fixed yet (checked against the current tree, 2026-11-28). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
 None open.

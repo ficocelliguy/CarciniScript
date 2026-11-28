@@ -159,6 +159,146 @@ macro_rules! bracketed {
     }};
 }
 
+/// `syn::buffer::Cursor`: a position in a list of token trees, which parsers built on
+/// `ParseStream::step` move along (each method hands back the token and the cursor after it).
+#[derive(Clone, Copy, Debug)]
+pub struct Cursor {
+    // (Leaked, so a cursor is `Copy` as syn's is; a box here.)
+    __toks: &'static Vec<TokenTree>,
+    __pos: usize,
+}
+
+impl Cursor {
+    pub fn empty() -> Cursor {
+        Cursor {
+            __toks: Box::leak(Box::new(Vec::new())),
+            __pos: 0,
+        }
+    }
+
+    fn __at(&self, n: usize) -> Cursor {
+        Cursor {
+            __toks: self.__toks,
+            __pos: n,
+        }
+    }
+
+    pub fn eof(self) -> bool {
+        self.__pos >= self.__toks.len()
+    }
+
+    pub fn ident(self) -> Option<(Ident, Cursor)> {
+        match self.__toks.get(self.__pos) {
+            Some(TokenTree::Ident(i)) => Some((i.clone(), self.__at(self.__pos + 1))),
+            _ => None,
+        }
+    }
+
+    pub fn punct(self) -> Option<(Punct, Cursor)> {
+        match self.__toks.get(self.__pos) {
+            // (Not a lifetime's `'`.)
+            Some(TokenTree::Punct(p)) if p.as_char() != '\'' || p.spacing() == Spacing::Alone => {
+                Some((p.clone(), self.__at(self.__pos + 1)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn literal(self) -> Option<(Literal, Cursor)> {
+        match self.__toks.get(self.__pos) {
+            Some(TokenTree::Literal(l)) => Some((l.clone(), self.__at(self.__pos + 1))),
+            _ => None,
+        }
+    }
+
+    pub fn lifetime(self) -> Option<(Lifetime, Cursor)> {
+        match (self.__toks.get(self.__pos), self.__toks.get(self.__pos + 1)) {
+            (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(i)))
+                if p.as_char() == '\'' && p.spacing() == Spacing::Joint =>
+            {
+                Some((Lifetime { ident: i.clone() }, self.__at(self.__pos + 2)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn token_tree(self) -> Option<(TokenTree, Cursor)> {
+        match self.__toks.get(self.__pos) {
+            Some(t) => Some((t.clone(), self.__at(self.__pos + 1))),
+            None => None,
+        }
+    }
+
+    /// The inside of the next group if it has this delimiter, and the cursor after it.
+    pub fn group(self, delimiter: Delimiter) -> Option<(Cursor, DelimSpan, Cursor)> {
+        match self.__toks.get(self.__pos) {
+            Some(TokenTree::Group(g)) if g.delimiter() == delimiter => {
+                let inside = Cursor {
+                    __toks: Box::leak(Box::new(g.stream().into_iter().collect())),
+                    __pos: 0,
+                };
+                Some((inside, DelimSpan, self.__at(self.__pos + 1)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn any_group(self) -> Option<(Cursor, Delimiter, DelimSpan, Cursor)> {
+        match self.__toks.get(self.__pos) {
+            Some(TokenTree::Group(g)) => {
+                let inside = Cursor {
+                    __toks: Box::leak(Box::new(g.stream().into_iter().collect())),
+                    __pos: 0,
+                };
+                Some((inside, g.delimiter(), DelimSpan, self.__at(self.__pos + 1)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn span(self) -> Span {
+        Span
+    }
+
+    /// The tokens from here to the end.
+    pub fn token_stream(self) -> TokenStream {
+        let mut out = TokenStream::new();
+        for t in &self.__toks[self.__pos.min(self.__toks.len())..] {
+            out.__push(t.__tt());
+        }
+        out
+    }
+}
+
+/// The cursor a `ParseStream::step` closure gets (`*cursor` is the same cursor here).
+pub type StepCursor = Cursor;
+
+impl Cursor {
+    pub fn error<T: std::fmt::Display>(self, message: T) -> Error {
+        Error {
+            __msg: message.to_string(),
+        }
+    }
+}
+
+/// `proc_macro2::extra::DelimSpan`: a group's spans (not tracked).
+#[derive(Clone, Copy, Debug)]
+pub struct DelimSpan;
+
+impl DelimSpan {
+    pub fn join(&self) -> Span {
+        Span
+    }
+
+    pub fn open(&self) -> Span {
+        Span
+    }
+
+    pub fn close(&self) -> Span {
+        Span
+    }
+}
+
 /// Tokens and syntax types `peek` can look for (`Token![,]`, `Ident`, `LitStr`, ..).
 pub trait __Peek {
     fn __peek_at(&self, input: &ParseBuffer, k: usize) -> bool;
@@ -226,6 +366,22 @@ impl ParseBuffer {
     /// (`syn::parse::discouraged::Speculative`) Continue from where `fork` got to.
     pub fn advance_to(&self, fork: &ParseBuffer) {
         self.__pos.set(fork.__pos.get());
+    }
+
+    /// The cursor at the next token, to look ahead without consuming.
+    pub fn cursor(&self) -> Cursor {
+        Cursor {
+            __toks: Box::leak(Box::new(self.__toks.clone())),
+            __pos: self.__pos.get(),
+        }
+    }
+
+    /// Parse by hand with a cursor: the closure returns its result and the cursor it got to,
+    /// where the stream continues.
+    pub fn step<R, F: FnOnce(StepCursor) -> SynResult<(R, Cursor)>>(&self, function: F) -> SynResult<R> {
+        let (out, rest) = function(self.cursor())?;
+        self.__pos.set(rest.__pos);
+        Ok(out)
     }
 
     pub fn lookahead1(&self) -> Lookahead1 {
@@ -1326,6 +1482,12 @@ pub struct LitInt {
 }
 
 impl LitInt {
+    pub fn base10_parse<N: std::str::FromStr>(&self) -> SynResult<N> {
+        self.base10_digits().parse::<N>().map_err(|_| Error {
+            __msg: "invalid digit found in string".to_string(),
+        })
+    }
+
     pub fn base10_digits(&self) -> String {
         let digits: String = self
             .__text
@@ -2062,6 +2224,12 @@ pub struct LitFloat {
 }
 
 impl LitFloat {
+    pub fn base10_parse<N: std::str::FromStr>(&self) -> SynResult<N> {
+        self.base10_digits().parse::<N>().map_err(|_| Error {
+            __msg: "invalid float literal".to_string(),
+        })
+    }
+
     pub fn base10_digits(&self) -> String {
         self.__text
             .trim_end_matches("f32")

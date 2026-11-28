@@ -274,6 +274,7 @@ impl Checker<'_> {
         rt: &Ty,
         method: &str,
         args: &[ast::Expr],
+        expected: Option<&Ty>,
     ) -> Option<Ty> {
         let is_any = matches!(self.shallow(rt), Ty::Dyn(t, _) if t == "Any");
         let range = self.range(m.syntax());
@@ -305,7 +306,22 @@ impl Checker<'_> {
             return None;
         }
         self.arg_count(m.syntax(), "method", 0, args.len());
-        let Some((_, t)) = self.any_type_arg(m.generic_arg_list()) else {
+        // (No turbofish: `T` from where the result goes, `fn downcast<T: Any>(self) ->
+        // Result<Box<T>, Box<dyn Any>> { self.0.downcast() }`.)
+        let expected = expected.map(|e| self.zonk(e));
+        let from_expected = || {
+            let t = match (method, expected?) {
+                ("downcast", Ty::Result(t, _)) => *t,
+                ("downcast_ref" | "downcast_mut", Ty::Option(t)) => *t,
+                _ => return None,
+            };
+            (!matches!(t, Ty::Var(_) | Ty::Unknown)).then_some(t)
+        };
+        let Some(t) = self
+            .any_type_arg(m.generic_arg_list())
+            .map(|(_, t)| t)
+            .or_else(from_expected)
+        else {
             self.error(
                 m.syntax(),
                 format!("`{method}` needs its type argument here (`{method}::<T>()`)"),
@@ -314,6 +330,14 @@ impl Checker<'_> {
             return Some(ret(fresh));
         };
         let z = self.zonk(&t);
+        // (`T` a type parameter: tested against the class the caller passes for it.)
+        if let Ty::Param(p) = &z
+            && self.dict_param(p)
+            && self.try_note_dict(p)
+        {
+            self.any_checks.insert(range, z.clone());
+            return Some(ret(t));
+        }
         if !checkable(&z) || has_param(&z) {
             let msg = format!(
                 "`{method}::<{}>()` can't be told apart at run time (structs, enums, numbers, strings, `bool`, `char`, `()`, `Vec`s, maps, sets and tuples can)",

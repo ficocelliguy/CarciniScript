@@ -7905,6 +7905,8 @@ impl<'a> Codegen<'a> {
                 None => match self.lookup("self").map(|l| l.ty.clone()) {
                     Some(Ty::Tuple(es)) => self.tuple_alt_key(&key, &method, &es),
                     Some(Ty::RefCell(e)) => self.tuple_alt_key(&key, &method, &[*e]),
+                    // (A slice impl's, `[u8]` next to `[Ch]`, by `self`'s element.)
+                    Some(Ty::Vec(e)) if key == "Vec" => self.tuple_alt_key(&key, &method, &[*e]),
                     _ => method,
                 },
             };
@@ -10166,6 +10168,14 @@ impl<'a> Codegen<'a> {
             && matches!(self.raw_ty_of(arg.syntax()), Some(Ty::Range(..)))
         {
             return (helper("getRangeBy", vec![a(0)]), Ty::Option(Box::new(vec_ty)));
+        }
+        // `v.get(r)` / `v.get_mut(r)` with `r: R` of `R: SliceIndex<[T], Output = [T]>`: a range
+        // at run time (a view for `get_mut`).
+        if matches!(method, "get" | "get_mut")
+            && self.types.slice_param_gets.contains(&self.range_of(m.syntax()))
+        {
+            let mutable = Frag::text(if method == "get_mut" { "true" } else { "false" });
+            return (helper("getRangeBy", vec![a(0), mutable]), Ty::Option(Box::new(vec_ty)));
         }
         match method {
             "len" => (rf.clone().push(".length").clone(), usize),

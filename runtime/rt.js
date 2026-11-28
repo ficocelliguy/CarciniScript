@@ -5089,10 +5089,12 @@
       if (lo > end || end > n) return null;
       return mutable ? this.$sliceMut(v, lo, hi, inclusive, "<std>") : v.slice(lo, end);
     },
-    // `v.get(r)` with a range value.
-    $getRangeBy(v, r) {
+    // `v.get(r)` with a range value (`get_mut` too, a view, with `r` of an `R: SliceIndex<[T],
+    // Output = [T]>`).
+    $getRangeBy(v, r, mutable = false) {
+      if (!(r instanceof Iter && r.it instanceof RangeIt)) return null;
       const it = r.it;
-      return this.$getRange(v, it.i, it.hi, it.incl, false);
+      return this.$getRange(v, it.i, it.hi, it.incl, mutable);
     },
     // `v.split_at_mut(mid)`: views of both halves.
     $splitAtMut(v, mid, location) {
@@ -5990,6 +5992,30 @@
         }
         return (first ?? t[0][0]).call(this, ...a);
       };
+    },
+    // `is::<T>()` / `downcast_ref::<T>()` / `downcast::<T>()` on a `dyn Any` with `T` a type
+    // parameter whose class `d` the caller passed: whether `v` holds a `T`, by its shape (as the
+    // checks of a concrete `T` are).
+    $anyIsT(v, d) {
+      if (d == null) return false;
+      if (typeof d === "function") return v instanceof d;
+      if (d.kind !== undefined) {
+        if (d.big) return typeof v === "bigint";
+        if (d.float) return typeof v === "number";
+        if (typeof v !== "number" || !Number.isInteger(v)) return false;
+        if (d.bits >= 53) return d.signed || v >= 0;
+        return d.signed ? v >= -(2 ** (d.bits - 1)) && v < 2 ** (d.bits - 1) : v >= 0 && v < 2 ** d.bits;
+      }
+      const p = rt.$p(d);
+      if (p === rt.$prims.str) return typeof v === "string";
+      if (p === rt.$prims.char) return typeof v === "string" && [...v].length === 1;
+      if (p === rt.$prims.bool) return typeof v === "boolean";
+      if (p === rt.$prims.unit) return v === undefined;
+      if (p === rt.$prims.Map) return v instanceof rt.HashMap;
+      if (p === rt.$prims.Set) return v instanceof rt.HashSet;
+      if (d.tup !== undefined) return Array.isArray(v) && v.length === d.tup;
+      if (d.vec) return Array.isArray(v);
+      return false;
     },
     // Whether an impl's element class `d` (`null`: a type parameter) is the class `c` passed for
     // the element (`undefined` when the caller had none).

@@ -224,6 +224,8 @@ impl Checker<'_> {
         }
         match self.zonk(ret) {
             Ty::Option(inner) if referent(&inner) => Some(true),
+            // `-> Result<&mut i32, E>`: `Ok(slot)` or the error (not for a type parameter).
+            Ty::Result(inner, _) if self.cellable(&inner) => Some(true),
             _ => None,
         }
     }
@@ -347,7 +349,7 @@ impl Checker<'_> {
                     .map(|(p, t)| {
                         p.ty().is_some_and(|w| {
                             matches!(w, ast::Type::PathType(_)) && super::written_mut_ref(&w)
-                        }) && matches!(self.zonk(t), Ty::Option(inner) if self.cellable(&inner))
+                        }) && matches!(self.zonk(t), Ty::Option(inner) | Ty::Result(inner, _) if self.cellable(&inner))
                     })
                     .collect()
             })
@@ -508,15 +510,18 @@ impl Checker<'_> {
         let e = strip_parens(e);
         match &e {
             ast::Expr::CallExpr(c) => {
+                // (`Ok(&mut x)` for a `Result<&mut i32, E>`: `Ok` of the slot.)
                 if let Some(ast::Expr::PathExpr(p)) = c.expr()
-                    && p.syntax().text() == "Some"
+                    && matches!(p.syntax().text().to_string().as_str(), "Some" | "Ok")
                     && let Some(a) = c.arg_list().and_then(|l| l.args().next())
                 {
                     return self.keep_slot(&a);
                 }
                 self.fn_ret_slot(&e) == Some(true)
             }
-            ast::Expr::PathExpr(_) => self.option_slot_shape(&e).is_some(),
+            ast::Expr::PathExpr(_) => {
+                self.option_slot_shape(&e).is_some() || self.result_slot_local(&e).is_some()
+            }
             ast::Expr::MethodCallExpr(m) => {
                 let name = m.name_ref().map(|n| n.text().to_string()).unwrap_or_default();
                 if matches!(name.as_str(), "as_mut" | "as_deref_mut") && self.as_mut_of_place(&e) {
@@ -832,6 +837,13 @@ impl Checker<'_> {
         let Some(mut ret) = f.ret_type().and_then(|r| r.ty()) else {
             return;
         };
+        // `-> (u8, &mut i32)`: the returned tuple's slots.
+        if let ast::Type::TupleType(_) = &ret
+            && let Some(shape) = self.written_slot_elem(&ret)
+        {
+            self.ret_tuple_slots.insert(key, shape);
+            return;
+        }
         // `Box<dyn Iterator<..>>`
         if let ast::Type::PathType(p) = &ret
             && let Some(seg) = p.path().and_then(|p| p.segment())
@@ -1038,7 +1050,15 @@ impl Checker<'_> {
         // `let o = self.timer.as_mut();` / `let o = Some(&mut x);` / `let o = s.find("a");`:
         // `o` holds `null` or a slot.
         if self.keep_opt_slot(init) {
-            self.slot_options.insert(n, SlotShape::Slot);
+            // (`let r = Ok(&mut x);` / `let r = q;` of such a `Result`: `Ok(slot)`.)
+            let ok = matches!(strip_parens(init), ast::Expr::CallExpr(c)
+                if c.expr().is_some_and(|f| f.syntax().text() == "Ok"))
+                || self.result_slot_local(init).is_some();
+            if ok {
+                self.slot_results.insert(n, SlotShape::Slot);
+            } else {
+                self.slot_options.insert(n, SlotShape::Slot);
+            }
             return;
         }
         if let Some(s) = self.option_slot_shape(init) {
@@ -1196,6 +1216,10 @@ impl Checker<'_> {
                 let n = p.path()?.as_single_name_ref()?;
                 self.slot_items.get(n.text().to_string().as_str()).cloned()
             }
+            // `pick(&mut x).1` of your `fn pick(..) -> (u8, &mut i32)`.
+            e @ (ast::Expr::CallExpr(_) | ast::Expr::MethodCallExpr(_)) => {
+                self.call_tuple_slot_shape(&e)
+            }
             ast::Expr::FieldExpr(f) => {
                 let i = f.name_ref()?.as_tuple_field()?;
                 match self.tuple_slot_shape(&f.expr()?)? {
@@ -1243,6 +1267,85 @@ impl Checker<'_> {
             ast::Type::TupleType(_) => self.written_slot_elem(t),
             _ => None,
         }
+    }
+
+    /// A function's written `-> (u8, &mut i32)`: where the tuple it returns holds slots.
+    pub(super) fn ret_tuple_slot_shape(&mut self, t: &ast::Type) -> Option<SlotShape> {
+        self.written_slot_elem(t)
+    }
+
+    /// `e` returned from a function declared `-> (u8, &mut i32)`: its `&mut`s are kept as slots,
+    /// in `if` / `match` / block tails too.
+    pub(super) fn keep_ret_tuple(&mut self, e: &ast::Expr, shape: &SlotShape) {
+        match strip_parens(e) {
+            ast::Expr::IfExpr(i) => {
+                if let Some(b) = i.then_branch() {
+                    self.keep_ret_tuple(&ast::Expr::BlockExpr(b), shape);
+                }
+                match i.else_branch() {
+                    Some(ast::ElseBranch::Block(b)) => {
+                        self.keep_ret_tuple(&ast::Expr::BlockExpr(b), shape)
+                    }
+                    Some(ast::ElseBranch::IfExpr(e)) => {
+                        self.keep_ret_tuple(&ast::Expr::IfExpr(e), shape)
+                    }
+                    None => {}
+                }
+            }
+            ast::Expr::MatchExpr(m) => {
+                let arms: Vec<ast::Expr> = m
+                    .match_arm_list()
+                    .into_iter()
+                    .flat_map(|l| l.arms())
+                    .filter_map(|a| a.expr())
+                    .collect();
+                for a in arms {
+                    self.keep_ret_tuple(&a, shape);
+                }
+            }
+            ast::Expr::BlockExpr(b) => {
+                if let Some(t) = b.stmt_list().and_then(|l| l.tail_expr()) {
+                    self.keep_ret_tuple(&t, shape);
+                }
+            }
+            e => self.keep_slot_shape(&e, shape),
+        }
+    }
+
+    /// A call of one of your functions or methods declared `-> (u8, &mut i32)`: the slot shape
+    /// of the tuple it returns.
+    pub(super) fn call_tuple_slot_shape(&self, e: &ast::Expr) -> Option<SlotShape> {
+        let key = match strip_parens(e) {
+            ast::Expr::CallExpr(c) => match c.expr()? {
+                ast::Expr::PathExpr(p) => {
+                    let path = p.path()?;
+                    match path.qualifier() {
+                        // `Self::pick(..)` / `W::pick(..)`
+                        Some(q) => {
+                            let adt = match q.syntax().text().to_string().as_str() {
+                                "Self" => match self.self_ty.as_ref()? {
+                                    Ty::Adt(a, _) => a.clone(),
+                                    _ => return None,
+                                },
+                                other => other.to_string(),
+                            };
+                            format!("{adt}::{}", path.segment()?.name_ref()?.text())
+                        }
+                        None => path.as_single_name_ref()?.text().to_string(),
+                    }
+                }
+                _ => return None,
+            },
+            ast::Expr::MethodCallExpr(m) => {
+                let rt = self.raw.get(&self.range(m.receiver()?.syntax()))?;
+                let Ty::Adt(adt, _) = self.zonk(rt) else {
+                    return None;
+                };
+                format!("{adt}::{}", m.name_ref()?.text())
+            }
+            _ => return None,
+        };
+        self.ret_tuple_slots.get(&key).cloned()
     }
 
     /// `&mut T` → a slot; `(A, &mut T)` → a tuple with slots in those positions.
@@ -1343,6 +1446,14 @@ impl Checker<'_> {
     pub(super) fn bind_slot_option(&mut self, scrutinee: Option<&ast::Expr>, pat: &ast::Pat) {
         // (Also `Ok(p)` against a local holding `m.get_mut(k).ok_or(e)`.)
         let (shape, variant) = match scrutinee.and_then(|s| self.option_slot_shape(s)) {
+            // (A call of one of your functions declared `-> Result<&mut i32, E>`: `Ok(p)`.)
+            Some(s)
+                if scrutinee
+                    .and_then(|x| self.raw.get(&self.range(x.syntax())))
+                    .is_some_and(|t| matches!(self.zonk(t), Ty::Result(..))) =>
+            {
+                (s, "Ok")
+            }
             Some(s) => (s, "Some"),
             // `Some(&mut x)` itself, of a number, string or `Option` (`let Some(p) = Some(&mut x)
             // else { .. }`).

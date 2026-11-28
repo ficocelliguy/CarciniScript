@@ -1076,7 +1076,7 @@ impl Checker<'_> {
         // (Marker traits every value here has: one thread, no unsized values.)
         if matches!(
             b,
-            "Sized" | "Send" | "Sync" | "Unpin" | "UnwindSafe" | "RefUnwindSafe"
+            "Sized" | "Send" | "Sync" | "Unpin" | "UnwindSafe" | "RefUnwindSafe" | "Any"
         ) {
             return true;
         }

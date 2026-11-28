@@ -136,15 +136,16 @@ Compile errors in code a script could plausibly contain:
 - **A tuple holding a `&mut` to a number, string or bool holds a slot only where it's built or
   received in sight**: a `let` of a tuple literal (`let t = (1, &mut x);`) or with a written
   tuple type, a parameter written `(usize, &mut i32)` / `&mut (usize, &mut i32)`, and what
-  those are bound to or borrowed into (`let (i, r) = t;`, `let u = &t;`). A tuple returned
-  from a function declared `-> (u8, &mut i32)`, or stored in a struct field or a collection,
-  holds a copy, so writes through its `.1` don't reach `x`.
+  those are bound to or borrowed into (`let (i, r) = t;`, `let u = &t;`), and what your own
+  function or method declared `-> (u8, &mut i32)` returns. A tuple stored in a struct field or
+  a collection holds a copy, so writes through its `.1` don't reach `x`.
 - **`v.try_into()` from a slice or `Vec` to an array checks the length only where the code
   around it writes one**: a `let` annotation (`let a: [u8; 4] = ..` / `Result<[u8; 4], _>`),
   a parameter of one of the file's functions, the function's return type, or
   `u32::from_le_bytes(..)` and the like, through `?`, `.unwrap()`, `.expect(..)` and `.ok()`,
-  with the length a literal or a `const` of the file. Elsewhere (a struct field's value, an
-  assignment to an existing local) array lengths aren't in the types, and the conversion is
+  or the local it's assigned to (`a = s.try_into()?`, or `Ok(b) => a = b` in a `match` /
+  `if let` / `while let`, with `let mut a: [u8; 4]`), with the length a literal or a `const` of
+  the file. Elsewhere (a struct field's value) array lengths aren't in the types, and the conversion is
   `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)` always checks.
 - **Seeded random numbers are rand 0.8's, except where a `u64` is involved.** `StdRng`
   (ChaCha12) and `SmallRng` (Xoshiro256++) seeded with `seed_from_u64` or `from_seed` give
