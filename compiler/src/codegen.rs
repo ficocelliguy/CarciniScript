@@ -5104,6 +5104,13 @@ impl<'a> Codegen<'a> {
                 f.push(" = ").append(rf);
                 (f, Ty::Unit)
             }
+            // `_ = expr;`: evaluate it for its effects; the value is dropped.
+            BinaryOp::Assignment { op: None }
+                if matches!(strip_parens_expr(&lhs), ast::Expr::UnderscoreExpr(_)) =>
+            {
+                let (rf, _) = self.emit_expr(&rhs, None);
+                (rf.wrap("void (", ")"), Ty::Unit)
+            }
             BinaryOp::Assignment { op } => {
                 let assignable = match strip_refs(&lhs) {
                     ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_) | ast::Expr::PrefixExpr(_) => {
@@ -5131,7 +5138,13 @@ impl<'a> Codegen<'a> {
                     // Destructuring targets are places, so no copies: `[a, b] = ...`.
                     ast::Expr::TupleExpr(t) => {
                         let targets: Vec<Frag> =
-                            t.fields().map(|f| self.emit_expr(&f, None).0).collect();
+                            // (`(a, _) = ..`: a hole, `[a, ] = ..`.)
+                            t.fields()
+                                .map(|f| match strip_parens_expr(&f) {
+                                    ast::Expr::UnderscoreExpr(_) => Frag::text(""),
+                                    _ => self.emit_expr(&f, None).0,
+                                })
+                                .collect();
                         let ty = self.ty_of(lhs.syntax()).unwrap_or(Ty::Unknown);
                         (
                             Frag::text("[")
@@ -8945,7 +8958,9 @@ impl<'a> Codegen<'a> {
     /// Lower a pattern matched against `subject` into test conditions and bindings.
     fn lower_pat(&mut self, p: &ast::Pat, subject: &str, out: &mut PatCode) {
         match p {
-            ast::Pat::WildcardPat(_) => {}
+            // (`..` as a field of `Some(..)` / `Ok(..)` / `Err(..)`: tuple and slice patterns
+            // handle their own.)
+            ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => {}
             ast::Pat::ParenPat(pp) => {
                 if let Some(inner) = pp.pat() {
                     self.lower_pat(&inner, subject, out);
@@ -9451,12 +9466,45 @@ impl<'a> Codegen<'a> {
         inner: &Ty,
         method: &str,
     ) -> (Frag, Ty) {
+        // `c.borrow_mut().take()` / `.get_or_insert_with(..)` of a `RefCell<Option<T>>`: the
+        // borrow (`κσ.$refBorrow(c, ..)`) is made once and bound, and its `.v` is the place.
+        if matches!(
+            method,
+            "take" | "replace" | "get_or_insert" | "get_or_insert_with" | "get_or_insert_default" | "insert"
+        ) && self.recv_override.is_none()
+            && !is_pure(&strip_refs(recv))
+            && let ast::Expr::MethodCallExpr(b) = strip_parens_expr(recv)
+            && b.name_ref().is_some_and(|n| n.text() == "borrow_mut")
+            && b.receiver().and_then(|r| self.ty_of(r.syntax())).is_some_and(|t| matches!(t, Ty::RefCell(_)))
+            && let Some(cell) = rf.plain().strip_suffix(".v").map(|_| {
+                let mut c = rf.clone();
+                if let Some(last) = c.parts.last_mut() {
+                    last.1.truncate(last.1.len() - 2);
+                }
+                c
+            })
+            && cell.plain().len() + 2 == rf.plain().len()
+        {
+            let t = self.temp();
+            let rty = self.ty_of(recv.syntax()).unwrap_or(Ty::Unknown);
+            self.recv_override = Some((self.range_of(recv.syntax()), format!("{t}.v"), rty));
+            let (f, ty) = self.emit_method(m);
+            self.recv_override = None;
+            let mut out = Frag::text(format!("(({t}) => "));
+            out.append(f).push(")(").append(cell).push(")");
+            return (out, ty);
+        }
+        let bound = |cg: &Self| {
+            cg.recv_override
+                .as_ref()
+                .is_some_and(|(r, _, _)| *r == cg.range_of(recv.syntax()))
+        };
         // (Before the arguments are emitted: `Vec::new` there isn't a value.)
         if matches!(
             method,
             "get_or_insert" | "get_or_insert_with" | "get_or_insert_default" | "insert"
         ) {
-            if !is_pure(&strip_refs(recv)) {
+            if !is_pure(&strip_refs(recv)) && !bound(self) {
                 self.unsupported(
                     m.syntax(),
                     &format!("`Option::{method}` on this expression"),
@@ -9492,7 +9540,7 @@ impl<'a> Codegen<'a> {
         };
         // `take`/`replace` read and write the receiver, so it must be an assignable JS place.
         let swap = |cg: &mut Self, value: Frag| {
-            if !is_pure(&strip_refs(recv)) {
+            if !is_pure(&strip_refs(recv)) && !bound(cg) {
                 cg.unsupported(
                     m.syntax(),
                     &format!("`Option::{method}` on this expression"),
@@ -9725,21 +9773,32 @@ impl<'a> Codegen<'a> {
     /// `vacant.insert(v)`, `entry.or_insert(v)` of a kept entry): the map's slot for the key.
     fn prelude_entry_slot(&mut self, m: &ast::MethodCallExpr) -> Option<Frag> {
         let recv = m.receiver()?;
-        let Some(Ty::Adt(n, _)) = self.ty_of(recv.syntax()) else {
+        let Some(Ty::Adt(n, args)) = self.ty_of(recv.syntax()) else {
             return None;
         };
         let mode = match (n.as_str(), &*m.name_ref()?.text()) {
             ("StdOccupiedEntry", "get_mut" | "into_mut") => "get",
             ("StdVacantEntry", "insert") | ("StdMapEntry", "or_insert") => "insert",
-            ("StdMapEntry", "or_insert_with") => "lazy",
+            ("StdMapEntry", "or_insert_with" | "or_default") => "lazy",
+            ("StdMapEntry", "or_insert_with_key") => "lazyKey",
             _ => return None,
         };
         let (rf, _) = self.emit_expr(&recv, None);
-        let arg = self
-            .emit_args(m.arg_list(), &[])
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| Frag::text("undefined"));
+        let arg = if m.name_ref()?.text() == "or_default" {
+            // (The default is only built when the key is missing.)
+            let v = args.get(1).cloned().unwrap_or(Ty::Unknown);
+            let made = if matches!(v, Ty::Param(_)) && self.dict_of(&v) != "undefined" {
+                format!("{}.default()", self.dict_of(&v))
+            } else {
+                default_value(&v).unwrap_or_else(|| "undefined".into())
+            };
+            Frag::text(format!("() => {made}"))
+        } else {
+            self.emit_args(m.arg_list(), &[])
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Frag::text("undefined"))
+        };
         let mut f = Frag::mapped(self.off(m.syntax()), "κσ.$entrySlot(");
         f.append(rf)
             .push(format!(", \"{mode}\", "))

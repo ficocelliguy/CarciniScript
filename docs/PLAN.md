@@ -203,11 +203,11 @@ its files into "uncategorized" (it has happened twice, moving 800 and 1,000 file
 uncategorized count jumps, check the report's top messages before reading anything else into
 the numbers.
 
-The last run (2026-11-29) had language features all supported in 82.7% of files (5,632 of
-6,812; 73.1% counting std gaps). The registry grew by 1,244 files, and the files shared with the
-11-27 run went from 84.1% to 84.4%. Most failing files that have only fixable gaps fail on names
-from another file or crate, not on a language feature. The gaps left are ranked in "Corpus gaps by
-files affected (2026-11-29)" below.
+The last run (2026-11-29 afternoon, `73eb8f6`) had language features all supported in 86.9% of
+files (5,920 of 6,812; 76.5% counting std gaps), up from 82.7% that morning on the same files,
+almost all of it from the unsafe-memory work. Most failing files that have only fixable gaps fail
+on names from another file or crate, not on a language feature. The gaps left are ranked in
+"Corpus gaps by files affected (2026-11-29)" below.
 
 **Not planned:** raw pointers and their methods (`as_ptr`, `as_mut_ptr`, `get_unchecked`,
 `set_len`) beyond the fat-pointer emulation that already compiles them (RUST_GAPS "Raw
@@ -286,68 +286,41 @@ survey file; for those the count is files using the construct, and none would fl
 
 ## Corpus gaps by files affected (2026-11-29)
 
-The 2026-11-29 survey (main tree with that morning's uncommitted work) covered 6,812 non-fixture
-files in 254 crates (the registry grew by 1,244 files). 82.7% are language-OK and 73.1% are OK
-counting std gaps. The 5,568 files shared with 11-27 went from 4,684 to 4,699 OK; the new files
-pass at 75%, which is what lowered the headline. 987 files compile clean and 3,656 only name things
-from another crate or file. 2,169 have a blocking gap: 1,833 of them touch something that can't run
-in a browser (1,463 have nothing else blocking), and only 336 are blocked by fixable gaps alone.
+Re-run on the afternoon of 2026-11-29 at `73eb8f6` (clean tree; same registry as the morning
+run: 6,812 non-fixture files in 254 crates). 86.9% are language-OK (5,920, up from 5,632 that
+morning) and 76.5% are OK counting std gaps (was 73.1%). 288 files went to OK (164 now have only
+external names left, 109 only std gaps, 16 compile clean) and 5 went the other way, each now
+stopping on a later, explicit layout error (hashbrown `control/tag.rs` x3, triomphe `arc_union.rs`)
+or the `.cast()` bug (zlib-rs `weak_slice.rs`; since fixed). 1,014 files compile clean and
+3,813 only name things from another crate or file. 1,985 have a blocking gap: 1,630 of them touch
+something that can't run in a browser (1,285 have nothing else blocking), and 355 are blocked by
+fixable gaps alone.
 
 "Files" counts the corpus files that hit the gap. "Flips" counts the files where it is the only blocker
 and nothing browser-only is present, so it is how many more files would compile once the gap is
 fixed. Each item has a single-file probe that rustc accepts and the compiler rejects. The probes
-(`p1_consts.rs`..`p6_pathfn.rs`) and the tools (`browser.mjs` for the browser split,
-`items.mjs` for these counts, `why.mjs` and `gm.mjs` for examples, `vdiff.mjs` for verdict diffs) are in
+(`p1_consts.rs`..`p11.rs`; every one still fails except `p1`, `p5*`, `p7` and `p10`), the
+morning's outputs (`prev2/`) and the tools (`browser.mjs` for the browser split,
+`items3.mjs` for these counts, `zero.mjs <ast> REGEX` for files per message, `why.mjs` and `gm.mjs` for examples, `vdiff.mjs` for verdict diffs) are in
 `%TEMP%\carciniscript-probes-2026-11-29\`.
 
 ### Fixable gaps, by files that would flip
 
-- [ ] **Primitive methods used as paths.** `.all(u8::is_ascii_digit)`, `.map(u8::to_ascii_lowercase)`
-  and `u8::leading_ones(x)` fail with "cannot find value/function `u8::..`"; `u32::from_le_bytes(b)`
-  works. Importance: medium. Corpus: 17 files, 5 flips (chrono, jiff, num-traits'
-  `prim_int_impl!`).
-- [ ] **`Vec::get_unchecked` / `get_unchecked_mut`.** "no method named `get_unchecked` found for
-  struct `Vec<u32>`" (the method is on slices; in JS it is plain indexing, so it is not a
-  memory-layout gap). Importance: medium. Corpus: 49 files, 13 flips (aho-corasick, ascii,
-  base64-simd, crossbeam-channel, futures-util, httparse).
-- [ ] **`include!` / `include_bytes!` / `include_str!` of sibling files.** Importance: medium.
-  Corpus: 14 files, 10 flips.
-- [ ] **`macro_rules` matching.** "no rules of the macro matched" on invocations rustc accepts.
-  Importance: medium. Corpus: 10 files, 10 flips (4 crates).
-- [ ] **`Option` methods on a `RefCell::borrow_mut()` (and other guard) place.**
-  `c.borrow_mut().take()` and `c.borrow_mut().get_or_insert_with(Cache::default)` fail with
-  "`Option::take` on this expression is not supported"; with "references into containers" this is
-  the `&mut`-into-a-container family. Importance: medium (common in scripts that keep state in a
-  `thread_local!`/`RefCell`). Corpus: 23 files, 9 flips (chrono `offset/local/unix.rs`).
-- [ ] **`_ = expr;`.** `_ = v.pop();` fails with "assignment to this place is not supported" and
-  "this expression is not supported". Importance: medium (common since Rust 1.59). Corpus: 23
-  files, 6 flips (ra_ap_stdx).
-- [ ] **`.entry(k)` held or returned without `.or_insert` / `.or_default`.** Matching
-  `Entry::Occupied` / `Entry::Vacant` directly works; keeping the `Entry` in a variable, returning it,
-  or calling other methods on it does not. Importance: medium. Corpus: 14 files, 6 flips (borsh,
-  gimli, hashbrown `set.rs`).
-- [ ] **`FromStr::from_str` as a function.** `.map(|s| FromStr::from_str(s))` / `.map(FromStr::from_str)`
-  fail with "the standard library function `FromStr::from_str` is not supported". Importance:
-  low. Corpus: 5 files, 5 flips (rouille, tiny_http, winnow examples).
-- [ ] **`core::marker::PhantomData` written as a path value.** `P { m: core::marker::PhantomData }`
-  fails; a bare `PhantomData` works. Importance: low. Corpus: 10 files, 3 flips.
-- [ ] **`std::array::from_fn`.** Importance: low (but scripts reach for it). Corpus: 8 files, 2
-  flips (itertools, ring, tokio).
-- [ ] **`slice::Iter::as_slice()`.** "the iterator adapter `.as_slice()` is not supported".
-  Importance: low. Corpus: 16 files, 1 flip.
-- [ ] **Rest-only patterns on std variants.** `Some(..)`, `Ok(..)` and `Err(..)` fail with "this
-  pattern is not supported"; `E::V(..)` on a user enum works. Importance: medium for scripts
-  (`matches!(x, Some(..))` is idiomatic), low in the corpus: 5 files, 1 flip (anstream, borsh).
-- [ ] **Cross-file buckets (same-file probes pass).** `.into()` / `Default::default()` / `collect()`
-  needing an expected type: 75 files, 27 flips. A file's own type named like a std type (`Iter`,
-  `Global`) defined in another file: 53 files, 20 flips. `.0` / `.1` on a value of unknown type:
-  61 files, 21 flips. Generic "mismatched types": about 108 files, spread across many constructs.
-  These fail because the type or impl lives in another module, which is where to look first.
-  Importance: medium.
-- [ ] **Smaller generic/trait gaps** (5 to 10 flips each): methods on a type parameter through a
-  bound from another file or a supertrait; std-trait methods on type parameters (`S: Clone` →
-  `clone_from`, `R: Read` → `read_vectored`); one trait implemented for types that are one type in JS
-  (`str`/`String`, `[T]`/`Vec<T>`); missing std `From` impls (`char: From<u8>`).
+- [ ] **Cross-file buckets (same-file probes pass).** "type annotations needed" (`.into()` /
+  `Default::default()` / `collect()` needing an expected type): 62 files, 29 where it's the only
+  blocker (+17 files for "type annotations needed for _"). "unsupported construct" (mostly `.0` /
+  `.1` on a value of unknown type): 93 files, 29 solo. Generic "mismatched types": 131 files, 32
+  solo, spread across many constructs (29 of them were the inferred-target `.cast()` bug, since
+  fixed). A file's own type named like a std type (`Iter`, `Global`) defined in another file:
+  about 50 files (not recounted). These fail because the type or impl lives in another module, which is where to
+  look first. Importance: medium. `Vec::get_unchecked(_mut)` was in this list (49 files) and now
+  compiles. The 7 files still filed under it name an element type from another file
+  (`Vec<Entry__file<T>>`) or `Pin::get_unchecked_mut`. The 6 files the survey filed under
+  "`.entry(..)` without `.or_insert(..)`" are cross-file too (re-triaged 2026-11-29): borsh's
+  `BTreeMap` and `Entry` come through its `maybestd` re-export, gimli's map is an `IndexMap`
+  named through `crate::`, hashbrown's `set.rs` calls its own `HashMap`. So are most "no method
+  named .. found for type parameter" errors (winnow's `Parser`, petgraph's `EdgeType`, base64's
+  `Engine`: bounds from another file).
 
 Not std gaps although the survey files them so: rayon's `drive_unindexed` / `with_producer` /
 `collect_vec_list`, regex-automata's `with_state_ids`, num-integer's `gcd` / `sqrt` on primitives,
@@ -359,26 +332,28 @@ Files touching each bucket, files where that bucket is the only blocker, and cra
 
 | Bucket | Files | Only | Crates | Main shapes |
 |---|---|---|---|---|
-| Raw memory / unsafe / pointers | 951 | 417 | 150 | unsafe/memory (882), `union` (130), `slice::from_raw_parts`, `set_len` |
-| Threads / sync / atomics | 818 | 407 | 168 | `Arc`, `thread::spawn`, mpsc, `AtomicPtr`, `Once::new`, `spin_loop` |
-| OS / FFI / C types / `extern` | 398 | 132 | 48 | `extern` blocks (165 + 54 items), `c_void` (130), `RawFd` / `OwnedFd` / `RawHandle`, `CStr` |
+| Threads / sync / atomics | 779 | 415 | 165 | `Arc`, `thread::spawn`, mpsc, `AtomicPtr`, `Once::new`, `spin_loop` |
+| Raw memory / unsafe / pointers | 678 | 266 | 128 | unsafe/memory (444), "does not permit zero-initialization" (171), `union` (130), `MaybeUninit::as_mut_ptr` |
+| OS / FFI / C types / `extern` | 404 | 166 | 49 | `extern` blocks (165 + 54 items), `c_void` (130), `RawFd` / `OwnedFd` / `RawHandle`, `CStr` |
+| Allocator | 60 | 10 | 19 | `alloc::Global`, `GlobalAlloc`, `Allocator`, zeroed allocator types |
 | Proc-macro API outside a proc-macro crate | 60 | 50 | 13 | |
 | Process / env / stdin | 52 | 27 | 36 | `env::var`, `env!`, `process::abort` |
 | Network | 50 | 21 | 9 | `TcpStream`, `TcpListener` |
-| Allocator | 44 | 8 | 18 | `alloc::Global`, `GlobalAlloc`, `Allocator` |
 | Inline asm / arch intrinsics | 23 | 6 | 13 | `asm!`, aarch64 NEON |
 | Filesystem | 15 | 9 | 3 | `Permissions` |
 | Panic hooks / backtrace | 4 | 2 | 4 | |
 
-Inside unsafe/memory, by files: `mem::zeroed` 192, `MaybeUninit` 127 (+51 `uninit`),
-`size_of` 118 (+75 by path), pointer reads/writes 111, `NonNull` 83, `transmute` 81, pointer-type
-casts 77, `UnsafeCell` 63, `from_raw_parts(_mut)` 102, pointer-to-integer casts 54 (34 the other
-way), `copy` / `copy_nonoverlapping` 74, `unreachable_unchecked` 29, `ManuallyDrop` 22.
-`UnsafeCell`, `ManuallyDrop`, `MaybeUninit`, `mem::zeroed`, `unreachable_unchecked` and
-`size_of` / `align_of` / `needs_drop` now compile (FEATURES.md; differences in RUST_GAPS "Raw
-pointers"; 122 files had only those left, 225 together with the pointer shapes). The pointer
-shapes compile too, as fat pointers (RUST_GAPS "Raw pointers"). Only `transmute`, pointer-type casts,
-pointer/integer casts and `union` type punning are inherently about layout.
+Unsafe/memory went from 882 files to 444 after the unsafe-memory commits. What is left, by files:
+"raw pointers, transmute" 254 (by message: `transmute` and reinterpreting casts 82 + 39, pointer
+casts between pointee types 82, pointer-to-integer casts 57 and 33 the other way, a raw pointer to
+a number/string/bool 22), `size_of` 190 and `align_of` 40, the `alloc` API (`Layout` 36,
+`dealloc` / `handle_alloc_error` 18 each, `alloc` / `from_size_align` 15 each), `PhantomPinned` 9.
+The `size_of` hits are mostly not layout gaps. 76 files call it without an import (it is
+in the prelude since Rust 1.80 and now compiles bare), and 105 take the size of a type from another file or of a type parameter
+(`` `size_of` of `{unknown}` ``, 17 where it is the only blocker). The type parameter case is by
+design (RUST_GAPS "Raw pointers"). The other-file case belongs with the external names. Only
+`transmute`, pointer-type casts, pointer/integer casts and `union` type punning are inherently
+about layout.
 
 ## Corpus gaps by files affected (2026-11-27)
 
@@ -417,6 +392,14 @@ how many it is the only blocker in; both skip browser-impossible files. Ordered 
   emulate and are now filed as external. An unresolved `T::item` on a type parameter stays a
   generic error, so the report decides from the signature whether its bound is from elsewhere
   (filing it as a language gap moved 170 cross-file files into "generics in this position").
+- Classifier blind spots seen on 2026-11-29 (afternoon run): "the type `X` does not permit
+  zero-initialization" (173 files) and "`size_of` of `{unknown}`" (105 files) are filed as
+  generic or unsafe/memory gaps even when `X` is a type from another file or crate
+  (`super::super::Foundation::HANDLE`, `windows_sys::core::GUID`, `libc::cpu_set_t`, nearly all
+  windows-sys) or `{unknown}`. They should be external names. In 22 and 17 files that is the only
+  thing blocking, which understates the headline by roughly 0.5 points. Classify took 683 s
+  instead of 228 s because of an `overflowing_literals` slowdown on large array literals (brotli
+  `dictionary/mod.rs`, 524 s alone), since fixed.
 - Still open in the survey itself: `cfg(feature = ..)` is off for every file (rustc too, so
   the cfg'd `compile_error!` files are a feature artifact, not a gap); `TypeId::of::<T>()` /
   `type_name::<T>()` (36 files) are by design.
@@ -435,7 +418,41 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 Found in passing and not fixed yet (checked against the current tree, 2026-11-29). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-None open.
+- [ ] **A `&mut` reader given to a by-value reader parameter reads a copy.** Silent. A
+  generic parameter's value is copied on read (it may be a `Copy` struct), so the callee's
+  `R` is a clone of the caller's `Cursor`: the caller's position doesn't move. (`&mut slice` is
+  rejected for this reason, RUST_GAPS "std::io"; a `Cursor` isn't.) It is also why there's no
+  `Read::by_ref()`. rustc prints `6`, CarciniScript `0`:
+  ```rust
+  use std::io::{BufRead, BufReader, Cursor};
+  fn main() {
+      let mut c = Cursor::new(b"ab\ncd\n".to_vec());
+      {
+          let mut r = BufReader::new(&mut c);
+          let mut l = String::new();
+          r.read_line(&mut l).unwrap();
+      }
+      println!("{}", c.position());
+  }
+  ```
+- [ ] **A path-qualified macro call naming another module's macro of the same name recurses.**
+  `types::make!(..)` inside `macro_rules! make` expands the outer `make` again until "recursion
+  limit reached" (wasmparser's `super::types::define_type_id!` in `component_types.rs`). The
+  invocation's path is ignored when picking the definition:
+  ```rust
+  mod types {
+      macro_rules! make { ($n:ident) => { pub struct $n; }; }
+      pub(crate) use make;
+  }
+  macro_rules! make {
+      ($n:ident) => {
+          types::make!($n);
+          impl $n { fn hi(&self) -> u8 { 1 } }
+      };
+  }
+  make!(A);
+  fn main() { println!("{}", A.hi()); }
+  ```
 
 ## Risks
 

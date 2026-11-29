@@ -687,35 +687,28 @@ impl Checker<'_> {
                         _ => None,
                     })
                     .map(|ty| self.lower_type(&ty));
-                if let Some(to) = to {
-                    let (f, z) = (self.zonk(&t), self.zonk(&to));
-                    let kind = self.ptr_cast(&f, &z);
-                    if kind != PtrCast::Same {
-                        let r = self.range(m.syntax());
-                        self.ptrs.casts.insert(r, kind.clone());
+                // (`p.cast()` with the target left to inference: settled at the end of the
+                // function, once the pointer it makes is known.)
+                let z = match to {
+                    Some(to) => {
+                        if !self.settle_cast(m.syntax(), &t, &to) {
+                            return Some(Ty::Unknown);
+                        }
+                        self.zonk(&to)
                     }
-                    if kind == PtrCast::Layout {
-                        let msg = format!(
-                            "`cast()` from a pointer to `{}` to a pointer to `{}` isn't supported: values have no memory layout to reinterpret",
-                            self.describe(&f),
-                            self.describe(&z)
-                        );
-                        self.error(m.syntax(), msg);
-                        return Some(Ty::Unknown);
+                    None => {
+                        let to = self.fresh(VarKind::General);
+                        self.pending_casts.push((m.syntax().clone(), t.clone(), to.clone()));
+                        to
                     }
-                    if kind == PtrCast::Same {
-                        self.unify(&f, &z);
-                    }
-                    match &ptr_t {
-                        Ty::Ptr { mutable, nonnull, .. } => Ty::Ptr {
-                            mutable: *mutable,
-                            nonnull: *nonnull,
-                            inner: Box::new(z),
-                        },
-                        p => p.clone(),
-                    }
-                } else {
-                    ptr_t.clone()
+                };
+                match &ptr_t {
+                    Ty::Ptr { mutable, nonnull, .. } => Ty::Ptr {
+                        mutable: *mutable,
+                        nonnull: *nonnull,
+                        inner: Box::new(z),
+                    },
+                    p => p.clone(),
                 }
             }
             "byte_add" | "byte_sub" | "addr" => {
@@ -761,6 +754,37 @@ impl Checker<'_> {
         let v = self.variant_inst(&name, 0, &targs);
         let (_, f) = v.field(&field)?;
         Some((f.js.clone(), f.ty.clone()))
+    }
+
+    /// `p.cast::<U>()` (the call `node`) of a pointer to `from`: how the pointer is converted,
+    /// recorded for codegen; false (after an error) when it needs a memory layout.
+    fn settle_cast(&mut self, node: &ra_ap_syntax::SyntaxNode, from: &Ty, to: &Ty) -> bool {
+        let (f, z) = (self.zonk(from), self.zonk(to));
+        let kind = self.ptr_cast(&f, &z);
+        if kind != PtrCast::Same {
+            let r = self.range(node);
+            self.ptrs.casts.insert(r, kind.clone());
+        }
+        if kind == PtrCast::Layout {
+            let msg = format!(
+                "`cast()` from a pointer to `{}` to a pointer to `{}` isn't supported: values have no memory layout to reinterpret",
+                self.describe(&f),
+                self.describe(&z)
+            );
+            self.error(node, msg);
+            return false;
+        }
+        if kind == PtrCast::Same {
+            self.unify(&f, &z);
+        }
+        true
+    }
+
+    /// The `p.cast()` calls whose target type was left to inference (`pending_casts`).
+    pub(super) fn resolve_casts(&mut self) {
+        for (node, from, to) in std::mem::take(&mut self.pending_casts) {
+            self.settle_cast(&node, &from, &to);
+        }
     }
 
     /// What a cast from a pointer to `from` to a pointer to `to` does (see `PtrCast`), unifying

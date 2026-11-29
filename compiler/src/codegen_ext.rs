@@ -906,6 +906,7 @@ impl Codegen<'_> {
                 "nth_back" => "nthBack",
                 "len" => "len",
                 "size_hint" => "sizeHint",
+                "as_slice" => "asSlice",
                 "rfind" => "rfind",
                 "is_sorted" => "isSorted",
                 "is_sorted_by_key" => "isSortedByKey",

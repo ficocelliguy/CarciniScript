@@ -102,6 +102,24 @@ impl<K: std::hash::Hash + Eq + Clone, V> StdMapEntry<K, V> {
             StdMapEntry::Vacant(e) => e.insert(f()),
         }
     }
+    pub fn or_insert_with_key<F: FnOnce(&K) -> V>(self, f: F) -> &mut V {
+        match self {
+            StdMapEntry::Occupied(e) => e.into_mut(),
+            StdMapEntry::Vacant(e) => {
+                let v = f(&e.key);
+                e.insert(v)
+            }
+        }
+    }
+    pub fn or_default(self) -> &mut V
+    where
+        V: Default,
+    {
+        match self {
+            StdMapEntry::Occupied(e) => e.into_mut(),
+            StdMapEntry::Vacant(e) => e.insert(V::default()),
+        }
+    }
 }
 
 fn __std_map_entry<K: std::hash::Hash + Eq + Clone, V>(map: std::collections::HashMap<K, V>, key: K) -> StdMapEntry<K, V> {

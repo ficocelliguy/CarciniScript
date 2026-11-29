@@ -54,6 +54,12 @@
     "panic": null
   },
   {
+    "file": "array_from_fn.rs",
+    "stdout": "[0, 1, 4, 9, 16]\n[1, 2, 3]\n[\"s0\", \"s1\"]\n[[0, 1], [2, 3]]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "array_len_asref.rs",
     "stdout": "1 2 3 3 4 1.5 2.5\nHI YO 6\n",
     "exitCode": 0,
@@ -386,6 +392,12 @@
   {
     "file": "clone_from.rs",
     "stdout": "Inv { items: [\"sword\"], gold: 6 } Inv { items: [\"sword\"], gold: 5 }\nWrap { inner: 2.5, copies: 100 } Wrap { inner: [2, 3], copies: 100 } Wrap { inner: [2, 3], copies: 101 }\n9 Inv { items: [\"sword\"], gold: 5 } (2, \"b\") Some(4)\nyy 5 [2, 3]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "clone_from_collections.rs",
+    "stdout": "{1: \"one\"} {1: \"one\", 2: \"two\"}\n{1, 2}\n[3, 4] [3, 4, 5]\nSome([1])\n",
     "exitCode": 0,
     "panic": null
   },
@@ -774,6 +786,12 @@
     "panic": null
   },
   {
+    "file": "default_method_self_generic.rs",
+    "stdout": "[1] 2\nG { x: 'c' } [2]\n[1] [2]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "defaulted_type_params.rs",
     "stdout": "3 true false\ntrue\nCounter { n: 1 }\nPair { a: 0, b: 0 }\ntrue\ntrue\nRandomState { .. }\n1\n",
     "exitCode": 0,
@@ -1026,6 +1044,12 @@
     "panic": null
   },
   {
+    "file": "float_next_up_down.rs",
+    "stdout": "1.0 1.0000000000000002 0.9999999999999999\n-1.0 -0.9999999999999999 -1.0000000000000002\n0.0 5e-324 -5e-324\n-0.0 5e-324 -5e-324\n0.1 0.10000000000000002 0.09999999999999999\n1e300 1.0000000000000002e300 9.999999999999999e299\n1.7976931348623157e308 inf 1.7976931348623155e308\n2.2250738585072014e-308 2.225073858507202e-308 2.225073858507201e-308\n5e-324 1e-323 0.0\n-5e-324 -0.0 -1e-323\ninf 1.7976931348623157e308\n-1.7976931348623157e308 -inf\ntrue\n1.0 1.0000001 0.99999994\n-1.0 -0.99999994 -1.0000001\n0.0 1e-45 -1e-45\n0.1 0.10000001 0.099999994\n3.4028235e38 inf 3.4028233e38\n1e-45 3e-45 0.0\n8\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "fmt_debug_builder_spec.rs",
     "stdout": "[W { x:          1.0 }]\n[T(3     , \"ab\", 'c')]\n[W { x: 1.00 }]\n[W { x: -002.500 }]\n[T(+4, \"x\", 'y')]\n[[  1  ,  22  ]]\n[Outer { w: W { x:  0.5 }, n:    7 }]\n[Outer { w: W { x: 0.5 }, n: 7 }]\nW {\n    x: 1.0,\n}\n[W { x:       2.0 }]\n[M { o: Some(1.00), b: tr, g: 2.50, v: [1] }]\n[M { o: None, b:   false, g:       3, v: [] }]\n[M { o: Some(0.2), b: t, g: \"s\", v: [2, 3] }]\n",
     "exitCode": 0,
@@ -1128,6 +1152,12 @@
     "panic": null
   },
   {
+    "file": "from_conversions_more.rs",
+    "stdout": "A B 3 4 5\n6 97 1 7 x Ok('A') 98 hi [1] 9\na\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "from_fn_values.rs",
     "stdout": "[\"a/b\", \"c\"] [\"a/b\", \"c\"] [Id(1), Id(2)] [1.0, 2.0] [3] \"x/y\"\n",
     "exitCode": 0,
@@ -1154,6 +1184,12 @@
   {
     "file": "from_iter_values.rs",
     "stdout": "[[1, 2], [3]]\n[{1}]\n[{1: 'a', 2: 'b'}]\n[\"hi\"]\nSome([4, 5])\n[0, 1, 2]\n{1: 'a', 2: 'b'}\nab 1\n[1, 2, 3]\n{1, 2, 3}\n{1: 'a', 2: 'b'}\n['a', 'b']\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "fromstr_fn_values.rs",
+    "stdout": "Ok([P(1), P(2)])\nErr(\"bad q\")\nOk(P(5))\n[true, true, false]\nOk([1, 2, 3])\n2.5\n7\n",
     "exitCode": 0,
     "panic": null
   },
@@ -1602,6 +1638,12 @@
     "panic": null
   },
   {
+    "file": "io_read_adapters.rs",
+    "stdout": "[104, 101, 108, 108, 111]\n[1, 2, 3]\nabcd\n3 [48, 49, 50] limit 1\n\"34567\" 0\n8\n[\"x\", \"y\", \"z\"]\n[1] [2]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "io_std.rs",
     "stdout": "\"x=5!\\nraw\" true\nx=5!\nraw1. a\n2. b\n\nto stdout 1\nbuffered 2\nno newline, \npartial line\nOk(8)\nnegative: -1 | Custom { kind: InvalidInput, error: \"negative: -1\" } | InvalidInput\ncustom true\nentity not found | Kind(NotFound)\nboxed: negative: -3\nread 0 \"\"\nlines 0\n",
     "exitCode": 0,
@@ -1628,6 +1670,12 @@
   {
     "file": "iter_array_paths.rs",
     "stdout": "[10, 9, 8, 7, 6, 5, 4, 3, 2, 1]\n[1, 2, 3]\n[1, 4, 7, 10]\n10\n[1]\n[8, 9, 10]\n[]\n[]\n10\nSome(10) None\n10 6\nSome(1) Some(10) None\n[20, 18, 16]\n[10, 8, 6, 4]\n[9, 5, 1]\n[(9, 10), (8, 9)]\n[(8, 2), (9, 1)]\n[7, 6, 5, 4]\nSome(1)\nSome(8) 10\n55\nSome(1) Some(3)\n[4, 5]\nSome(6)\n[10, 9]\nSome(7) 1\n[8]\nNone 0\nSome(1)\nSome(10) Some(1) Some(9)\n10 None\n[\"d\", \"c\", \"b\", \"a\"] Some(\"a\")\n[\"d\", \"b\"]\n[6, 9, 12, 15, 18, 21, 24, 27]\n1\n0\n[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10]]\n1\n[10]\n[[1, 2, 3, 4], [5, 6, 7, 8]]\n0\n[[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]\nSome([1, 2, 3, 4]) Some([2, 3, 4, 5])\n0 0 None\n5715214230 Some(99998) 100\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "iter_as_slice.rs",
+    "stdout": "[2, 3, 4]\n[2, 3] 2\n[5, 6]\n[6]\n[2, 3, 4]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -1736,6 +1784,12 @@
   {
     "file": "itertools_more.rs",
     "stdout": "1 x 1.5\n2 y 2.5\n3 z 3.5\n[4, 4, 4]\n[(1, 3, 5, 7), (2, 4, 6, 8)]\n[(0, 'a'), (0, 'b'), (1, 'a'), (1, 'b')]\n3\n[(7,), (8,)]\n1 2 2 4 \n1 9\nNoElements\nOneElement(5)\nSome((1, 9))\nfig banana\nMinMax(\"banana\", \"plum\")\nSome((-1.0, 7.25))\nOk(42)\ntrue\ngot at least 2 elements when exactly one was expected\n[4, 9, 9]\ngot zero elements when exactly one was expected\nSome(3)\n5\nfalse 6\nDone(Some(9)) Some(1)\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\n[(1, 'a'), (1, 'b'), (1, 'c'), (2, 'b'), (3, 'a')]\n[9, 8, 5, 2, 1]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "kept_entry_or_default.rs",
+    "stdout": "true\nfalse\ntrue\n[((\"a\", 1), 2), ((\"b\", 2), 1)]\n[(\"ab\", 22), (\"abc\", 31)]\n[(\"x\", 2), (\"y\", 1)]\nhad [10]\n[(1, [10, 11]), (2, [20])]\n{3: 5}\n",
     "exitCode": 0,
     "panic": null
   },
@@ -1880,6 +1934,12 @@
   {
     "file": "macro_type_qualified_path.rs",
     "stdout": "Comma true Punct { sep: Comma, n: 0 } 0\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "macro_typed_self_matchers.rs",
+    "stdout": "5 8\ninner\n10\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2388,8 +2448,32 @@
     "panic": null
   },
   {
+    "file": "phantom_data_paths.rs",
+    "stdout": "1\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "place_refs_into.rs",
     "stdout": "4 7 CSEC\n{\"a\": [11, 2]}\n[\"x!?\", \"y\"] 1\nStats { hits: 2, last: Some(\"grow\") }\n[false, false, true]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "prelude_size_of.rs",
+    "stdout": "99\n4\n8\n4\n2\n24\n8\n16\n8\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "prim_const_paths.rs",
+    "stdout": "1114111 64 1114111\n3 8 16 32 64 128\n8 32 0 �\n[3, 7]\n[2]\n[4, 9] 2 1\n28\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "prim_method_values.rs",
+    "stdout": "false\ntrue\n\"hello\"\n3\n3\n[16777216, 33554432, 50331648]\n['A', 'B']\ntrue\nSome(4)\n0 0\n8 8\n2 3\n0 1\n8 8\n1 0\n0 0\n0 3\n3\n[true, true, false]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2426,6 +2510,12 @@
   {
     "file": "ptr_bulk_copy.rs",
     "stdout": "[1, 2, 1, 2, 3, 4, 5, 8]\n[2, 1, 2, 3, 4, 5, 8, 8]\n[0, 10, 20, 30, 40, 0]\n[30, 40, 20, 30, 10, 20]\n[P { x: 100, y: 2 }, P { x: 3, y: 4 }, P { x: 5, y: 6 }]\n[P { x: 1, y: 2 }, P { x: 3, y: -4 }, P { x: 5, y: 6 }]\n[P { x: 100, y: 2 }, P { x: 100, y: 2 }, P { x: 4, y: 4 }]\n[11, 0, 0, 0, 55]\n[1, 1, 171, 171, 171, 1]\n[P { x: 0, y: 0 }, P { x: 0, y: 0 }, P { x: 4, y: 4 }]\n[0.0, 0.0, 0.0]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "ptr_cast_inferred.rs",
+    "stdout": "[1, 2, 3, 4]\n3\n7\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2516,6 +2606,12 @@
   {
     "file": "rand_choose_size_hint_adapters.rs",
     "stdout": "Some('t')\nSome('u')\nSome(84)\nSome((8, 13))\nSome((2, 'b'))\nSome((2, 30))\nSome(('x', 10))\nSome((1, 4))\nSome((10, 'h'))\nSome(3)\nSome(2)\nSome(1)\nSome('e')\nSome((3, 1))\nSome(1)\nSome(5)\nSome(7)\nSome(0)\nSome(30)\nNone\nSome(99)\nSome(104)\nSome('v')\nSome('u')\nSome(84)\nSome((8, 13))\nSome((3, 'c'))\nSome((2, 30))\nSome(('z', 30))\nSome((1, 4))\nSome((50, 'o'))\nSome(2)\nSome(1)\nSome(3)\nSome('c')\nSome((3, 2))\nSome(3)\nSome(4)\nSome(7)\nSome(4)\nSome(50)\nNone\nSome(99)\nSome(104)\nSome('c')\nSome('c')\nSome(7)\nSome((9, 14))\nSome((3, 'c'))\nSome((0, 10))\nSome(('y', 20))\nSome((2, 1))\nSome((30, 'l'))\nSome(0)\nSome(0)\nSome(2)\nSome('b')\nSome((2, 0))\nSome(3)\nSome(8)\nSome(1)\nSome(2)\nSome(20)\nNone\nSome(97)\nSome(111)\nSome('c')\nSome('q')\nSome(63)\nSome((6, 11))\nSome((3, 'c'))\nSome((0, 10))\nSome(('z', 30))\nSome((2, 1))\nSome((50, 'o'))\nSome(2)\nSome(1)\nSome(3)\nSome('c')\nSome((3, 2))\nSome(3)\nSome(5)\nSome(1)\nSome(4)\nSome(50)\nNone\nSome(97)\nSome(101)\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "rand_debug_uniform_weighted.rs",
+    "stdout": "Uniform(UniformInt { low: 1, range: 10, z: 6 })\nUniform(UniformInt { low: 1, range: 200, z: 96 })\nUniform(UniformInt { low: -5, range: 11, z: 4 })\nUniform(UniformInt { low: 0, range: 7, z: 2 })\nUniform(UniformInt { low: 10, range: 990, z: 16 })\nUniform(UniformInt { low: 0, range: 101, z: 79 })\nUniform(UniformFloat { low: 1.0, scale: 1.5 })\nUniform(UniformFloat { low: 0.0, scale: 1.0000000000000002 })\nUniform(UniformFloat { low: -3.0, scale: 10.0 })\nUniform(UniformFloat { low: 0.1, scale: 0.20000005 })\nBernoulli { p_int: 9223372036854775808 }\nBernoulli { p_int: 18446744073709551615 }\nBernoulli { p_int: 0 }\nBernoulli { p_int: 5534023222112865280 }\nBernoulli { p_int: 12297829382473033728 }\nWeightedIndex { cumulative_weights: [1, 3], total_weight: 6, weight_distribution: UniformInt { low: 0, range: 6, z: 4 } }\nWeightedIndex { cumulative_weights: [5, 5, 12], total_weight: 13, weight_distribution: UniformInt { low: 0, range: 13, z: 9 } }\nWeightedIndex { cumulative_weights: [0.5, 2.0], total_weight: 4.0, weight_distribution: UniformFloat { low: 0.0, scale: 4.0 } }\nWeightedIndex { cumulative_weights: [3], total_weight: 7, weight_distribution: UniformInt { low: 0, range: 7, z: 2 } }\n[1, 2, 1, 2, 3, 3, 3, 2, 3, 0, 3, 2, 2, 3, 1, 3, 3, 1, 2, 0]\n[2, 1, 1, 0, 1, 1, 0, 1, 0, 1, 2, 1, 1, 0, 1, 1, 2, 1, 1, 1]\n[2, 1, 1, 2, 2, 2, 1, 2, 2, 2, 2, 1, 1, 2, 1, 1, 2, 0, 0, 1]\n[false, false, false, true, true, false, false, false, false, false, false, false, false, true, false, false, true, true, false, false]\n[2.4505357134361354, 1.2529144964479122, 1.6977802472221053, 1.8014006728134473, 1.1662607688784763]\n[328, 244, 568, 683, 59]\nUniform(\n    UniformInt {\n        low: 2,\n        range: 7,\n        z: 4,\n    },\n)\nWeightedIndex {\n    cumulative_weights: [\n        2.0,\n    ],\n    total_weight: 3.0,\n    weight_distribution: UniformFloat {\n        low: 0.0,\n        scale: 3.0,\n    },\n}\nBernoulli {\n    p_int: 4611686018427387904,\n}\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2682,6 +2778,18 @@
     "panic": null
   },
   {
+    "file": "refcell_option_place.rs",
+    "stdout": "Some(3) None\nSome(Cache { n: 5 })\nSome(Cache { n: 5 }) Some(Cache { n: 1 })\nSome(Cache { n: 7 })\n9 Some(9)\n4\nSome(1)\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "rest_only_std_patterns.rs",
+    "stdout": "true false\nerr\nsome\ntrue\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "restricted_vis_try_error.rs",
     "stdout": "13\nerr TryFromIntError(PosOverflow)\nerr Negative(-2)\nNone Some(30) true\n-5\n9\n4\n",
     "exitCode": 0,
@@ -2810,6 +2918,12 @@
   {
     "file": "slice_from_raw_parts.rs",
     "stdout": "55\n22\n[3, 4, 5] 3 Some(3)\n[0, 0, 0, 0, 300, 200, 101, 0]\n[Item { id: 1 }, Item { id: 12 }, Item { id: 30 }]\n[] true\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slice_impls_by_elem.rs",
+    "stdout": "bytes 3 | chars hi | a+b\nbytes 3 | chars hi | a+b\nBYTES 3 | A+B\nvec3 slice2\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2976,6 +3090,12 @@
     "panic": null
   },
   {
+    "file": "slot_tuple_shapes.rs",
+    "stdout": "a 2 4\nb 102 204\nc 107\nd 0\nd [0, 1, 2]\ne [10, 21, 32]\nf [2, 1, 0]\ng [(\"a\", 10), (\"b\", 20)]\nh 41 2\ni 6\nj 2\nk [1, 99, 3]\nl [101, 9, 103]\nm 2\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_tuple_struct_field.rs",
     "stdout": "H { t: (1, 16), n: 2 }\n1 2\n1\n1123\nP((3, \"ab\"))\nabc\nA((0, 42))\n43\nB { t: (true, true) }\ntrue\n8 11\n",
     "exitCode": 0,
@@ -3014,6 +3134,12 @@
   {
     "file": "slot_vec_ref_tuple_param.rs",
     "stdout": "[11, 22, 33]\n22\n[11, 24, 36]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_vec_returned.rs",
+    "stdout": "12 4\n112 204\n109 200\n2\n5 12\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3276,6 +3402,12 @@
     "panic": null
   },
   {
+    "file": "supertrait_params.rs",
+    "stdout": "(4.0, 8.0, \"shape\")\nC(1.0) 3 3\n3\n4 7\n3\n5\n18 7\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "sync_locks.rs",
     "stdout": "bump 2\ncounter 2\nrunning false\ncache [\"a\", \"b\"]\nfirst Some(\"a\")\nlen 2\ntarget n00dles\nshared 30\nMutex { data: 30, poisoned: false, .. }\nread [1, 2, 3]\nlen 4\nRwLock { data: [1, 2, 3, 4], poisoned: false, .. }\nn00dles Stats { hacks: 2, money: 3.5 } 2\nvisit 1\nvisit 2\nvisit 1\nseen 2\nx 2\ndepth 3\nswap 5\ncas Ok(9)\ncas Err(11)\nupd Ok(11)\nmax 22 100\ninto 100\nneg -5\nnot false true\npoisoned false\n[1, 2]\n2\n[3]\n",
     "exitCode": 0,
@@ -3384,6 +3516,12 @@
     "panic": null
   },
   {
+    "file": "try_into_len_followed.rs",
+    "stdout": "Ok(1)\ntrue\nSome([1, 2])\nNone\n[4, 5]\nSome(S { a: [7, 8] })\nNone\nOk(G { tag: 1, g: [1, 2, 3] })\nErr(\"bad\")\nG { tag: 2, g: [1, 2, 3, 4] }\ntrue\n9\n[1, 2]\ntrue\nNone\n",
+    "exitCode": 101,
+    "panic": "thread 'main' panicked at try_into_len_followed.rs:78:57:\ncalled `Result::unwrap()` on an `Err` value: TryFromSliceError(())"
+  },
+  {
     "file": "try_into_struct_field_array.rs",
     "stdout": "S { tag: 1, a: [1, 2, 3, 4] }\ntrue\nSome(S { tag: 3, a: [1, 2, 3, 4] })\nfalse\nS { tag: 5, a: [2, 3, 4, 5] }\nS { tag: 6, a: [9, 9, 9, 9] }\nOk(T([7, 8, 9]))\nErr(\"bad length 2\")\nPair { xy: [1, 2] }\nOther\n",
     "exitCode": 0,
@@ -3482,6 +3620,12 @@
   {
     "file": "unchecked_ops.rs",
     "stdout": "7 -42 145 1099511627776 1267650600228229401496703205383\n0\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "underscore_assign.rs",
+    "stdout": "[1, 2]\nnoisy 4\na\n2\n0 0\nnoisy 1\nnoisy 2\n5 7\n[2]\n",
     "exitCode": 0,
     "panic": null
   },

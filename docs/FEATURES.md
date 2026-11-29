@@ -116,10 +116,12 @@ rather than an address, so these work:
   `copy_from`, `write_bytes` (zeroing), `Vec::set_len` / `from_raw_parts`.
 - `cast()`, `cast_mut()` / `cast_const()` and `as` casts to the same pointee, to and from a
   transparent wrapper (`MaybeUninit`, `ManuallyDrop`, `UnsafeCell`, `#[repr(transparent)]`), from
-  an array to its first element, and `cast::<[T; N]>()` to read `N` elements together.
+  an array to its first element, and `cast::<[T; N]>()` to read `N` elements together (the
+  target written or inferred: `fn f(p: *const [u8; 4]) -> *const u8 { p.cast() }`).
 - `UnsafeCell`, `ManuallyDrop`, `MaybeUninit`, `mem::zeroed` / `forget`,
   `hint::unreachable_unchecked`, `transmute` between same-size numbers, and `size_of` /
-  `align_of` / `needs_drop` (rustc's 64-bit layouts).
+  `align_of` / `needs_drop` (rustc's 64-bit layouts; `size_of`, `size_of_val`, `align_of` and
+  `align_of_val` also bare, as the prelude has them).
 
 Out-of-bounds and null reads panic instead of being undefined behavior, and a pointer outlives
 what it points at. Details are in [RUST_GAPS.md](RUST_GAPS.md#raw-pointers).

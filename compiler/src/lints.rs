@@ -141,9 +141,6 @@ impl<'a> Linter<'a> {
         for (n, base) in self.all_nodes() {
             let Some(l) = ast::Literal::cast(n.clone()) else { continue };
             let ast::LiteralKind::IntNumber(_) = l.kind() else { continue };
-            if base == 0 && self.skipped(&n) {
-                continue;
-            }
             let (s, e) = range(&n);
             let (s, e) = (s + base, e + base);
             let Some(Ty::Int(k)) = self.ty((s, e)).cloned() else { continue };
@@ -169,6 +166,11 @@ impl<'a> Linter<'a> {
             let fits = if neg { v <= min.unsigned_abs() } else { v <= max };
             // (A negated unsigned literal is E0600, reported by the type checker.)
             if fits || (neg && min == 0) {
+                continue;
+            }
+            // (Only now: `skipped` walks every ancestor's children, so calling it on each literal
+            // of a large array literal is quadratic.)
+            if base == 0 && self.skipped(&n) {
                 continue;
             }
             let ty = Ty::Int(k).describe();

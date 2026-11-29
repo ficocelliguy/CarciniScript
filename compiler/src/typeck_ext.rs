@@ -1171,6 +1171,11 @@ impl Checker<'_> {
                 count(self, 0);
                 USIZE
             }
+            // `slice::Iter::as_slice` / `vec::IntoIter::as_slice`: the items not yet taken.
+            "as_slice" => {
+                count(self, 0);
+                Ty::Vec(Box::new(e))
+            }
             // (Exact here: what's left is counted.)
             "size_hint" => {
                 count(self, 0);

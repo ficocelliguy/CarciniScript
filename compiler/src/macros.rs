@@ -554,7 +554,10 @@ pub fn eval_cfg(mc: &ast::MacroCall, debug: bool) -> Result<bool, String> {
 /// compile_error!(..)` fires, as it would on wasm), or malformed.
 pub fn under_false_cfg(node: &ra_ap_syntax::SyntaxNode) -> bool {
     node.ancestors().any(|a| {
+        // (A node's attributes are its first child nodes; stopping there keeps this linear in
+        // the depth, not in the width, of a large array or item list.)
         a.children()
+            .take_while(|c| c.kind() == SyntaxKind::ATTR)
             .filter_map(ast::Attr::cast)
             .any(|attr| match attr_cfg_tokens(&attr) {
                 Some(toks) => {

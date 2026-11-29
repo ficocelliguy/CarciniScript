@@ -1,0 +1,5 @@
+biased join 1 2
+biased try_join Ok((3, 4))
+empty try_join Ok(())
+pinned 10 20
+pin let 30 40

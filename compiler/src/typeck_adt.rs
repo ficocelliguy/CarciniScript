@@ -2187,11 +2187,22 @@ impl Checker<'_> {
                             .twin_borrowed
                             .insert((type_name.clone(), tr.to_string()));
                     }
+                    // (Only over the same items: `impl Tr for Vec<String>` beside `impl Tr for
+                    // [u8]` is another instantiation, picked by the receiver's element type.)
                     Some(true)
                         if self
                             .adts
                             .twin_borrowed
-                            .contains(&(type_name.clone(), tr.to_string())) =>
+                            .contains(&(type_name.clone(), tr.to_string()))
+                            && !self.adts.method(&type_name, &name.text()).is_some_and(|m| {
+                                crate::adt::separable_args(
+                                    &self.adts,
+                                    tr,
+                                    &type_name,
+                                    &m.impl_args,
+                                    &impl_args,
+                                )
+                            }) =>
                     {
                         let key = format!("{}$own", name.text());
                         let at = self.range(name.syntax()).0;

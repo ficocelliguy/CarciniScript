@@ -1395,3 +1395,62 @@ fn struct_name(t: &ast::Type) -> Option<String> {
         _ => None,
     }
 }
+
+/// The length of the array `std::array::from_fn(f)` (the call `c`) makes: its turbofish
+/// (`from_fn::<u8, 3, _>`), else what the code around it writes, as for `try_into()`. An inner
+/// `from_fn` in the closure of an outer one (`from_fn(|i| from_fn(|j| ..))`) takes its length
+/// from one level into the outer one's `let` annotation (`[[i32; 2]; 3]`).
+pub fn array_from_fn_len(c: &ast::CallExpr, ext: ExtParams) -> Option<usize> {
+    use ra_ap_syntax::ast::HasGenericArgs;
+    use ra_ap_syntax::SyntaxKind;
+    let turbofish = |c: &ast::CallExpr| -> Option<usize> {
+        let ast::Expr::PathExpr(pe) = c.expr()? else { return None };
+        let gl = pe.path()?.segment()?.generic_arg_list()?;
+        let n = gl.generic_args().nth(1)?;
+        n.syntax().text().to_string().trim().trim_end_matches("usize").replace('_', "").parse().ok()
+    };
+    if let Some(n) = turbofish(c) {
+        return Some(n);
+    }
+    let is_from_fn = |c: &ast::CallExpr| {
+        matches!(c.expr(), Some(ast::Expr::PathExpr(pe)) if pe.path().is_some_and(|p| {
+            let t = p.syntax().text().to_string();
+            let t = t.split("::<").next().unwrap_or("").to_string();
+            t == "from_fn" || t.ends_with("array::from_fn")
+        }))
+    };
+    let mut level = 0;
+    let mut call = c.clone();
+    loop {
+        let mut n = call.syntax().clone();
+        // (`|i| { from_fn(..) }`: the block's tail.)
+        while let Some(p) = n.parent()
+            && matches!(p.kind(), SyntaxKind::STMT_LIST | SyntaxKind::BLOCK_EXPR | SyntaxKind::PAREN_EXPR)
+        {
+            if p.kind() == SyntaxKind::STMT_LIST
+                && ast::StmtList::cast(p.clone()).and_then(|s| s.tail_expr()).is_none_or(|t| t.syntax() != &n)
+            {
+                break;
+            }
+            n = p;
+        }
+        let Some(outer) = n
+            .parent()
+            .filter(|p| p.kind() == SyntaxKind::CLOSURE_EXPR)
+            .and_then(|p| p.parent())
+            .filter(|p| p.kind() == SyntaxKind::ARG_LIST)
+            .and_then(|p| p.parent())
+            .and_then(ast::CallExpr::cast)
+            .filter(|o| is_from_fn(o))
+        else {
+            break;
+        };
+        level += 1;
+        call = outer;
+    }
+    if level == 0 {
+        return slot_len(c.syntax().clone(), vec![], 0, ext);
+    }
+    let l = call.syntax().parent().and_then(ast::LetStmt::cast)?;
+    array_type_dims(&l.ty()?).get(level).copied()
+}

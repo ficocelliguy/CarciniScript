@@ -26,6 +26,28 @@ fn supertraits(t: &ast::Trait) -> Vec<String> {
         .collect()
 }
 
+/// The `Item = X` of an `Iterator` (or `DoubleEndedIterator` / `ExactSizeIterator`) supertrait,
+/// as written.
+fn super_iterator_item(t: &ast::Trait) -> Option<String> {
+    use ra_ap_syntax::ast::HasGenericArgs;
+    t.type_bound_list()?.bounds().find_map(|b| {
+        let ast::Type::PathType(p) = b.ty()? else {
+            return None;
+        };
+        let seg = p.path()?.segment()?;
+        let n = seg.name_ref()?.text().to_string();
+        if !matches!(n.as_str(), "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator") {
+            return None;
+        }
+        seg.generic_arg_list()?.generic_args().find_map(|g| match g {
+            ast::GenericArg::AssocTypeArg(a) if a.name_ref().is_some_and(|n| n.text() == "Item") => {
+                Some(a.ty()?.syntax().text().to_string())
+            }
+            _ => None,
+        })
+    })
+}
+
 impl Checker<'_> {
     /// Declare every trait and lower its method signatures (`Self` is a type parameter bounded
     /// by the trait). Runs before `impl` blocks are read.
@@ -108,6 +130,7 @@ impl Checker<'_> {
                     const_params,
                     assoc_bounds,
                     assoc_iters: HashMap::new(),
+                    super_item: super_iterator_item(t),
                 },
             );
         }
@@ -455,6 +478,22 @@ impl Checker<'_> {
                 self.param_bounds.insert(n, bounds);
             }
         }
+        // (A built-in type with items, `impl Tr for Vec<u8>`: `Self` is that `Vec<u8>`, so a
+        // default method's `-> W<Self, R>` keeps the items' type.)
+        // (Likewise a generic struct's, `impl<X> Tr for G<X>`: `G<X>`.)
+        if matches!(m.get("Self"), Some(Ty::Vec(e) | Ty::Range(e, _)) if **e == Ty::Unknown)
+            || matches!(m.get("Self"), Some(Ty::Coll(_, _)))
+            || matches!(m.get("Self"), Some(Ty::Adt(n, args))
+                if args.is_empty() && self.adts.defs.get(n).is_some_and(|d| !d.type_params.is_empty()))
+        {
+            let n_diags = self.diags.len();
+            if let Some(t) = imp.self_ty().map(|t| self.lower_type(&t))
+                && std::mem::discriminant(&t) == std::mem::discriminant(&m["Self"])
+            {
+                m.insert("Self".into(), t);
+            }
+            self.diags.truncate(n_diags);
+        }
         // The impl's associated types (`type Unit = f64;`) and trait arguments
         // (`impl Convert<String>`) for the defaults it inherits.
         for i in imp
@@ -573,11 +612,13 @@ impl Checker<'_> {
                 .insert(tm.name.clone(), sig);
         }
         // (`impl Tr for String` next to `impl Tr for str`: each its own, see `Adts::own_twins`.)
+        // (Over the same items: `Vec<String>` beside `[u8]` is another instantiation.)
         let own_twin = crate::adt::twin_side(imp) == Some(true)
             && self
                 .adts
                 .twin_borrowed
-                .contains(&(type_name.to_string(), tr.to_string()));
+                .contains(&(type_name.to_string(), tr.to_string()))
+            && !other_tuple;
         if own_twin {
             // (The default methods it inherits get copies of their own, `m$own`, whose `self.m()`
             // calls reach the owned impl's methods: see `Codegen::own_copy`.)

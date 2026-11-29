@@ -607,6 +607,89 @@ pub trait IoRead {
         }
         out.into_iter()
     }
+    // (No `by_ref`: a `&mut` reader given to a by-value `R` is copied, so `r.by_ref().take(n)`
+    // wouldn't move `r` on. See PLAN "Known bugs".)
+    fn take(self, limit: u64) -> IoTake<Self>
+    where
+        Self: Sized,
+    {
+        IoTake { inner: self, limit }
+    }
+    fn chain<R: IoRead>(self, next: R) -> IoChain<Self, R>
+    where
+        Self: Sized,
+    {
+        IoChain { first: self, second: next, done_first: false }
+    }
+}
+
+/// `std::io::Take`: at most `limit` more bytes of `inner`.
+pub struct IoTake<R> {
+    inner: R,
+    limit: u64,
+}
+
+impl<R> IoTake<R> {
+    pub fn limit(&self) -> u64 {
+        self.limit
+    }
+    pub fn set_limit(&mut self, limit: u64) {
+        self.limit = limit;
+    }
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+}
+
+impl<R: IoRead> IoRead for IoTake<R> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+        if self.limit == 0 {
+            return Ok(0);
+        }
+        let max = std::cmp::min(buf.len() as u64, self.limit) as usize;
+        let mut part = vec![0u8; max];
+        let n = self.inner.read(&mut part)?;
+        for i in 0..n {
+            buf[i] = part[i];
+        }
+        self.limit -= n as u64;
+        Ok(n)
+    }
+}
+
+/// `std::io::Chain`: `first` to its end, then `second`.
+pub struct IoChain<A, B> {
+    first: A,
+    second: B,
+    done_first: bool,
+}
+
+impl<A, B> IoChain<A, B> {
+    pub fn into_inner(self) -> (A, B) {
+        (self.first, self.second)
+    }
+    pub fn get_ref(&self) -> (&A, &B) {
+        (&self.first, &self.second)
+    }
+}
+
+impl<A: IoRead, B: IoRead> IoRead for IoChain<A, B> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+        if !self.done_first {
+            let n = self.first.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            self.done_first = true;
+        }
+        self.second.read(buf)
+    }
 }
 
 /// `std::io::BufRead`.

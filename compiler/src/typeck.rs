@@ -165,7 +165,8 @@ pub struct Types {
     /// iterated as zero or one items (`κσ.$optIter`), since `Some(x)` is `x` at run time.
     pub opt_iter_args: std::collections::HashSet<(usize, usize)>,
     /// `flat_map(|x| [x, x + 1])` / `.flatten()` of fixed-size arrays: the arrays' length, which
-    /// Rust's `size_hint` counts the items still to come by (rand's `iter.choose` reads it).
+    /// Rust's `size_hint` counts the items still to come by (rand's `iter.choose` reads it). Also
+    /// the length of the array a `std::array::from_fn(f)` call makes.
     pub flat_sizes: std::collections::HashMap<(usize, usize), usize>,
     /// Bindings (by name range) that a mutation needed declared `mut`: an assignment, a `&mut`
     /// borrow or a `&mut self` method call rooted at them (rustc's `unused_mut` reads it).
@@ -436,6 +437,7 @@ impl<'a> Checker<'a> {
             self_ty: None,
             mut_bindings: Default::default(),
             pending_parses: Vec::new(),
+            pending_casts: Vec::new(),
             pending_defaults: Vec::new(),
             missing_steps: std::cell::Cell::new(0),
             std_array_dims: HashMap::new(),
@@ -586,7 +588,11 @@ impl<'a> Checker<'a> {
             imported: Vec::new(),
             pending_intos: Vec::new(),
             pending_try_intos: Vec::new(),
-            std_fns: HashMap::new(),
+            // (The prelude's functions since Rust 1.80, as if imported: `size_of::<u32>()`.)
+            std_fns: ["size_of", "size_of_val", "align_of", "align_of_val"]
+                .into_iter()
+                .map(|f| (f.to_string(), vec!["mem".to_string(), f.to_string()]))
+                .collect(),
             std_type_imports: Default::default(),
             imported_names: Default::default(),
             glob_imports: false,
@@ -1068,6 +1074,9 @@ struct Checker<'a> {
     /// `parse()` calls whose target type is checked at the end of the function.
     /// `parse()` calls: the target, the call, and its error type when it waits for the target.
     pending_parses: Vec<(Ty, SyntaxNode, Option<Ty>)>,
+    /// `p.cast()` calls with the target type left to inference: the call, the pointee it
+    /// casts from and the one it casts to.
+    pending_casts: Vec<(SyntaxNode, Ty, Ty)>,
     /// `Default::default()` calls whose type was still unknown: checked at the end of the function.
     pending_defaults: Vec<(Ty, SyntaxNode)>,
     /// Work done by the current exhaustiveness check.
@@ -3314,6 +3323,7 @@ impl<'a> Checker<'a> {
                 self.error_spans(self.range(&node), msg, None, spans);
             }
         }
+        self.resolve_casts();
         self.resolve_intos();
         self.resolve_try_intos();
         self.resolve_collects();
@@ -5639,6 +5649,11 @@ impl<'a> Checker<'a> {
     /// Infer `e` and require it to have type `expected`.
     fn check(&mut self, e: &ast::Expr, expected: &Ty) -> Ty {
         let t = self.infer(e, Some(expected));
+        self.check_inferred(e, t, expected)
+    }
+
+    /// `check` of `e`, already inferred as `t`.
+    fn check_inferred(&mut self, e: &ast::Expr, t: Ty, expected: &Ty) -> Ty {
         // `v.push(&mut x)` into a `Vec<*mut i32>`, `(p, n)` of a `(*mut u8, usize)`: a pointer to a
         // number, string, bool or Option made here is its cell.
         if let Ty::Ptr { inner, .. } = self.shallow(expected)
@@ -8017,6 +8032,7 @@ impl<'a> Checker<'a> {
                 let at = args.first().map(|a| self.infer(a, None));
                 if let Some(at) = at
                     && !self.could_be(&at, &Ty::Str)
+                    && self.shallow(&at) != Ty::Char
                 {
                     self.conv_from_call(c, "String", &args);
                     return Ty::Str;
@@ -8027,7 +8043,11 @@ impl<'a> Checker<'a> {
             ["String", "from"] => {
                 self.arg_count(c.syntax(), "function", 1, args.len());
                 if let Some(a) = args.first() {
-                    self.check(a, &Ty::Str);
+                    // (`String::from('x')`: a `char` is its one-character string already.)
+                    let at = self.infer(a, Some(&Ty::Str));
+                    if self.shallow(&at) != Ty::Char {
+                        self.check_inferred(a, at, &Ty::Str);
+                    }
                 }
                 Ty::Str
             }
@@ -12063,6 +12083,7 @@ impl Checker<'_> {
             if !def.methods.is_empty() && !self.adts.blankets.contains_key(&n) && !only_iters() {
                 return None;
             }
+            let mut item_src = def.super_item.clone();
             let mut todo = def.supers.clone();
             let mut seen: Vec<String> = Vec::new();
             let mut iter = false;
@@ -12074,6 +12095,9 @@ impl Checker<'_> {
                 if !seen.contains(&s) {
                     if let Some(d) = self.adts.traits.get(&s) {
                         todo.extend(d.supers.iter().cloned());
+                        if item_src.is_none() {
+                            item_src = d.super_item.clone();
+                        }
                     }
                     seen.push(s);
                 }
@@ -12081,7 +12105,7 @@ impl Checker<'_> {
             if !iter {
                 return None;
             }
-            Some(seg.generic_arg_list().and_then(|l| {
+            let written = seg.generic_arg_list().and_then(|l| {
                 l.generic_args().find_map(|g| match g {
                     ast::GenericArg::AssocTypeArg(a)
                         if a.name_ref().is_some_and(|n| n.text() == "Item") =>
@@ -12090,7 +12114,9 @@ impl Checker<'_> {
                     }
                     _ => None,
                 })
-            }))
+            });
+            // (Else the supertrait's: `trait Ext: Iterator<Item = u32>`.)
+            Some(written.or_else(|| item_src.as_deref().and_then(crate::layout::parse_type)))
         })
     }
 

@@ -4,6 +4,55 @@ All notable changes to CarciniScript are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`size_of` / `align_of` from the prelude:** `size_of::<u32>()`, `size_of_val(&x)`,
+  `align_of` and `align_of_val` compile without a `use`, as in Rust 1.80+.
+- **`_ = expr;`:** evaluates `expr` and drops the value, also as a hole in a tuple assignment
+  (`(a, _) = f();`).
+- **Faster large array literals:** a `static` or `const` array of tens of thousands of integer
+  literals no longer compiles in quadratic time.
+- **`std::array::from_fn`:** `let a: [usize; 5] = array::from_fn(|i| i * i);`, with the length
+  from the annotation, a turbofish (`from_fn::<u8, 3, _>`) or an outer `from_fn`'s type.
+- **More primitive methods as paths:** `.all(u8::is_ascii_digit)`,
+  `.map(u8::to_ascii_lowercase)` and the other `u8` ASCII methods; `leading_ones` /
+  `trailing_ones` on integers, also as `u8::leading_ones(x)`.
+- **`FromStr::from_str` as a function:** called (`FromStr::from_str(s)`,
+  `std::str::FromStr::from_str(s)`) or as a value (`.map(FromStr::from_str)`), as `parse()`
+  with the expected target.
+- **`Option` methods on a `RefCell` borrow:** `c.borrow_mut().take()`, `.replace(x)`,
+  `.insert(x)`, `.get_or_insert(x)` and `.get_or_insert_with(f)` (also in a `thread_local!`'s
+  `with`), borrowing the cell once.
+- **`Iter::as_slice()`:** of a slice or `Vec` iterator, what it hasn't yielded yet;
+  `next_back()` on a slice iterator no longer collects what's left.
+- **Rest-only patterns on std variants:** `Some(..)`, `Ok(..)` and `Err(..)` (`matches!(x,
+  Some(..))`).
+- **`core::marker::PhantomData` / `std::marker::PhantomData` written out as a value.**
+- **`.cast()` with an inferred target:** `fn f(p: *const [u8; 4]) -> *const u8 { p.cast() }`
+  and `slice::from_raw_parts(p.cast(), n)` take the target pointee from the expected type, where
+  they failed with "mismatched types".
+- **`include_bytes!` without an `include_str!`:** a file whose only include is
+  `include_bytes!("table.bin")` now reads it (it was reported unsupported).
+- **`macro_rules!` matchers and typed `self`:** a matcher like `fn $m:ident(self $(: $t:ty)?)`
+  now matches `fn get(self: &Self)` (petgraph's `delegate_impl!`). tokio's `join!` /
+  `try_join!` take `biased;` and no futures, and `tokio::pin!` takes several names or
+  `pin! { let x = fut; }`. A module file in a subfolder, compiled with a relative name, inherits
+  the `#[macro_use]` macros of the crate root above it.
+- **Kept map entries:** `let e = map.entry(k); e.or_default()` and `.or_insert_with_key(f)`.
+- **`clone_from` on `BTreeMap` / `BTreeSet` / `VecDeque`.**
+- **`Read::take` and `Read::chain`:** on readers and `R: Read` parameters, with `io::Take`'s
+  `limit` / `set_limit` / `into_inner` and `io::Chain`'s `into_inner` / `get_ref`.
+- **More std `From` conversions:** `<f64 as From<u8>>::from(x)` (any primitive), `x.into()`
+  to a type parameter with a `From<X>` bound, `u32::from('a')` (the code point, where it gave
+  the character), and `String::from('x')`.
+- **An `Iterator` supertrait's `Item`:** with `trait Ext: Iterator<Item = u32>`, an `I: Ext`
+  parameter's items are `u32` (`I::Item` and `i.map(|x| x as usize)` compile).
+- **Fixed:** a trait implemented for slices or `Vec`s of different element types (`[u8]` and
+  `Vec<String>`) ran the `Vec` impl's method for every `Vec` receiver; each call now picks the
+  impl by the element type. And a trait default method naming `Self` inside another type
+  (`-> W<Self, R>`) inherited by `Vec<u8>` or a generic struct lost the type arguments, so a
+  `{:?}` of the result printed `[1.0]` for `[1]` or `"c"` for `'c'`.
+
 ## 0.1.2
 
 - **Primitive constants as paths:** `char::MAX`, `char::MIN`, `core::char::MAX` and the integer

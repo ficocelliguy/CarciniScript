@@ -1,11 +1,9 @@
 <p align="center">
-  <a href="https://github.com/ficocelliguy/CarciniScript">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ficocelliguy/CarciniScript/refs/heads/main/docs/logo-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ficocelliguy/CarciniScript/refs/heads/main/docs/logo-light.png">
-    <img alt="CarciniScript: because everything becomes crab" src="https://raw.githubusercontent.com/ficocelliguy/CarciniScript/refs/heads/main/docs/logo-light.png" width="600">
+    <img alt="CarciniScript: because everything becomes crab" src="https://raw.githubusercontent.com/ficocelliguy/CarciniScript/refs/heads/main/docs/logo-neutral.png" width="600">
   </picture>
-  </a>
 </p>
 
 # CarciniScript
@@ -161,10 +159,15 @@ and prints libtest's report. A test file can reach the code under test with
 
 These crates are built in and need no `Cargo.toml` (`extern crate x;` also works):
 
-`rand`, `rand_distr`, `itertools`, `anyhow`, `thiserror`, `bitflags`, `once_cell`,
-`lazy_static`, `either`, `cfg_if`, `hashbrown`, `serde`, `serde_json`, `regex`, `rayon` (runs
-on one thread), `log` / `env_logger`, `num`, `tokio` (runs on the JavaScript event loop),
-`chrono` and `clap`.
+`rand`, `rand_distr`, `itertools`, `anyhow`, `thiserror`, `serde`, `serde_json`, `regex`,
+`chrono`, `chrono-tz`, `tokio` and `futures` (run on the JavaScript event loop), `rayon` (runs
+on one thread), `clap`, `log` / `env_logger` / `simple_logger`, `num` / `num-traits` /
+`num-integer`, `petgraph`, `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`,
+`indexmap`, `ordered-float`, `hashbrown`, `rustc_hash`, `smallvec` and `react` (`jsx!` and
+hooks).
+
+For JavaScript interop there are also `js` (below) and `serde_wasm_bindgen`, and proc-macro
+crates get built-in stand-ins for `proc_macro2`, `quote` and `syn` (see [Proc macros](#proc-macros)).
 
 See [FEATURES.md](docs/FEATURES.md) for what each covers and [RUST_GAPS.md](docs/RUST_GAPS.md)
 for what differs.

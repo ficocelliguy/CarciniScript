@@ -498,13 +498,15 @@ impl Codegen<'_> {
                 f.append(rf.clone()).push(" - ").append(b).push(")");
                 f
             }
-            (Ty::Int(k), "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros") => {
+            (Ty::Int(k), "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" | "leading_ones" | "trailing_ones") => {
                 let bits = int_bits(*k);
                 helper(
                     match method {
                         "count_ones" => "countOnes",
                         "count_zeros" => "countZeros",
                         "leading_zeros" => "leadingZeros",
+                        "leading_ones" => "leadingOnes",
+                        "trailing_ones" => "trailingOnes",
                         _ => "trailingZeros",
                     },
                     vec![Frag::text(bits.to_string())],
@@ -816,6 +818,12 @@ impl Codegen<'_> {
             [t, "from"] if matches!(Ty::from_name(t), Ty::Int(k) if k.is_big()) => {
                 let k = Ty::from_name(t).int_kind().unwrap_or(IntKind::I128);
                 let x = emit(self, 0);
+                // (`u128::from('a')`: the code point.)
+                let x = if args.first().is_some_and(|a| self.ty_of(a.syntax()) == Some(Ty::Char)) {
+                    x.wrap("(", ").codePointAt(0)")
+                } else {
+                    x
+                };
                 let mut f = Frag::text("κσ.$to128(");
                 f.append(x)
                     .push(format!(", {}, {})", k.is_signed(), k.bits()));
@@ -830,6 +838,9 @@ impl Codegen<'_> {
                 } else if bool_arg {
                     // `i16::from(true)`: 1.
                     x.wrap("Number(", ")")
+                } else if args.first().is_some_and(|a| self.ty_of(a.syntax()) == Some(Ty::Char)) {
+                    // `u32::from('a')`: the code point.
+                    x.wrap("(", ").codePointAt(0)")
                 } else {
                     x
                 }
@@ -883,6 +894,13 @@ impl Codegen<'_> {
             ["iter", "repeat_n"] => {
                 let (x, n) = (emit(self, 0), emit(self, 1));
                 call("itertools.repeatN", vec![x, n])
+            }
+            ["array", "from_fn"] => {
+                let n = self.types.flat_sizes.get(&self.range_of(c.syntax())).copied().unwrap_or(0);
+                let f = emit(self, 0);
+                let mut out = Frag::mapped(start, format!("Array.from({{ length: {n} }}, (_, i) => ("));
+                out.append(f).push(")(i))");
+                out
             }
             ["iter", "from_fn"] => call("fromFn", vec![emit(self, 0)]),
             ["iter", "successors"] => call("successors", vec![emit(self, 0), emit(self, 1)]),

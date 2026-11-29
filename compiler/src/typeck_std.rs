@@ -419,7 +419,7 @@ impl Checker<'_> {
                 }
                 Ty::Int(unsigned(k))
             }
-            (Ty::Int(_), "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros") => {
+            (Ty::Int(_), "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" | "leading_ones" | "trailing_ones") => {
                 count(self, 0);
                 U32
             }
@@ -920,6 +920,27 @@ impl Checker<'_> {
                 let t = self.fresh(VarKind::General);
                 self.closure_arg(a0, vec![], t.clone());
                 iter_of(t)
+            }
+            // `std::array::from_fn(|i| ..)`: an array of `f(0)..f(N - 1)`, N from the turbofish
+            // or the type the code around it writes (arrays are `Vec`s to the checker).
+            ["array", "from_fn"] => {
+                count(self, 1);
+                let t = self.fresh(VarKind::General);
+                self.closure_arg(a0, vec![USIZE], t.clone());
+                let ext = |name: &str| {
+                    let sig = self.fns.get(name).or_else(|| self.fns.get(name.rsplit("::").next()?))?;
+                    sig.module.is_some().then(|| sig.written_params.clone())
+                };
+                if let Some(n) = super::arrays::array_from_fn_len(c, &ext) {
+                    let r = self.range(c.syntax());
+                    self.flat_sizes.insert(r, n);
+                } else {
+                    self.error(
+                        c.syntax(),
+                        "type annotations needed: the length of the array `array::from_fn` makes isn't written here (`let a: [T; 4] = ..` or `from_fn::<T, 4, _>(..)`)",
+                    );
+                }
+                Ty::Vec(Box::new(t))
             }
             ["iter", "from_fn"] => {
                 count(self, 1);

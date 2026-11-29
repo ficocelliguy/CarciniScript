@@ -1258,6 +1258,25 @@ impl Checker<'_> {
                 self.record_conv(&node, into_number_conv(&into));
                 continue;
             }
+            // `x.into()` as a type parameter with a `From<X>` bound (`fn f<O: From<u8>>(x: u8)
+            // -> O { x.into() }`): `O::from(x)`, by the class the caller hands over.
+            if let Ty::Param(p) = &t
+                && s != t
+                && self.param_has(p, "From")
+                && let Some(x) = self
+                    .from_args
+                    .get(p)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|x| self.could_be(&s, x))
+            {
+                self.unify(&s, &x);
+                let src = self.zonk(&x).describe();
+                self.record_conv(&node, Conv::ParamFrom { param: p.clone(), src });
+                self.note_dict(p, &node);
+                continue;
+            }
             let conv = match (&s, &t) {
                 (_, Ty::Var(_)) if self.var_kind(&t) == Some(VarKind::General) => {
                     self.error(&node, "type annotations needed: say what `.into()` converts to (e.g. `let y: Y = x.into();`)");

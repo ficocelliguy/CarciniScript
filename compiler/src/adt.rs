@@ -227,6 +227,9 @@ pub struct TraitDef {
     /// Iterator<Item = u32>;`, with `Self::Unit` in it as `Tr::Unit`): a projection of it is
     /// the runtime's iterator.
     pub assoc_iters: HashMap<String, Ty>,
+    /// The `Item` an `Iterator` supertrait names (`trait Ext: Iterator<Item = u32>`), as written:
+    /// a parameter bounded by the trait iterates over it.
+    pub super_item: Option<String>,
 }
 
 /// A struct's const generic parameter (`struct Buf<const N: usize>`). Instances keep its value
@@ -943,11 +946,11 @@ impl Adts {
             skip += 1;
         }
         let mut segs = &segs[skip..];
-        // `std::cmp::Reverse(x)` is the built-in `Reverse`.
+        // `std::cmp::Reverse(x)` is the built-in `Reverse`, `core::marker::PhantomData` the prelude one.
         if let [std, cmp, rest @ ..] = segs
             && matches!(std.as_str(), "std" | "core")
-            && cmp == "cmp"
-            && rest.first().is_some_and(|r| r == "Reverse")
+            && (cmp == "cmp" && rest.first().is_some_and(|r| r == "Reverse")
+                || cmp == "marker" && rest.first().is_some_and(|r| r == "PhantomData"))
         {
             segs = rest;
         }

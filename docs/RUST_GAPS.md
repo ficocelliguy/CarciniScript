@@ -870,6 +870,9 @@ There is one JS thread, and scripts share it with the game.
   `&mut &[u8]` or an `r: &mut R` given `&mut s` (the call hands over a copy); each read copies
   what's left of it. A `Vec<u8>` is the same type here, so `v.read(..)` on one compiles too
   (rustc: no `Read` for `Vec<u8>`) and takes bytes off the front of the `Vec`.
+- **No `Read::by_ref()`.** `take` and `chain` take their reader by value, so
+  `r.by_ref().take(n)` would read a copy of `r` and leave `r` where it was; it doesn't compile
+  yet. Read `n` bytes into a buffer of that length (`read_exact`) instead.
 
 ## std::time
 

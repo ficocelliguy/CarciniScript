@@ -226,6 +226,7 @@ pub(crate) fn has_rewrites(text: &str) -> bool {
             "dyn IoWrite",
             "impl FmtWrite",
             "impl IoWrite",
+            "FromStr::from_str",
         ]
         .iter()
         .any(|n| text.contains(n))
@@ -735,6 +736,21 @@ pub(crate) fn expand(
             let q = qualifier_start(&toks, i);
             if q.1 {
                 edits.push((toks[q.0].start, end, "String::from".into()));
+            }
+            i += 1;
+            continue;
+        }
+        // `FromStr::from_str` (`std::str::FromStr::from_str`), called or as a value: a closure
+        // around `parse()`, whose target type is the expected one.
+        if name == "from_str"
+            && i >= 2
+            && txt(i - 1) == "::"
+            && txt(i - 2) == "FromStr"
+            && !declares(text, "FromStr")
+        {
+            let (q, std_path) = qualifier_start(&toks, i - 2);
+            if q == i - 2 || std_path {
+                edits.push((toks[q].start, end, "(|__fs: &str| __fs.parse())".into()));
             }
             i += 1;
             continue;

@@ -1535,8 +1535,19 @@
       if (x === null || !p(unsome(x))) return null;
       return this.$next();
     }
+    // `as_slice()` of a slice or `Vec` iterator: the items not yet taken (a copy; the slice is
+    // shared and read-only).
+    $asSlice() {
+      const it = this.it;
+      if (it instanceof ArrayIt) return it.a.slice(it.i, it.end);
+      const all = Array.from(iterable(it));
+      this.it = all[Symbol.iterator]();
+      return all.slice();
+    }
     // Double-ended steps collect what's left first: JS iterators only go forward.
     $nextBack() {
+      const it = this.it;
+      if (it instanceof ArrayIt) return it.end > it.i ? some(it.a[--it.end]) : null;
       const all = Array.from(iterable(this.it));
       if (all.length === 0) return null;
       const x = all.pop();
@@ -4127,6 +4138,7 @@
       const map = e.__m();
       const k = e.__k();
       if (mode === "get") return map.m.get(key(k));
+      if (mode === "lazyKey") return rt.$slot(map, k, () => v(k), true);
       return rt.$slot(map, k, v, mode === "lazy");
     },
     // `map.get_mut(k)` of numbers, strings or bools: the `[k, v]` slot, or null.
@@ -6054,6 +6066,21 @@
     $leadingZeros(x, bits) {
       const v = rt.$bitsOf(x, bits);
       return v === 0n ? bits : bits - v.toString(2).length;
+    },
+    $leadingOnes(x, bits) {
+      const s = rt.$bitsOf(x, bits).toString(2);
+      if (s.length < bits) return 0;
+      const z = s.indexOf("0");
+      return z < 0 ? bits : z;
+    },
+    $trailingOnes(x, bits) {
+      let v = rt.$bitsOf(x, bits);
+      let n = 0;
+      while (v & 1n) {
+        v >>= 1n;
+        n++;
+      }
+      return n;
     },
     $trailingZeros(x, bits) {
       let v = rt.$bitsOf(x, bits);

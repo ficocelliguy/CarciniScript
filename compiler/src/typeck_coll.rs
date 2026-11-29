@@ -514,6 +514,11 @@ impl Checker<'_> {
         }
         Some(match (kind, method) {
             (_, "clone") => sig(self, &[], this),
+            // `a.clone_from(&b)`: `*a = b.clone()`.
+            (_, "clone_from") => {
+                self.check_mutable(recv, Mutation::Borrow);
+                sig(self, std::slice::from_ref(&this), Ty::Unit)
+            }
             // `deque.into()` as a `Vec` (see `resolve_intos`).
             (_, "into") if args.is_empty() => self.conv_into_call(m, this),
             (_, "append") => {

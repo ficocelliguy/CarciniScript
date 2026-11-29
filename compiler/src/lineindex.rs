@@ -3,6 +3,9 @@
 pub struct LineIndex<'a> {
     text: &'a str,
     line_starts: Vec<usize>,
+    /// Whether each line is all ASCII, where a UTF-16 column is the byte offset (counting from
+    /// the line start on every call is quadratic in a long line, a one-line array literal).
+    ascii_lines: Vec<bool>,
     /// When the compiled text is a macro expansion of `text`: expanded offsets → `text`'s.
     map: Option<std::rc::Rc<crate::mbe::OffsetMap>>,
 }
@@ -10,14 +13,19 @@ pub struct LineIndex<'a> {
 impl<'a> LineIndex<'a> {
     pub fn new(text: &'a str) -> Self {
         let mut line_starts = vec![0];
+        let mut ascii_lines = vec![true];
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' {
                 line_starts.push(i + 1);
+                ascii_lines.push(true);
+            } else if !b.is_ascii() {
+                *ascii_lines.last_mut().unwrap() = false;
             }
         }
         LineIndex {
             text,
             line_starts,
+            ascii_lines,
             map: None,
         }
     }
@@ -41,7 +49,11 @@ impl<'a> LineIndex<'a> {
             Err(l) => l - 1,
         };
         let start = self.line_starts[line];
-        let col: usize = self.text[start..offset].chars().map(char::len_utf16).sum();
+        let col: usize = if self.ascii_lines[line] {
+            offset - start
+        } else {
+            self.text[start..offset].chars().map(char::len_utf16).sum()
+        };
         (line as u32, col as u32)
     }
 }
@@ -126,8 +138,37 @@ pub fn typed_self_params(src: &str) -> std::borrow::Cow<'_, str> {
         .collect();
     let mut out = src.as_bytes().to_vec();
     let mut changed = false;
+    // (Not inside a macro call or a `macro_rules!`: a matcher `self $(: $t:ty)?` must see the
+    // invocation's `self: &Self` as written. `mbe` rewrites the expansions.)
+    let mut depth = 0usize;
+    let mut macro_at: Option<usize> = None;
+    let mut macro_next = false;
     for (n, &i) in toks.iter().enumerate() {
-        if lexed.kind(i) != K::SELF_KW || toks.get(n + 1).map(|&j| lexed.kind(j)) != Some(K::COLON) {
+        let kind = lexed.kind(i);
+        match kind {
+            K::L_PAREN | K::L_BRACK | K::L_CURLY => {
+                let after_bang = n > 1
+                    && lexed.kind(toks[n - 1]) == K::BANG
+                    && lexed.kind(toks[n - 2]) == K::IDENT;
+                if macro_at.is_none() && (macro_next || after_bang) {
+                    macro_at = Some(depth);
+                }
+                macro_next = false;
+                depth += 1;
+            }
+            K::R_PAREN | K::R_BRACK | K::R_CURLY => {
+                depth = depth.saturating_sub(1);
+                if macro_at == Some(depth) {
+                    macro_at = None;
+                }
+            }
+            K::BANG if n > 0 && lexed.text(toks[n - 1]) == "macro_rules" => macro_next = true,
+            _ => {}
+        }
+        if macro_at.is_some() {
+            continue;
+        }
+        if kind != K::SELF_KW || toks.get(n + 1).map(|&j| lexed.kind(j)) != Some(K::COLON) {
             continue;
         }
         // `&` [lifetime] [`mut`] `Self`, then `,` or `)`.

@@ -105,7 +105,10 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
             | "trailing_zeros" | "is_power_of_two" | "ilog2" | "ilog10" | "isqrt"
             | "is_positive" | "is_negative" | "next_power_of_two" | "to_le_bytes" | "to_be_bytes"
             | "to_ne_bytes" | "to_le" | "to_be" | "from_le" | "from_be" | "swap_bytes" | "reverse_bits"
-            | "cast_signed" | "cast_unsigned" | "unsigned_abs" => 0,
+            | "cast_signed" | "cast_unsigned" | "unsigned_abs" | "leading_ones"
+            | "trailing_ones" => 0,
+            // (`u8`'s ASCII methods: `.all(u8::is_ascii_digit)`, `.map(u8::to_ascii_lowercase)`.)
+            m if !float && (m.starts_with("is_ascii") || m.starts_with("to_ascii_")) => 0,
             "pow" | "min" | "max" | "rem_euclid" | "div_euclid" | "abs_diff" | "cmp"
             | "partial_cmp" | "rotate_left" | "rotate_right" | "div_ceil" | "next_multiple_of"
             | "eq_ignore_ascii_case" => 1,
@@ -1058,6 +1061,25 @@ pub fn expand_type_anchors(text: &mut String, map: &mut OffsetMap) -> bool {
             {
                 edits.push((start(i), end(a), String::new()));
                 edits.push((start(c), end(c), String::new()));
+                i = c + 1;
+                continue;
+            }
+            // `<f64 as From<u8>>::from(x)` / `<u32 as TryFrom<i64>>::try_from(x)` of a primitive:
+            // `f64::from(x)`, which picks the conversion by the argument as rustc does.
+            let conv_tr = (a + 1..c).find(|&k| {
+                toks[k].kind() == SyntaxKind::IDENT && !matches!(at(k), "std" | "core" | "convert")
+            });
+            if a == i + 2
+                && PRIMS.contains(&at(i + 1))
+                && let Some(t) = conv_tr
+                && matches!(at(t), "From" | "TryFrom")
+                && (a + 1..t).all(|k| matches!(at(k), "std" | "core" | "convert" | "::" | ":"))
+                && (t + 1 == c || at(t + 1) == "<")
+                && colons(c + 1)
+                && matches!(at(kc), "from" | "try_from")
+            {
+                edits.push((start(i), end(i), String::new()));
+                edits.push((end(i + 1), end(c), String::new()));
                 i = c + 1;
                 continue;
             }

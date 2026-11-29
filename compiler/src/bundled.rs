@@ -2279,6 +2279,8 @@ const IO_RENAMES: Renames = Renames {
         ("StdinLock", "IoStdinLock"),
         ("BufWriter", "IoBufWriter"),
         ("BufReader", "IoBufReader"),
+        ("Take", "IoTake"),
+        ("Chain", "IoChain"),
         ("IoSlice", "IoIoSlice"),
         ("IoSliceMut", "IoIoSliceMut"),
         ("SeekFrom", "IoSeekFrom"),

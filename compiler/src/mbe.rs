@@ -1574,6 +1574,8 @@ fn bundled_macros(src: &str) -> String {
 
 const PIN_MACROS: &str = r#"
 macro_rules! pin {
+    ($(let $x:ident = $init:expr;)+) => { $(let mut $x = $init;)+ };
+    ($x:ident, $($y:ident),+ $(,)?) => { let mut $x = $x; $(let mut $y = $y;)+ };
     ($e:expr $(,)?) => { $e };
 }
 macro_rules! pin_mut {
@@ -2559,7 +2561,7 @@ pub fn preprocess_with(
             crate::jsx::set_mod_sources(&text, filename, resolver);
         }
         // `include_str!("words.txt")`: the file next to this one, as a string literal.
-        if text.contains("include_str!") {
+        if text.contains("include_str!") || text.contains("include_bytes!") {
             changed |= include_strs(&mut text, &mut map, filename, resolver)?;
         }
         // (`include!("tables.rs")` among the items may define and call macros.)
@@ -2587,6 +2589,10 @@ pub fn preprocess_with(
         changed = true;
         // (Expansions can have `#[cfg]`s too.)
         crate::macros::strip_cfg(&mut text);
+        // (And typed `self` parameters, left as written in the macros; same length.)
+        if let std::borrow::Cow::Owned(t) = crate::lineindex::typed_self_params(&text) {
+            text = t;
+        }
     }
     // `extern crate itertools as it;`
     if crate::alias::has_crate_renames(&text) {
@@ -2764,7 +2770,7 @@ fn declaring_file(
         (stem.to_string(), dir.to_string())
     };
     if name.is_empty() {
-        return None;
+        return declaring_file_above(filename, dir, base, stem, resolver);
     }
     let join = |d: &str, f: &str| {
         if d.is_empty() {
@@ -2786,10 +2792,63 @@ fn declaring_file(
         candidates.push(join(up, &format!("{last}.rs")));
     }
     let decl = format!("mod {name};");
-    candidates.into_iter().find_map(|p| {
+    if let Some(found) = candidates.into_iter().find_map(|p| {
         let text = resolver(&p)?;
         text.contains(&decl).then(|| (p, text, name.clone()))
-    })
+    }) {
+        return Some(found);
+    }
+    declaring_file_above(filename, dir, base, stem, resolver)
+}
+
+/// `declaring_file` for a relative `filename` whose folder's name isn't in it (`mod.rs`, or
+/// `name.rs` declared by `../dir.rs`, as a resolver relative to the file's folder sees them):
+/// the folder's name is one of the `mod`s of `../lib.rs` (or `main.rs` / `mod.rs`) under which
+/// the same file is found.
+fn declaring_file_above(
+    filename: &str,
+    dir: &str,
+    base: &str,
+    stem: &str,
+    resolver: crate::typeck::Resolver,
+) -> Option<(String, String, String)> {
+    use ra_ap_syntax::ast::HasModuleItem;
+    let unknown = !filename.starts_with('/') && (dir.is_empty() || dir == ".." || dir.ends_with("/.."));
+    if !unknown || dir.matches("..").count() >= 8 {
+        return None;
+    }
+    let up = if dir.is_empty() { "..".to_string() } else { format!("{dir}/..") };
+    let own = resolver(filename)?;
+    for root in ["lib.rs", "main.rs", "mod.rs"] {
+        let rp = format!("{up}/{root}");
+        let Some(rtext) = resolver(&rp) else { continue };
+        if !rtext.contains("mod ") {
+            continue;
+        }
+        let file = crate::macros::parse_tree(&rtext);
+        for item in file.items() {
+            let ast::Item::Module(m) = item else { continue };
+            if m.item_list().is_some() {
+                continue;
+            }
+            let Some(x) = m.name().map(|n| n.text().to_string()) else { continue };
+            if resolver(&format!("{up}/{x}/{base}")).as_deref() != Some(own.as_str()) {
+                continue;
+            }
+            if stem == "mod" {
+                return Some((rp, rtext, x));
+            }
+            // `name.rs` in folder `x`: declared by `../x.rs`.
+            let xp = format!("{up}/{x}.rs");
+            let decl = format!("mod {stem};");
+            if let Some(t) = resolver(&xp)
+                && t.contains(&decl)
+            {
+                return Some((xp, t, stem.to_string()));
+            }
+        }
+    }
+    None
 }
 
 /// The `macro_rules!` a module file inherits from where it's declared: the declaring file's
@@ -2865,6 +2924,8 @@ fn inherited_macros(filename: &str, resolver: crate::typeck::Resolver, depth: us
 /// together) and `try_join!` (the first error ends it), for up to six futures.
 const TOKIO_MACROS: &str = r#"
 macro_rules! join {
+    (biased; $($rest:tt)*) => { join!($($rest)*) };
+    () => { () };
     ($a:expr $(,)?) => {{ let __ja = $a; (__ja.await,) }};
     ($a:expr, $b:expr $(,)?) => {{ let __ja = $a; let __jb = $b; (__ja.await, __jb.await,) }};
     ($a:expr, $b:expr, $c:expr $(,)?) => {{ let __ja = $a; let __jb = $b; let __jc = $c; (__ja.await, __jb.await, __jc.await,) }};
@@ -2873,6 +2934,8 @@ macro_rules! join {
     ($a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $g:expr $(,)?) => {{ let __ja = $a; let __jb = $b; let __jc = $c; let __jd = $d; let __je = $e; let __jg = $g; (__ja.await, __jb.await, __jc.await, __jd.await, __je.await, __jg.await,) }};
 }
 macro_rules! try_join {
+    (biased; $($rest:tt)*) => { try_join!($($rest)*) };
+    () => { async { Ok(()) }.await };
     ($a:expr $(,)?) => {{ let __ja = $a; async { Ok((__ja.await?,)) }.await }};
     ($a:expr, $b:expr $(,)?) => {{ let __ja = $a; let __jb = $b; async { Ok((__ja.await?, __jb.await?,)) }.await }};
     ($a:expr, $b:expr, $c:expr $(,)?) => {{ let __ja = $a; let __jb = $b; let __jc = $c; async { Ok((__ja.await?, __jb.await?, __jc.await?,)) }.await }};
