@@ -260,7 +260,7 @@ fn prelude_type_module(name: &str) -> Option<&'static str> {
 }
 
 /// The integer a `NonZero*` type is here: `NonZeroUsize` → `usize`.
-fn nonzero_int(name: &str) -> Option<String> {
+pub(crate) fn nonzero_int(name: &str) -> Option<String> {
     let rest = name.strip_prefix("NonZero")?;
     let int = rest.to_ascii_lowercase();
     crate::ty::IntKind::from_name(&int).map(|_| int)

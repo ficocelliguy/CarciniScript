@@ -710,6 +710,12 @@ pub fn std_const(tail: &[&str]) -> Option<(&'static str, Ty)> {
     if let ["char", "REPLACEMENT_CHARACTER"] = tail {
         return Some(("\"\\u{fffd}\"", Ty::Char));
     }
+    if let ["char", "MAX"] = tail {
+        return Some(("\"\\u{10ffff}\"", Ty::Char));
+    }
+    if let ["char", "MIN"] = tail {
+        return Some(("\"\\0\"", Ty::Char));
+    }
     if let [ty_name, konst] = tail {
         if let Ty::Int(k) = Ty::from_name(ty_name) {
             // `i128` / `u128` are BigInts; the 64-bit kinds are JS numbers, so their `MIN` /
@@ -725,6 +731,17 @@ pub fn std_const(tail: &[&str]) -> Option<(&'static str, Ty)> {
             match *konst {
                 "MAX" => return Some((max, Ty::Int(k))),
                 "MIN" => return Some((min, Ty::Int(k))),
+                // (`usize` is 64 bits, as `leading_zeros` counts it.)
+                "BITS" => {
+                    let bits = match k.bits() {
+                        8 => "8",
+                        16 => "16",
+                        32 => "32",
+                        64 => "64",
+                        _ => "128",
+                    };
+                    return Some((bits, Ty::Int(IntKind::U32)));
+                }
                 _ => {}
             }
         }

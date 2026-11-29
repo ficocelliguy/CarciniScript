@@ -362,6 +362,8 @@ pub fn has_prim_paths(text: &str) -> bool {
         .any(|p| text.contains(&format!("{p}::")))
         // (`Result::Ok(1)`, `HashMap::from_iter(..)`, see `expand`.)
         || text.contains("Result::")
+        // (`.map(NonZeroUsize::get)`.)
+        || (text.contains("NonZero") && text.contains("::get"))
         || text.contains("from_iter")
         || text.contains("::from)")
         || text.contains("::from,")
@@ -728,6 +730,9 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) -> bool {
                 }
             }
         }
+        // `.map(NonZeroUsize::get)`: the integer's `get` (a `NonZero*` is its integer here, or
+        // the nonzero prelude's struct with its own `get`; the closure suits both).
+        let nonzero = crate::stdgaps::nonzero_int(&prim).is_some() && at(m) == "get";
         let prev = if first_tok != i {
             if first_tok > 0 {
                 at(first_tok - 1)
@@ -738,7 +743,7 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) -> bool {
             prev
         };
         if !ok
-            || !(PRIMS.contains(&prim.as_str()) || other)
+            || !(PRIMS.contains(&prim.as_str()) || other || nonzero)
             || matches!(prev.as_str(), "::" | ":" | "." | "<" | "as")
             || toks[m].kind() != SyntaxKind::IDENT
             || skip(&toks[i])
@@ -758,7 +763,7 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) -> bool {
             i = m + 3;
             continue;
         }
-        let Some(n_args) = arity(&prim, &method) else {
+        let Some(n_args) = (if nonzero { Some(0) } else { arity(&prim, &method) }) else {
             i += 1;
             continue;
         };

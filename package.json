@@ -1,6 +1,6 @@
 {
   "name": "carciniscript",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Compile a subset of Rust to ES modules with source maps, in the browser, at runtime.",
   "keywords": [
     "rust",

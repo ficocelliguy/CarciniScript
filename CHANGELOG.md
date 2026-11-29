@@ -4,6 +4,13 @@ All notable changes to CarciniScript are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.2
+
+- **Primitive constants as paths:** `char::MAX`, `char::MIN`, `core::char::MAX` and the integer
+  types' `BITS` (`usize::BITS`, `u8::BITS`, ...) now compile.
+- **`NonZero*::get` as a function:** `.map(NonZeroUsize::get)` and `NonZeroU32::get(x)` now
+  compile.
+
 ## 0.1.1
 
 - **Unsafe code:** raw pointers, `NonNull`, and pointer reads and writes into fields, slices and
