@@ -150,7 +150,7 @@ fn keep_position_in(n: &SyntaxNode, returns_only: bool) -> bool {
 
 /// Where an item holds slots: the item itself, or some fields of a tuple item.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum SlotShape {
+pub(crate) enum SlotShape {
     Slot,
     Tuple(Vec<Option<SlotShape>>),
 }
@@ -901,6 +901,13 @@ impl Checker<'_> {
                 }
             }
             ast::Expr::RefExpr(r) => self.vec_slot_shape(&r.expr()?),
+            // `s.v` with `v: Vec<(u8, &'a mut i32)>` (a struct's field, or a tuple struct's `.0`).
+            ast::Expr::FieldExpr(f) => {
+                let name = f.name_ref()?.text().to_string();
+                let rt = self.raw.get(&self.range(f.expr()?.syntax()))?;
+                let Ty::Adt(adt, _) = self.zonk(rt) else { return None };
+                self.vec_slot_fields.get(&(adt, name)).cloned()
+            }
             _ => None,
         }
     }
@@ -950,6 +957,12 @@ impl Checker<'_> {
             // A kept `Result` of one (`let r = m.get_mut(k).ok_or(e);`): the error, or `Ok` of
             // the value read.
             _ if let Some(s) = self.slot_results.get(name) => Some(format!("{{r: {}}}", s.js())),
+            // A struct whose generic fields hold slots: a copy with those fields read.
+            _ if let Some(fs) = self.slot_struct_locals.get(name) => {
+                let fs: Vec<String> =
+                    fs.iter().map(|(js, s)| format!("{js:?}: {}", s.js())).collect();
+                Some(format!("{{f: {{{}}}}}", fs.join(", ")))
+            }
             _ => self.slot_items.get(name).map(SlotShape::js),
         }
     }
@@ -1198,19 +1211,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `recv` is a local holding a Vec of slots (`let mut refs: Vec<&mut i32>`).
-    pub(super) fn slot_vec_local(&self, recv: &ast::Expr) -> bool {
-        let ast::Expr::PathExpr(p) = strip_parens(recv) else {
-            return false;
-        };
-        let Some(n) = p.path().and_then(|p| p.as_single_name_ref()) else {
-            return false;
-        };
-        self.slot_locals
-            .get(n.text().to_string().as_str())
-            .is_some_and(|(vec, s)| *vec && matches!(s, SlotShape::Slot))
-    }
-
     /// The slot shape a written `Vec<&mut T>` / `Vec<(usize, &mut T)>` gives its elements, for a
     /// `T` kept in cells (a number, string, bool or `Option`); None when there is none.
     pub(super) fn written_slot_shape(&mut self, t: &ast::Type) -> Option<SlotShape> {
@@ -1305,6 +1305,10 @@ impl Checker<'_> {
             ast::Expr::FieldExpr(f) => {
                 // `h.t` with `t: (u8, &mut i32)` (a struct's field, or a tuple struct's `.0`).
                 let name = f.name_ref()?.text().to_string();
+                // (`g.g` of a local `G { g: (1u8, &mut y) }` with `g: T`.)
+                if let Some(s @ SlotShape::Tuple(_)) = self.local_field_slot(&f.expr()?, &name) {
+                    return Some(s);
+                }
                 if let Some(rt) = self.raw.get(&self.range(f.expr()?.syntax()))
                     && let Ty::Adt(adt, _) = self.zonk(rt)
                 {
@@ -1344,6 +1348,42 @@ impl Checker<'_> {
         fields.iter().any(Option::is_some).then_some(SlotShape::Tuple(fields))
     }
 
+    /// `vec![(1, &mut x), (2, &mut y)]` / `[&mut a, &mut b]` with no type written: the item shape
+    /// when every item is a literal of the same one (so the `let` holds a Vec of slots, as with
+    /// `Vec<(u8, &mut i32)>` written). After the initializer is checked.
+    pub(super) fn vec_literal_slot_shape(&mut self, init: &ast::Expr) -> Option<SlotShape> {
+        let one = |c: &Self, e: &ast::Expr| match strip_parens(e) {
+            ast::Expr::RefExpr(r) if r.mut_token().is_some() => {
+                let ty = c.raw.get(&c.range(r.expr()?.syntax()))?;
+                c.cellable(ty).then_some(SlotShape::Slot)
+            }
+            e => c.literal_slot_shape(&e),
+        };
+        let shapes: Vec<Option<SlotShape>> = match strip_parens(init) {
+            ast::Expr::ArrayExpr(a) if a.semicolon_token().is_none() => {
+                a.exprs().map(|e| one(self, &e)).collect()
+            }
+            ast::Expr::MacroExpr(me) => {
+                let mc = me.macro_call()?;
+                if crate::macros::macro_name(&mc).as_deref() != Some("vec") {
+                    return None;
+                }
+                let mut out = Vec::new();
+                // (`vec![x; n]` doesn't parse as one argument: None.)
+                for a in crate::macros::split_args(self.src, self.base, &mc) {
+                    let (expr, _) = crate::macros::parse_arg(&a);
+                    let saved = std::mem::replace(&mut self.base, a.start);
+                    out.push(expr.and_then(|e| one(self, &e)));
+                    self.base = saved;
+                }
+                out
+            }
+            _ => return None,
+        };
+        let first = shapes.first()?.clone()?;
+        shapes.iter().all(|s| s.as_ref() == Some(&first)).then_some(first)
+    }
+
     /// A parameter `t: (usize, &mut i32)` / `t: &mut (usize, &mut i32)`: the slot shape of the
     /// tuple it receives.
     pub(super) fn param_tuple_slot_shape(&mut self, t: &ast::Type) -> Option<SlotShape> {
@@ -1358,6 +1398,49 @@ impl Checker<'_> {
         }
     }
 
+    /// A parameter written as a Vec or slice of `&mut` numbers, strings, bools or `Option`s, or
+    /// of tuples holding them (`Vec<(u8, &mut i32)>`, `&mut Vec<&mut i32>`, `&[(u8, &mut
+    /// i32)]`): the item shape.
+    /// `f`'s `param_vec_slot_shape`s, unless it's a trait's method or one of a trait impl's
+    /// (called through a `T: Tr` or a `dyn Tr` too, where the call can't see them).
+    pub(super) fn vec_slot_params(&mut self, f: &ast::Fn) -> Vec<Option<SlotShape>> {
+        let in_trait = f.syntax().ancestors().any(|a| {
+            ast::Trait::can_cast(a.kind()) || ast::Impl::cast(a).is_some_and(|i| i.trait_().is_some())
+        });
+        match f.param_list() {
+            Some(pl) if !in_trait => {
+                pl.params().map(|p| p.ty().and_then(|t| self.param_vec_slot_shape(&t))).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn param_vec_slot_shape(&mut self, t: &ast::Type) -> Option<SlotShape> {
+        match t {
+            ast::Type::RefType(r) => match r.ty()? {
+                ast::Type::SliceType(s) => self.written_slot_elem(&s.ty()?),
+                inner => self.written_slot_shape(&inner),
+            },
+            _ => self.written_slot_shape(t),
+        }
+    }
+
+    /// An argument `a` for a parameter from `param_vec_slot_shape` (`shape` the item's): a
+    /// literal keeps its `&mut`s, a Vec of slots goes as it is, and any other owned Vec has
+    /// each value put in a cell of its own (a copy, as before). (`&mut v` of a Vec that isn't
+    /// one of slots is left alone: wrapping it would change the caller's.)
+    pub(super) fn note_slot_vec_arg(&mut self, a: &ast::Expr, shape: &SlotShape) {
+        match strip_parens(a) {
+            ast::Expr::RefExpr(r) => {
+                let Some(inner) = r.expr() else { return };
+                if matches!(strip_parens(&inner), ast::Expr::ArrayExpr(_) | ast::Expr::MacroExpr(_)) {
+                    self.note_slot_literal(&inner, shape);
+                }
+            }
+            _ => self.note_slot_field_vec(Ok(a), a.syntax(), shape),
+        }
+    }
+
     /// Which of `f`'s parameters are written `&mut (usize, &mut i32)` over numbers, strings,
     /// bools or `Option`s (a tuple holding slots, received by reference).
     pub(super) fn whole_tuple_params(&mut self, f: &ast::Fn) -> Vec<bool> {
@@ -1366,11 +1449,13 @@ impl Checker<'_> {
         };
         pl.params()
             .map(|p| {
-                matches!(p.ty(), Some(ast::Type::RefType(_)))
+(                matches!(p.ty(), Some(ast::Type::RefType(_)))
                     && matches!(
                         p.ty().and_then(|t| self.param_tuple_slot_shape(&t)),
                         Some(SlotShape::Tuple(_))
-                    )
+                    ))
+                    // (`o: Option<&mut (usize, &mut i32)>` given `Some(&mut v[i])`.)
+                    || p.ty().and_then(|t| self.opt_param_tuple_slot_shape(&t)).is_some()
             })
             .collect()
     }
@@ -1380,6 +1465,8 @@ impl Checker<'_> {
     /// whole is fine there. Before the arguments are checked.
     pub(super) fn mark_whole_slot_args(&mut self, args: &[ast::Expr], whole: &[bool]) {
         for (a, w) in args.iter().zip(whole) {
+            // (`Some(&mut v[i])` for an `Option<&mut (usize, &mut i32)>` parameter.)
+            let a = &some_inner(a).unwrap_or_else(|| a.clone());
             if *w
                 && let ast::Expr::RefExpr(re) = strip_parens(a)
                 && re.mut_token().is_some()
@@ -1471,6 +1558,26 @@ impl Checker<'_> {
     }
 
     /// `&mut T` → a slot; `(A, &mut T)` → a tuple with slots in those positions.
+    /// A parameter `o: Option<&mut (usize, &mut i32)>`: the slot shape of the tuple it may hold.
+    pub(super) fn opt_param_tuple_slot_shape(&mut self, t: &ast::Type) -> Option<SlotShape> {
+        use ra_ap_syntax::ast::HasGenericArgs;
+        let ast::Type::PathType(p) = t else { return None };
+        let seg = p.path()?.segment()?;
+        if seg.name_ref()?.text() != "Option" {
+            return None;
+        }
+        let ast::GenericArg::TypeArg(a) = seg.generic_arg_list()?.generic_args().next()? else {
+            return None;
+        };
+        match a.ty()? {
+            ast::Type::RefType(r) if r.mut_token().is_some() => match r.ty()? {
+                tt @ ast::Type::TupleType(_) => self.written_slot_elem(&tt),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn written_slot_elem(&mut self, t: &ast::Type) -> Option<SlotShape> {
         match t {
             ast::Type::RefType(r) if r.mut_token().is_some() => {
@@ -1511,6 +1618,38 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    /// `V { v: e }` with `v: Vec<(u8, &'a mut i32)>` (`shape` the item's): a literal keeps its
+    /// `&mut`s; a Vec of slots (a local written so, `iter_mut().collect()`) goes as it is; any
+    /// other Vec holds plain values, so each goes in a cell of its own (a copy, as before:
+    /// writes through it don't reach the place it was made from). `at` is where the value is
+    /// emitted: `e`, or the field of a shorthand `V { v }`.
+    pub(super) fn note_slot_field_vec(
+        &mut self,
+        e: Result<&ast::Expr, &str>,
+        at: &SyntaxNode,
+        shape: &SlotShape,
+    ) {
+        match e {
+            Ok(e) => match strip_parens(e) {
+                ast::Expr::ArrayExpr(_) => return self.note_slot_literal(e, shape),
+                ast::Expr::MacroExpr(_) => return self.note_slot_literal(e, shape),
+                ast::Expr::MethodCallExpr(m)
+                    if m.name_ref().is_some_and(|x| x.text() == "collect")
+                        && m.receiver().and_then(|r| self.iter_slot_shape(&r)).is_some() =>
+                {
+                    return;
+                }
+                _ if self.vec_slot_shape(e).is_some() => return,
+                _ => {}
+            },
+            // (Shorthand: the local of that name.)
+            Err(name) if matches!(self.slot_locals.get(name), Some((true, _))) => return,
+            Err(_) => {}
+        }
+        let r = self.range(at);
+        self.slot_val_wraps.insert(r, format!("{{e: {}}}", shape.js()));
     }
 
     pub(super) fn keep_slot_shape(&mut self, e: &ast::Expr, shape: &SlotShape) {
@@ -1601,4 +1740,242 @@ impl Checker<'_> {
             self.bind_slot_shape(&inner, &shape);
         }
     }
+}
+
+impl Checker<'_> {
+    /// `let g = G { g: (1u8, &mut y) };` / `G { g: &mut w }` with `struct G<T> { g: T }`: the
+    /// field's type is a parameter (its `&mut` is erased from the type arguments), so the local
+    /// itself remembers which fields hold slots, and `*g.g.1 += 10` / `*g.g += 4` write
+    /// through them. Only when every later use of the local reads a field (`g.g`); passed or
+    /// called on whole, the field gets a copy as before. After the local is declared.
+    pub(super) fn note_generic_field_slots(&mut self, name: &ast::Name, init: Option<&ast::Expr>) {
+        let Some(ast::Expr::RecordExpr(r)) = init.map(strip_parens) else {
+            return;
+        };
+        let Some(Ty::Adt(adt, _)) = self.raw.get(&self.range(r.syntax())).map(|t| self.zonk(t))
+        else {
+            return;
+        };
+        let Some(def) = self.adts.defs.get(&adt) else { return };
+        if def.is_enum {
+            return;
+        }
+        let Some(variant) = def.variants.first().cloned() else { return };
+        let mut found: Vec<(String, ast::Expr, SlotShape)> = Vec::new();
+        for f in r.record_expr_field_list().iter().flat_map(|l| l.fields()) {
+            let (Some(fname), Some(e)) = (f.field_name(), f.expr()) else {
+                continue;
+            };
+            let key = fname.text().to_string();
+            let Some(field) = variant.fields.iter().find(|x| x.name == key) else {
+                continue;
+            };
+            if !matches!(field.ty, Ty::Param(_)) {
+                continue;
+            }
+            let shape = match strip_parens(&e) {
+                ast::Expr::RefExpr(re) if re.mut_token().is_some() => re
+                    .expr()
+                    .and_then(|inner| self.raw.get(&self.range(inner.syntax())).cloned())
+                    .filter(|t| self.cellable(t))
+                    .map(|_| SlotShape::Slot),
+                _ => self.literal_slot_shape(&e),
+            };
+            if let Some(s) = shape {
+                found.push((field.js.clone(), e, s));
+            }
+        }
+        let Some(shared) = (!found.is_empty()).then(|| self.field_or_shared_uses(name, &adt)).flatten()
+        else {
+            return;
+        };
+        let mut fields = Vec::new();
+        for (js, e, s) in found {
+            self.keep_slot_shape(&e, &s);
+            fields.push((js, s));
+        }
+        self.slot_struct_locals.insert(name.text().to_string(), fields);
+        // `show(&g)` / `g.describe()` with `&self`: a copy with the fields read, which is all a
+        // shared borrow can see (it can't write through the `&mut`s).
+        if let Some(js) = self.local_slot_read(name.text().to_string().as_str()) {
+            for r in shared {
+                self.slot_reads.insert(r, js.clone());
+            }
+        }
+    }
+
+    /// The uses of the local `name` after its `let` that take it whole by shared reference
+    /// (`&g`, a method of `adt` taking `&self`), as source ranges, when every other use reads one
+    /// of its fields (`g.f`) or prints it; None when one doesn't (`&mut g`, `consume(g)`).
+    fn field_or_shared_uses(&self, name: &ast::Name, adt: &str) -> Option<Vec<(usize, usize)>> {
+        let text = name.text().to_string();
+        let stmt = name.syntax().ancestors().find_map(ast::LetStmt::cast)?;
+        let after = std::iter::successors(stmt.syntax().next_sibling(), |s| s.next_sibling());
+        let mut shared = Vec::new();
+        for s in after {
+            if !self.scan_whole_uses(&s, self.base, None, &text, adt, &mut shared) {
+                return None;
+            }
+        }
+        Some(shared)
+    }
+
+    /// `field_or_shared_uses` over `root` (at `base` in the file), through macro arguments
+    /// (`println!("{}", g.describe())`). `fmt`: `root` is an argument of that macro.
+    fn scan_whole_uses(
+        &self,
+        root: &SyntaxNode,
+        base: usize,
+        fmt: Option<&str>,
+        text: &str,
+        adt: &str,
+        out: &mut Vec<(usize, usize)>,
+    ) -> bool {
+        for n in root.descendants() {
+            if let Some(mc) = ast::MacroCall::cast(n.clone()) {
+                let mentions = mc.token_tree().is_some_and(|tt| {
+                    tt.syntax().descendants_with_tokens().any(|t| {
+                        t.as_token().is_some_and(|t| t.kind() == SyntaxKind::IDENT && t.text() == text)
+                    })
+                });
+                if !mentions {
+                    continue;
+                }
+                let mname = crate::macros::macro_name(&mc).unwrap_or_default();
+                for a in crate::macros::split_args(self.src, base, &mc) {
+                    let (Some(e), _) = crate::macros::parse_arg(&a) else { return false };
+                    if !self.scan_whole_uses(e.syntax(), a.start, Some(&mname), text, adt, out) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            let Some(p) = ast::PathExpr::cast(n) else { continue };
+            if !p
+                .path()
+                .and_then(|p| p.as_single_name_ref())
+                .is_some_and(|x| x.text() == text)
+            {
+                continue;
+            }
+            let parent = p.syntax().parent();
+            let field_base = parent
+                .clone()
+                .and_then(ast::FieldExpr::cast)
+                .is_some_and(|f| f.expr().is_some_and(|b| b.syntax() == p.syntax()));
+            // `println!("{:?}", g)`: read where it's printed (`note_slot_read`).
+            let printed = parent.is_none()
+                && fmt.is_some_and(|m| {
+                    matches!(m, "println" | "print" | "eprintln" | "eprint" | "format" | "write" | "writeln" | "panic")
+                });
+            if field_base || printed {
+                continue;
+            }
+            let shared_ref = parent
+                .clone()
+                .and_then(ast::RefExpr::cast)
+                .is_some_and(|r| r.mut_token().is_none());
+            let ref_method = parent.and_then(ast::MethodCallExpr::cast).is_some_and(|m| {
+                m.receiver().is_some_and(|r| r.syntax() == p.syntax())
+                    && m.name_ref().is_some_and(|x| {
+                        self.adts
+                            .methods
+                            .get(adt)
+                            .and_then(|ms| ms.get(x.text().to_string().as_str()))
+                            .is_some_and(|m| matches!(m.receiver, Some(crate::adt::Receiver::Ref)))
+                    })
+            });
+            // Given whole to code generic over the struct's parameters (`consume<T>(g: G<T>)`,
+            // `bump(&mut g)`, an `impl<T> G<T>` method), which can't write through them either:
+            // the same copy. (Its own code reads `self.g` as a plain value, printing it too.)
+            if !shared_ref && !ref_method && !self.opaque_whole_use(&p, adt) {
+                return false;
+            }
+            let r = p.syntax().text_range();
+            out.push((base + usize::from(r.start()), base + usize::from(r.end())));
+        }
+        true
+    }
+
+    /// Whether the local at `p` (a struct `adt`) is moved or `&mut`-borrowed into a function or
+    /// method that only sees `adt`'s type parameters as parameters: a free function's argument
+    /// written `G<T>` / `&mut G<T>` with `T` its own, a by-value or `&mut self` method of an
+    /// `impl<T> G<T>`, or `drop(g)`.
+    fn opaque_whole_use(&self, p: &ast::PathExpr, adt: &str) -> bool {
+        let generic = |t: &Ty, params: &[String]| match t {
+            Ty::Adt(a, args) => {
+                a == adt && args.iter().all(|x| matches!(x, Ty::Param(n) if params.contains(n)))
+            }
+            _ => false,
+        };
+        let mut arg = p.syntax().clone();
+        let parent = p.syntax().parent();
+        if let Some(r) = parent.clone().and_then(ast::RefExpr::cast)
+            && r.mut_token().is_some()
+        {
+            arg = r.syntax().clone();
+        } else if let Some(m) = parent.and_then(ast::MethodCallExpr::cast)
+            && m.receiver().is_some_and(|r| r.syntax() == p.syntax())
+        {
+            let Some(name) = m.name_ref() else { return false };
+            let Some(method) = self
+                .adts
+                .methods
+                .get(adt)
+                .and_then(|ms| ms.get(name.text().to_string().as_str()))
+            else {
+                return false;
+            };
+            let params: Vec<String> = method
+                .impl_args
+                .iter()
+                .filter_map(|t| match t {
+                    Ty::Param(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect();
+            return matches!(
+                method.receiver,
+                Some(crate::adt::Receiver::Value | crate::adt::Receiver::MutRef)
+            ) && params.len() == method.impl_args.len();
+        }
+        let Some(list) = arg.parent().and_then(ast::ArgList::cast) else { return false };
+        let Some(ast::Expr::CallExpr(call)) = list.syntax().parent().and_then(ast::Expr::cast)
+        else {
+            return false;
+        };
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else { return false };
+        let Some(fname) = callee.path().and_then(|p| p.as_single_name_ref()) else {
+            return false;
+        };
+        let fname = fname.text().to_string();
+        if fname == "drop" && arg == *p.syntax() {
+            return true;
+        }
+        let Some(i) = list.args().position(|a| *a.syntax() == arg) else { return false };
+        let Some(sig) = self.fns.get(fname.as_str()) else { return false };
+        let params: Vec<String> = sig.type_params.iter().map(|t| t.0.clone()).collect();
+        sig.params.get(i).is_some_and(|t| generic(t, &params))
+    }
+
+    /// The slot shape of field `field` (its JS name) of a local from `note_generic_field_slots`.
+    pub(super) fn local_field_slot(&self, e: &ast::Expr, field: &str) -> Option<SlotShape> {
+        let ast::Expr::PathExpr(p) = strip_parens(e) else {
+            return None;
+        };
+        let n = p.path()?.as_single_name_ref()?.text().to_string();
+        let fields = self.slot_struct_locals.get(&n)?;
+        fields.iter().find(|(js, _)| js == field || js.strip_suffix("$f") == Some(field)).map(|(_, s)| s.clone())
+    }
+}
+
+/// `x` of a `Some(x)` call.
+fn some_inner(e: &ast::Expr) -> Option<ast::Expr> {
+    let ast::Expr::CallExpr(c) = strip_parens(e) else { return None };
+    if c.expr()?.syntax().text() != "Some" {
+        return None;
+    }
+    let mut args = c.arg_list()?.args();
+    let x = args.next()?;
+    args.next().is_none().then_some(x)
 }

@@ -118,7 +118,11 @@
   }
 
   // Debug for f64: integral values get ".0"; very large/small values use exponent notation.
+  // The precision of the `{:.3?}` being formatted (null outside one): floats inside it, nested
+  // in a Vec, tuple, Option or derived `Debug`, print with that many decimals, as in Rust.
+  let dbgPrec = null;
   function dbgF(x) {
+    if (dbgPrec !== null) return rt.$fixed(x, dbgPrec);
     if (!Number.isFinite(x) || Object.is(x, -0)) return Object.is(x, -0) ? "-0.0" : fmtF(x);
     const a = Math.abs(x);
     if (a !== 0 && (a >= 1e16 || a < 1e-4)) return x.toExponential().replace("e+", "e");
@@ -3867,6 +3871,15 @@
     $optValSlot(v) {
       return v == null ? null : rt.$valSlot(v);
     },
+    // `$readSlots` the other way: a Vec of plain values stored where slots are expected (a
+    // `Vec<(u8, &'a mut i32)>` field given a parameter's Vec), each value in a cell of its own.
+    // (Values that are slots already stay.)
+    $valSlots(x, shape) {
+      if (shape === 1) return x !== null && typeof x === "object" && 1 in x ? x : rt.$valSlot(x);
+      if (Array.isArray(shape)) return x.map((f, i) => (shape[i] ? rt.$valSlots(f, shape[i]) : f));
+      for (let i = 0; i < x.length; i++) x[i] = rt.$valSlots(x[i], shape.e);
+      return x;
+    },
     // The map entry prelude's `get_mut` / `insert` / `or_insert(_with)`: the slot for its key.
     $entrySlot(e, mode, v) {
       const map = e.__m();
@@ -3974,6 +3987,12 @@
       if (shape === 1) return x[1];
       if (shape.o !== undefined) return x == null ? null : rt.$readSlots(x, shape.o);
       if (shape.r !== undefined) return x.$tag === 0 ? new Res(0, rt.$readSlots(x[0], shape.r)) : x;
+      // A struct whose generic fields hold slots: a copy with those fields read.
+      if (shape.f !== undefined) {
+        const c = Object.assign(Object.create(Object.getPrototypeOf(x)), x);
+        for (const k in shape.f) c[k] = rt.$readSlots(x[k], shape.f[k]);
+        return c;
+      }
       if (Array.isArray(shape)) return x.map((f, i) => (shape[i] ? rt.$readSlots(f, shape[i]) : f));
       return Array.from(x, (e) => rt.$readSlots(e, shape.e));
     },
@@ -4396,7 +4415,17 @@
     // `f32`: the shortest digits that read back as the same f32 (`0.1`, not the double's
     // `0.10000000149011612`), then formatted like an f64.
     $fmtF32: (x) => fmtF(shortF32(x)),
-    $dbgF32: (x) => dbgF(shortF32(x)),
+    $dbgF32: (x) => (dbgPrec !== null ? rt.$fixed(x, dbgPrec) : dbgF(shortF32(x))),
+    // `{:.3?}`: `f` formats the value with that precision for its floats.
+    $withDbgPrec(p, f) {
+      const saved = dbgPrec;
+      dbgPrec = p;
+      try {
+        return f();
+      } finally {
+        dbgPrec = saved;
+      }
+    },
     // A 64-bit integer: past 2^53 the double's exact digits (`1 << 60` is
     // 1152921504606846976, where JS prints 1152921504606847000).
     $fmtI64(x) {
@@ -4818,14 +4847,25 @@
     },
     $dbgSpec(v, o, dbg) {
       if (v !== null && typeof v === "object" && typeof v.fmt$dbg === "function") {
-        const f = { s: "", o };
-        v.fmt$dbg(f);
-        return f.s;
+        // (Through `dbg`, which hands its type parameters' formatters to `$dbg`, `o` with them.)
+        rt.$dbgSpecO = o;
+        try {
+          return dbg(v);
+        } finally {
+          rt.$dbgSpecO = undefined;
+        }
       }
-      let s = dbg(v);
+      // (A derived `{:.1?}` hands the precision to its floats.)
+      let s = o.p != null ? rt.$withDbgPrec(o.p, () => dbg(v)) : dbg(v);
       if (o.alt) s = rt.$pretty(s);
       if (o.w != null) s = rt.$pad(s, o.w, o.align, o.fill, o.zero, false);
       return s;
+    },
+    // The `{:#?}` / width options `$dbgSpec` hands the value's `$dbg`; nested values get none.
+    $takeDbgSpec() {
+      const o = rt.$dbgSpecO;
+      rt.$dbgSpecO = undefined;
+      return o;
     },
     // `f.pad(s)`: cut to the precision, then pad to the width (left-aligned by default).
     $fmtPad(f, s, cut) {
@@ -6070,6 +6110,8 @@
     $dbgOf(c) {
       if (c == null) return rt.$dbgAny;
       if (typeof c.dbg === "function") return c.dbg;
+      // (A tuple's class, `$tupT`: `(1, 5)`, each element by its own class.)
+      if (c.tup !== undefined && Array.isArray(c.elem)) return (v) => rt.$dbgTuple(v, c.elem.map((e) => rt.$dbgOf(e)));
       if (typeof c === "function" && c.prototype && typeof c.prototype.$dbg === "function") return (v) => v.$dbg();
       return rt.$dbgAny;
     },
@@ -7210,6 +7252,11 @@
     },
     // The bundled `Uniform::new_inclusive(lo, hi).sample(rng)` of an integer type (`new(lo, hi)`
     // passes `hi - 1`, as rand 0.8 does).
+    // The bundled `Geometric`'s `gen::<u64>() & ((1 << k) - 1)`, from the exact 64 bits.
+    lowU64(rng, k) {
+      const [lo, hi] = rng.u64();
+      return Number(((BigInt(hi) << 32n) | BigInt(lo)) & ((1n << BigInt(k)) - 1n));
+    },
     uniformInt(rng, lo, hi, T) {
       return intUniform(rng, lo, hi, T?.kind === undefined ? rt.$numT("i32") : T);
     },

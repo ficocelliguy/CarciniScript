@@ -750,6 +750,18 @@
     "panic": null
   },
   {
+    "file": "debug_generic_alt.rs",
+    "stdout": "W { x: 2.0 }\nW {\n    x: 2.0,\n}\nV {\n    x: 2.0,\n}\nW {\n    x: W {\n        x: 2.5,\n    },\n}\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "debug_precision.rs",
+    "stdout": "0.123\n[0.123, 1.000, -2.500]\n(0.123, 2.500, 7, \"s\")\nSome(0.12)\nP { x: 1.2, y: 0.8, n: 3 }\n[2, 4] 0.123456789\n0.1235 0.1\n[\n    (\n        1.0,\n        2.0,\n    ),\n]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "decode_utf16.rs",
     "stdout": "ok H 1\nok 😀 4\nerr dc00 unpaired surrogate found: dc00 DecodeUtf16Error { code: 56320 }\nok i 1\nerr d800 unpaired surrogate found: d800 DecodeUtf16Error { code: 55296 }\nok A 1\nerr d801 unpaired surrogate found: d801 DecodeUtf16Error { code: 55297 }\nH😀�i�A� 7\nOk(\"ab\")\n3\nSome(false)\n",
     "exitCode": 0,
@@ -2370,6 +2382,24 @@
     "panic": null
   },
   {
+    "file": "rand_distr_debug.rs",
+    "stdout": "Standard StandardNormal Exp1 Alphanumeric\nErr(InvalidProbability)\nNormal { mean: 1.0, std_dev: 2.0 }\nErr(BadVariance)\nLogNormal { norm: Normal { mean: 1.0, std_dev: 2.0 } }\nExp { lambda_inverse: 0.6666666666666666 }\nExp { lambda_inverse: 0.6666667 }\nPoisson { lambda: 2.0, exp_lambda: 0.1353352832366127, log_lambda: 0.6931471805599453, sqrt_2lambda: 2.0, magic_val: 0.6931471805599463 }\nPoisson { lambda: 20.0, exp_lambda: 2.0611537e-9, log_lambda: 2.9957323, sqrt_2lambda: 6.3245554, magic_val: 17.57903 }\nBinomial { n: 10, p: 0.3 }\nGamma { repr: Large(GammaLargeShape { scale: 3.0, c: 0.2581988897471611, d: 1.6666666666666667 }) }\nGamma { repr: One(Exp { lambda_inverse: 3.0 }) }\nGamma { repr: Small(GammaSmallShape { inv_shape: 2.0, large_shape: GammaLargeShape { scale: 3.0, c: 0.3086067, d: 1.1666666 } }) }\nBeta { a: 2.0, b: 3.0, switched_params: false, algorithm: BB(BB { alpha: 5.0, beta: 0.6546536707079771, gamma: 3.5275252316519468 }) }\nBeta { a: 0.7, b: 0.5, switched_params: true, algorithm: BC(BC { alpha: 1.2, beta: 2.0, delta: 1.2, kappa1: 0.06696428571428573, kappa2: 0.6041666666666667 }) }\nBeta { a: 3.0, b: 0.7, switched_params: false, algorithm: BC(BC { alpha: 3.7, beta: 1.4285715, delta: 3.3, kappa1: 0.040503394, kappa2: 0.6530303 }) }\nChiSquared { repr: DoFExactlyOne }\nChiSquared { repr: DoFAnythingElse(Gamma { repr: Large(GammaLargeShape { scale: 2.0, c: 0.2581988897471611, d: 1.6666666666666667 }) }) }\nStudentT { chi: ChiSquared { repr: DoFAnythingElse(Gamma { repr: Large(GammaLargeShape { scale: 2.0, c: 0.3086066999241838, d: 1.1666666666666667 }) }) }, dof: 3.0 }\nTriangular { min: 0.0, max: 10.0, mode: 4.0 }\nPareto { scale: 1.0, inv_neg_shape: -0.5 }\nCauchy { median: 1.0, scale: 2.0 }\nWeibull { inv_shape: 0.5, scale: 1.0 }\nGeometric { p: 0.25, pi: 0.31640625, k: 2 }\nGamma {\n    repr: Small(\n        GammaSmallShape {\n            inv_shape: 2.0,\n            large_shape: GammaLargeShape {\n                scale: 1.0,\n                c: 0.3086066999241838,\n                d: 1.1666666666666667,\n            },\n        },\n    ),\n}\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "rand_distr_gamma.rs",
+    "stdout": "gamma(2.5, 1) [1.313156324282721, 3.0055960505750643, 1.945747628626652, 5.452549524768551, 3.949312553899748, 0.4158387052046504]\ngamma(1, 3) [0.9636220567469407, 5.623952717719414, 1.9598332817413318, 9.367497853824084, 6.236670814571161, 11.262609961488371]\ngamma(0.4, 2) [1.553101233981582, 0.3007973671506074, 0.004723430541640355, 0.026803841364404214, 4.774626725848559, 2.331457983569293]\ngamma(30, 0.5) [14.092758701042587, 21.32720468220668, 13.125515977661347, 11.114423671073952, 19.661296660641362, 11.337088954803273]\ngamma f32 [4.8930254, 7.8543673, 5.6690774, 3.7191637, 7.1374907, 10.67307]\ngamma small f32 [0.029445, 1.230115, 0.201083, 0.711163, 0.001566, 0.008712]\ngamma sum 21129.953632068802\nchi2(1) [0.00010818634192671502, 1.91106162651371, 0.645622682782255, 0.13690359331529198, 0.7712977172825398]\nchi2(4) [3.9543000617165, 2.6081810106104673, 3.439741731638199, 0.3017654386133127, 1.8912116497518365]\nchi2(0.5) [1.6868358306192415, 0.847497884076247, 0.3186361785609868, 0.35446668197632997, 2.5321193583298958]\nt [0.13060708847176106, -0.7227124570422222, 4.57677174708823, -1.0034162312491743, 0.6850495779991473]\nt f32 [-0.15881728, 2.6059256, 3.7033815, 302.76974, -0.76489997]\nbeta(2, 5) [0.37677721817916204, 0.5240421436517584, 0.16460485024462027, 0.22612449941102924, 0.22052031773521621]\nbeta(5, 2) [0.8802541441220255, 0.8948546077297737, 0.7623452869784991, 0.6811988692501528, 0.7061464299657276]\nbeta(0.5, 0.5) [0.10988131470032478, 0.327413239136619, 0.6178932369061257, 0.5381206366793515, 0.006188962283096898]\nbeta(0.3, 4) [0.5174401611439449, 0.42138349274428694, 0.0009527253942984025, 0.0016892392564956547, 0.2186893013126863]\nbeta(3, 0.7) [0.7121807679724839, 0.9366667521171054, 0.7843213502197502, 0.905543069794151, 0.9040800121633341]\nbeta f32 [0.7406221, 0.36345595, 0.57986736, 0.39281443, 0.30226886]\nbeta small f32 [0.026362, 0.253566, 0.258748, 0.061215, 0.889189]\ntrue true\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "rand_distr_more.rs",
+    "stdout": "binomial(10, 0.3) [2, 0, 3, 4, 4, 2, 2, 4]\nbinomial(40, 0.8) [32, 30, 32, 30, 31, 29, 31, 28]\nbinomial(1000, 0.5) [514, 495, 492, 509, 468, 499, 476, 485]\nbinomial(500, 0.9) [447, 451, 451, 449, 451, 452, 445, 437]\nbinomial(100000, 0.02) [2018, 2039, 1935, 2048, 2022, 1978, 1950, 1981]\nbinomial(60, 0.25) [9, 16, 18, 10, 20, 17, 14, 15]\nbinomial sum 209750\n0 7\ngeometric(0.9) [0, 1, 1, 0, 0, 0, 0, 0]\ngeometric(0.5) [0, 1, 5, 0, 0, 0, 0, 0]\ngeometric(0.1) [8, 11, 12, 8, 0, 9, 22, 17]\ngeometric(0.003) [176, 27, 181, 401, 190, 187, 681, 710]\ngeometric(1) [0, 0, 0, 0, 0, 0, 0, 0]\ntrue\ntriangular [4.224794008697294, 6.788954087693343, 5.108015431388694, 1.6317432964118381, 1.086845568631451, 1.9763918525754234]\ntriangular f32 [0.064134955, 1.7897246, -0.06908095, 1.399344, 2.8940372, 2.7229087]\npareto [2.648399224815, 2.988569292909, 2.375061361896, 2.379378601400, 2.349127799453, 2.106498447334]\npareto f32 [1.8506, 43.1221, 1.9950, 3.0062, 7.0570, 2.2200]\ncauchy [1.823322157566476, 7.3108511395683315, 1.909958598463556, -1.5347687192749202, 1.2730449190103892, -6.781214506921846]\ncauchy f32 [-1.7766, -0.0341, 2.0508, -0.8165, -0.1234, 0.3813]\nweibull [0.6417474583657401, 2.453373587424868, 0.9580179224302152, 2.8367961072992607, 0.6219412336578378, 2.716066502087669]\nweibull f32 [0.3708, 146.6444, 0.5819, 20.3335, 3.8674, 40.2673]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "rand_distr_poisson.rs",
     "stdout": "[0.0, 1.0, 3.0, 1.0, 2.0, 1.0, 6.0, 3.0, 3.0, 5.0]\n[40.0, 50.0, 39.0, 50.0, 41.0, 35.0, 44.0, 37.0, 42.0, 32.0]\n2467370\n[2.0, 2.0, 5.0, 2.0, 1.0, 5.0, 5.0, 4.0, 3.0, 2.0]\n[34.0, 12.0, 8.0, 28.0, 21.0, 15.0, 26.0, 29.0, 24.0, 20.0]\n8 true\n",
     "exitCode": 0,
@@ -2706,6 +2736,24 @@
     "panic": null
   },
   {
+    "file": "slot_generic_struct_field.rs",
+    "stdout": "G { g: (1, 11), n: 7 } 7\n111\nG { g: 7, n: 0 }\n7\nTwo { a: \"ab\", b: (0, true) } 0\nab true\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_generic_struct_shared.rs",
+    "stdout": "show G { g: (1, 11) }\n<(1, 11)>\nG { g: (1, 16) } 16\nshow G { g: 11 }\n<11>\n16 11\n<(1, \"a\")>\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_generic_struct_whole.rs",
+    "stdout": "1\n11\n(2, 11)\nG { g: (2, 111) }\n(2, 1111)\n1111\n(3, 11)\n16\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_place_compound_once.rs",
     "stdout": "saw 1\n{\"a\": 3} 1\n",
     "exitCode": 0,
@@ -2730,6 +2778,12 @@
     "panic": null
   },
   {
+    "file": "slot_tuple_item_some_arg.rs",
+    "stdout": "2 2 2\n[1, 12, 103]\ntrue false\n11\n[\"a\", \"b#\"]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_tuple_struct_field.rs",
     "stdout": "H { t: (1, 16), n: 2 }\n1 2\n1\n1123\nP((3, \"ab\"))\nabc\nA((0, 42))\n43\nB { t: (true, true) }\ntrue\n8 11\n",
     "exitCode": 0,
@@ -2738,6 +2792,18 @@
   {
     "file": "slot_tuple_taken_by_value.rs",
     "stdout": "3\n0 2\n11 9 1003 104\n0\nx? y!\n2 0\n[-4, 2, 30]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_vec_field.rs",
+    "stdout": "V { v: [(1, 11), (2, 6)] } 17\n2 217\n112 108\n12\nV { v: [(1, 11)] }\n11 32 23\n[7] true\n8\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_vec_param.rs",
+    "stdout": "6 2\n12\n12 42\n[111, 12]\n125\n112 13\n[(7, 5)]\n[(8, 5)]\n4\n0\n[119] 17\n",
     "exitCode": 0,
     "panic": null
   },

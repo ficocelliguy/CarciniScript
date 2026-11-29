@@ -460,6 +460,7 @@ impl Checker<'_> {
                     ret_slot: None,
                     opt_slot_params: vec![],
                     whole_tuple_params: vec![],
+                    vec_slot_params: vec![],
                     cell_self: false,
                     trait_params: vec![],
                     slice_outputs: vec![],
@@ -731,6 +732,7 @@ impl Checker<'_> {
             ret_slot: m.ret_slot,
             opt_slot_params: m.opt_slot_params.clone(),
             whole_tuple_params: m.whole_tuple_params.clone(),
+            vec_slot_params: m.vec_slot_params.clone(),
             cell_self: m.cell_self,
             trait_params: m.trait_params.clone(),
             slice_outputs: m.slice_outputs.clone(),
@@ -1202,6 +1204,13 @@ impl Checker<'_> {
                             self.tuple_slot_fields
                                 .insert((variant_name.to_string(), name.clone()), s);
                         }
+                        // `v: Vec<(u8, &'a mut i32)>` / `Vec<&'a mut i32>`: a Vec of slots.
+                        if let Some(t) = f.ty()
+                            && let Some(s) = self.written_slot_shape(&t)
+                        {
+                            self.vec_slot_fields
+                                .insert((variant_name.to_string(), name.clone()), s);
+                        }
                         if let Some(t) = f.ty()
                             && super::is_ptr_type(&t)
                         {
@@ -1265,6 +1274,12 @@ impl Checker<'_> {
                             && let Some(s) = self.written_slot_elem(&t)
                         {
                             self.tuple_slot_fields
+                                .insert((variant_name.to_string(), i.to_string()), s);
+                        }
+                        if let Some(t) = f.ty()
+                            && let Some(s) = self.written_slot_shape(&t)
+                        {
+                            self.vec_slot_fields
                                 .insert((variant_name.to_string(), i.to_string()), s);
                         }
                         Field {
@@ -2573,6 +2588,7 @@ impl Checker<'_> {
         }
         let opt_slot_params = self.opt_slot_params(f, &params);
         let whole_tuple_params = self.whole_tuple_params(f);
+        let vec_slot_params = self.vec_slot_params(f);
         let method = Method {
             params,
             ret,
@@ -2588,6 +2604,7 @@ impl Checker<'_> {
             ret_slot,
             opt_slot_params,
             whole_tuple_params,
+            vec_slot_params,
             cell_self: false,
             trait_params: vec![],
             slice_outputs: self.slice_outputs_of(Some(&own)),
@@ -3185,6 +3202,14 @@ impl Checker<'_> {
                     {
                         self.keep_slot_shape(a, &s);
                     }
+                    // `R(vec![&mut a])` with `R(Vec<&'a mut i32>)`: the literal's items too.
+                    if let Some(s) = self
+                        .vec_slot_fields
+                        .get(&(variant.name.clone(), f.name.clone()))
+                        .cloned()
+                    {
+                        self.note_slot_field_vec(Ok(a), a.syntax(), &s);
+                    }
                 }
                 Some(Ty::Adt(adt, targs))
             }
@@ -3294,6 +3319,13 @@ impl Checker<'_> {
                         }
                     }
                 }
+                // (`S::take(vec![(1, &mut x)])`: see `FnSig::vec_slot_params`.)
+                let skip = usize::from(method.receiver.is_some());
+                for (a, s) in args.iter().skip(skip).zip(method.vec_slot_params.clone()) {
+                    if let Some(s) = s {
+                        self.note_slot_vec_arg(a, &s);
+                    }
+                }
                 // `*Cx::num(&mut c) += 1` / `Bx::get(&mut b).push(3)` with `fn num(this: &mut
                 // Self) -> &mut u8`: the call is a slot, as a method call's is.
                 let call = ast::Expr::CallExpr(c.clone());
@@ -3384,6 +3416,14 @@ impl Checker<'_> {
                         {
                             self.keep_slot_shape(&e, &s);
                         }
+                        // `V { v: vec![(1, &mut x)] }` with `v: Vec<(u8, &'a mut i32)>`.
+                        if let Some(s) = self
+                            .vec_slot_fields
+                            .get(&(variant.name.clone(), fname.text().to_string()))
+                            .cloned()
+                        {
+                            self.note_slot_field_vec(Ok(&e), e.syntax(), &s);
+                        }
                     } else if let Some(local) =
                         self.lookup(fname.text().to_string().as_str()).cloned()
                     {
@@ -3395,6 +3435,15 @@ impl Checker<'_> {
                                 self.describe(&local.ty)
                             );
                             self.error(f.syntax(), msg);
+                        }
+                        // `V { v }` into a `v: Vec<(u8, &'a mut i32)>`.
+                        if let Some(s) = self
+                            .vec_slot_fields
+                            .get(&(variant.name.clone(), fname.text().to_string()))
+                            .cloned()
+                        {
+                            let n = fname.text().to_string();
+                            self.note_slot_field_vec(Err(&n), f.syntax(), &s);
                         }
                     } else {
                         self.error(
@@ -3562,6 +3611,12 @@ impl Checker<'_> {
             }
             for a in args.iter().skip(sig.params.len()) {
                 self.infer(a, None);
+            }
+            // (`s.take(vec![(1, &mut x)])`: see `FnSig::vec_slot_params`.)
+            for (a, s) in args.iter().zip(sig.vec_slot_params.clone()) {
+                if let Some(s) = s {
+                    self.note_slot_vec_arg(a, &s);
+                }
             }
             // `*s.at(i) += 1` with `fn at(&mut self, i: usize) -> &mut i32`: the call is a slot.
             let call = ast::Expr::MethodCallExpr(m.clone());

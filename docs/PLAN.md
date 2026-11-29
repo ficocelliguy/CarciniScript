@@ -332,37 +332,28 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 2^53 stay rounded, since a `u64` is a JS number. That clause stays in RUST_GAPS (or moves to
 "Integers").
 
-**Whole items of a `Vec<(usize, &mut T)>` from `iter_mut()`** (over numbers, strings or bools;
-today a compile error that suggests binding the item):
-
-- [ ] **Wrapped:** `Some(&mut rs[1])` given to an `Option<&mut (usize, &mut i32)>` parameter.
-  Importance: low.
-
-**A tuple holding a `&mut` to a number, string or bool, out of sight of where it's built**
-(silent today: writes through `.1` are lost):
-
-- [ ] **In a `Vec` field or a generic struct's field:** `V { v: vec![(1, &mut x)] }` with
-  `v: Vec<(u8, &'a mut i32)>`, then `*s.v[0].1 += 10`; `G { g: (1u8, &mut y) }` with `g: T`,
-  then `*g.g.1 += 10`. (A field written `(u8, &'a mut i32)` keeps its slots.) Importance: low.
-
-**Seeded rand sequences** (silent today: different numbers than rand 0.8 for a seed):
-
-- [ ] **The other `rand_distr` distributions**, one at a time (`Gamma` first, since `Beta`,
-  `ChiSquared`, `StudentT` and friends build on it; then `Binomial`). Importance: low.
-
 ## Known bugs
 
 Found in passing and not fixed yet (checked against the current tree, 2026-11-28). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- **A write through a `&mut` in a generic struct's field asks for `mut` on the binding.**
-  `struct G<T> { g: T }`, `let g = G { g: (1u8, &mut y) }; *g.g.1 += 10;` is rejected with
-  "cannot borrow `g` as mutable, as it is not declared as mutable"; rustc accepts it (the write
-  goes through the `&mut`). With `let mut g` it compiles, but the write is lost (the gap above).
-  The same goes for a bare `&mut`: `let mut gw = G { g: &mut w }; *gw.g += 4;` leaves `w` as it
-  was. Slot fields are known per (struct, field) and `&mut` is erased from type arguments, so
-  `G<&mut i32>` can't be told from `G<i32>` after the literal; a fix needs per-local (or
-  per-instantiation) field slot shapes, like the tuple ones.
+- **A bundled crate's renamed type in a closure's annotation inside `println!` isn't found.**
+  `use rand_distr::{Normal, NormalError};` then `println!("{:?}", Normal::new(1.0,
+  f64::NAN).map_err(|e: NormalError| e));` is rejected with "cannot find type `NormalError` in
+  this scope"; rustc accepts it. The same closure in a `let` compiles (the rename to
+  `RandNormalError` doesn't reach a type inside a macro's arguments).
+- **A `Vec<&mut i32>` parameter of a trait method asks for `mut` on a loop binding.** `impl Tr
+  for S { fn take(&self, v: Vec<&mut i32>) { for r in v { *r += 5; } } }` is rejected with
+  "cannot borrow `r` as mutable"; rustc accepts it. A free function or inherent method's
+  parameter written so holds slots (`vec_slot_params`), a trait method's doesn't: it's called
+  through `T: Tr` and `dyn Tr` too, where the caller would have to hand slots over as well.
+- **A tuple holding a `&mut` that a generic function hands back is read as a plain tuple.**
+  `fn inner<T>(g: G<T>) -> T { g.g }`, then `let t = inner(G { g: (1u8, &mut y) }); *t.1 +=
+  5;` is rejected with "cannot borrow `t` as mutable"; rustc accepts it (the write reaches
+  `y`). The caller would need the returned `T`'s slot shape from the argument's.
+- **A width on `{:?}` of your `impl Debug` doesn't reach its fields.** With `f.debug_struct("W")
+  .field("x", &self.0)`, `format!("[{:>12?}]", W(1.0))` is `[W { x:          1.0 }]` in Rust
+  (the builders format each field with the caller's options) and `[W { x: 1.0 }]` here.
 
 ## Risks
 

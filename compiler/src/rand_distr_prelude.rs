@@ -51,9 +51,13 @@ impl RandFloat for f32 {
     }
 }
 
-/// A number in (0, 1].
-fn __rand_open_closed<R: Rng + ?Sized>(rng: &mut R) -> f64 {
-    1.0 - rng.r#gen::<f64>()
+/// An `OpenClosed01` draw at `F`'s precision: (0, 1].
+fn __rand_open_closed_f<F: RandFloat, R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    if F::__of(0.1).__f() == 0.1 {
+        rng.sample::<f64, _>(RandOpenClosed01)
+    } else {
+        rng.sample::<f32, _>(RandOpenClosed01) as f64
+    }
 }
 
 fn __rand_std_normal<R: Rng + ?Sized>(rng: &mut R) -> f64 {
@@ -67,42 +71,153 @@ fn __rand_zscore<F: RandFloat, R: Rng + ?Sized>(mean: F, std_dev: F, rng: &mut R
     F::__of(mean.__f() + F::__of(std_dev.__f() * z.__f()).__f())
 }
 
-fn __rand_gamma<R: Rng + ?Sized>(shape: f64, scale: f64, rng: &mut R) -> f64 {
-    // Marsaglia and Tsang; a shape below 1 is boosted by `u^(1/shape)`.
-    if shape < 1.0 {
-        let u = __rand_open_closed(rng);
-        return __rand_gamma(shape + 1.0, scale, rng) * u.powf(1.0 / shape);
+/// An `Open01` draw at `F`'s precision (rand 0.8: 52 bits for `f64`, 23 for `f32`).
+fn __rand_open01_f<F: RandFloat, R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    if F::__of(0.1).__f() == 0.1 {
+        rng.sample::<f64, _>(RandOpen01)
+    } else {
+        rng.sample::<f32, _>(RandOpen01) as f64
     }
-    let d = shape - 1.0 / 3.0;
-    let c = 1.0 / (9.0 * d).sqrt();
+}
+
+/// A `StandardNormal` draw at `F` (rand_distr's `f32` one is the `f64` one rounded).
+fn __rand_normal_f<F: RandFloat, R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    __rand_rf::<F>(__rand_std_normal(rng))
+}
+
+/// rand_distr's `GammaLargeShape` (Marsaglia and Tsang, with the squeeze), at `F`.
+fn __rand_gamma_large<F: RandFloat, R: Rng + ?Sized>(shape: f64, scale: f64, rng: &mut R) -> f64 {
+    let d = __rand_rf::<F>(shape - __rand_rf::<F>(1.0 / 3.0));
+    let c = __rand_rf::<F>(1.0 / __rand_rf::<F>(__rand_rf::<F>(9.0 * d).sqrt()));
+    let k = __rand_rf::<F>(0.0331);
     loop {
-        let x = __rand_std_normal(rng);
-        let v = 1.0 + c * x;
-        if v <= 0.0 {
+        let x = __rand_normal_f::<F, R>(rng);
+        let v_cbrt = __rand_rf::<F>(1.0 + __rand_rf::<F>(c * x));
+        if v_cbrt <= 0.0 {
             continue;
         }
-        let v = v * v * v;
-        let u = __rand_open_closed(rng);
-        if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() {
-            return d * v * scale;
+        let v = __rand_rf::<F>(__rand_rf::<F>(v_cbrt * v_cbrt) * v_cbrt);
+        let u = __rand_open01_f::<F, R>(rng);
+        let x_sqr = __rand_rf::<F>(x * x);
+        if u < __rand_rf::<F>(1.0 - __rand_rf::<F>(__rand_rf::<F>(k * x_sqr) * x_sqr)) {
+            return __rand_rf::<F>(__rand_rf::<F>(d * v) * scale);
+        }
+        let rhs = __rand_rf::<F>(
+            __rand_rf::<F>(0.5 * x_sqr)
+                + __rand_rf::<F>(d * __rand_rf::<F>(__rand_rf::<F>(1.0 - v) + __rand_rf::<F>(v.ln()))),
+        );
+        if __rand_rf::<F>(u.ln()) < rhs {
+            return __rand_rf::<F>(__rand_rf::<F>(d * v) * scale);
         }
     }
 }
 
-/// `ln(n!)` for the rejection samplers (Stirling's series past 10).
-fn __rand_ln_fact(k: f64) -> f64 {
-    if k < 10.0 {
-        let mut r = 1.0;
-        let mut i = 2.0;
-        while i <= k {
-            r *= i;
-            i += 1.0;
-        }
-        return r.ln();
+/// rand_distr's `Gamma`: `Exp(1 / scale)` for a shape of 1, the large-shape sampler boosted by
+/// `u^(1/shape)` below 1. `shape` and `scale` are `F` values.
+fn __rand_gamma<F: RandFloat, R: Rng + ?Sized>(shape: f64, scale: f64, rng: &mut R) -> f64 {
+    if shape == 1.0 {
+        // (`Exp::new(1 / scale)`, whose sample is `Exp1 * (1 / lambda)`.)
+        let e = __rand_rf::<F>(rng.sample::<f64, _>(RandExp1));
+        return __rand_rf::<F>(e * __rand_rf::<F>(1.0 / __rand_rf::<F>(1.0 / scale)));
     }
-    let k1 = k + 1.0;
-    (k1 - 0.5) * k1.ln() - k1 + 0.5 * std::f64::consts::TAU.ln() + 1.0 / (12.0 * k1)
-        - 1.0 / (360.0 * k1 * k1 * k1)
+    if shape < 1.0 {
+        let inv_shape = __rand_rf::<F>(1.0 / shape);
+        let u = __rand_open01_f::<F, R>(rng);
+        let g = __rand_gamma_large::<F, R>(__rand_rf::<F>(shape + 1.0), scale, rng);
+        return __rand_rf::<F>(g * __rand_rf::<F>(u.powf(inv_shape)));
+    }
+    __rand_gamma_large::<F, R>(shape, scale, rng)
+}
+
+/// rand_distr's `ChiSquared`: a squared normal for k = 1, else `Gamma(k / 2, 2)`.
+fn __rand_chi_squared<F: RandFloat, R: Rng + ?Sized>(k: f64, rng: &mut R) -> f64 {
+    if k == 1.0 {
+        let n = __rand_normal_f::<F, R>(rng);
+        return __rand_rf::<F>(n * n);
+    }
+    __rand_gamma::<F, R>(__rand_rf::<F>(0.5 * k), 2.0, rng)
+}
+
+/// rand_distr's `Beta` (Cheng's BB and BC), at `F`.
+fn __rand_beta<F: RandFloat, R: Rng + ?Sized>(a0: f64, b0: f64, rng: &mut R) -> f64 {
+    let (mut a, mut b, mut switched) = if a0 < b0 { (a0, b0, false) } else { (b0, a0, true) };
+    let ln4 = __rand_rf::<F>(__rand_rf::<F>(4.0).ln());
+    let mut w;
+    if a > 1.0 {
+        // BB
+        let alpha = __rand_rf::<F>(a + b);
+        let beta = __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(alpha - 2.0) / __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(2.0 * a) * b) - alpha)).sqrt());
+        let gamma = __rand_rf::<F>(a + __rand_rf::<F>(1.0 / beta));
+        let ln5 = __rand_rf::<F>(__rand_rf::<F>(5.0).ln());
+        loop {
+            let u1 = __rand_open01_f::<F, R>(rng);
+            let u2 = __rand_open01_f::<F, R>(rng);
+            let v = __rand_rf::<F>(beta * __rand_rf::<F>(__rand_rf::<F>(u1 / __rand_rf::<F>(1.0 - u1)).ln()));
+            w = __rand_rf::<F>(a * __rand_rf::<F>(v.exp()));
+            let z = __rand_rf::<F>(__rand_rf::<F>(u1 * u1) * u2);
+            let r = __rand_rf::<F>(__rand_rf::<F>(gamma * v) - ln4);
+            let s = __rand_rf::<F>(__rand_rf::<F>(a + r) - w);
+            if __rand_rf::<F>(__rand_rf::<F>(s + 1.0) + ln5) >= __rand_rf::<F>(5.0 * z) {
+                break;
+            }
+            let t = __rand_rf::<F>(z.ln());
+            if s >= t {
+                break;
+            }
+            if !(__rand_rf::<F>(r + __rand_rf::<F>(alpha * __rand_rf::<F>(__rand_rf::<F>(alpha / __rand_rf::<F>(b + w)).ln()))) < t) {
+                break;
+            }
+        }
+    } else {
+        // BC: `a` is the larger one here.
+        let t = a;
+        a = b;
+        b = t;
+        switched = !switched;
+        let alpha = __rand_rf::<F>(a + b);
+        let beta = __rand_rf::<F>(1.0 / b);
+        let delta = __rand_rf::<F>(__rand_rf::<F>(1.0 + a) - b);
+        let kappa1 = __rand_rf::<F>(
+            __rand_rf::<F>(delta * __rand_rf::<F>(__rand_rf::<F>(1.0 / 18.0 / 4.0) + __rand_rf::<F>(__rand_rf::<F>(3.0 / 18.0 / 4.0) * b)))
+                / __rand_rf::<F>(__rand_rf::<F>(a * beta) - __rand_rf::<F>(14.0 / 18.0)),
+        );
+        let kappa2 = __rand_rf::<F>(0.25 + __rand_rf::<F>(__rand_rf::<F>(0.5 + __rand_rf::<F>(0.25 / delta)) * b));
+        loop {
+            let z;
+            let u1 = __rand_open01_f::<F, R>(rng);
+            let u2 = __rand_open01_f::<F, R>(rng);
+            if u1 < 0.5 {
+                let y = __rand_rf::<F>(u1 * u2);
+                z = __rand_rf::<F>(u1 * y);
+                if __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(0.25 * u2) + z) - y) >= kappa1 {
+                    continue;
+                }
+            } else {
+                z = __rand_rf::<F>(__rand_rf::<F>(u1 * u1) * u2);
+                if z <= 0.25 {
+                    let v = __rand_rf::<F>(beta * __rand_rf::<F>(__rand_rf::<F>(u1 / __rand_rf::<F>(1.0 - u1)).ln()));
+                    w = __rand_rf::<F>(a * __rand_rf::<F>(v.exp()));
+                    break;
+                }
+                if z >= kappa2 {
+                    continue;
+                }
+            }
+            let v = __rand_rf::<F>(beta * __rand_rf::<F>(__rand_rf::<F>(u1 / __rand_rf::<F>(1.0 - u1)).ln()));
+            w = __rand_rf::<F>(a * __rand_rf::<F>(v.exp()));
+            if !(__rand_rf::<F>(__rand_rf::<F>(alpha * __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(alpha / __rand_rf::<F>(b + w)).ln()) + v)) - ln4) < __rand_rf::<F>(z.ln())) {
+                break;
+            }
+        }
+    }
+    if !switched {
+        if w == f64::INFINITY {
+            return 1.0;
+        }
+        __rand_rf::<F>(w / __rand_rf::<F>(b + w))
+    } else {
+        __rand_rf::<F>(b / __rand_rf::<F>(b + w))
+    }
 }
 
 /// `x` rounded to `F` (each step of an `F` computation rounds, as in rand_distr).
@@ -190,55 +305,141 @@ fn __rand_poisson<F: RandFloat, R: Rng + ?Sized>(lambda: f64, rng: &mut R) -> f6
     }
 }
 
-fn __rand_binomial<R: Rng + ?Sized>(n: u64, p: f64, rng: &mut R) -> u64 {
-    if p > 0.5 {
-        return n - __rand_binomial(n, 1.0 - p, rng);
-    }
-    let nf = n as f64;
-    if p == 0.0 || n == 0 {
+/// rand_distr 0.4's Binomial: BINV (inversion) under `n * p` = 10, else Kachitvichyanukul and
+/// Schmeiser's BTPE, word for word (`p` above 0.5 is flipped and the result taken from `n`).
+fn __rand_binomial<R: Rng + ?Sized>(n0: u64, p0: f64, rng: &mut R) -> u64 {
+    if p0 == 0.0 {
         return 0;
     }
-    if nf * p < 10.0 {
-        // Inversion: the number of geometric gaps that fit in n trials.
-        let q = (1.0 - p).ln();
-        let mut x = 0.0;
-        let mut sum = 0.0;
-        loop {
-            let u = __rand_open_closed(rng);
-            sum += (u.ln() / q).floor() + 1.0;
-            if sum > nf {
-                return x as u64;
-            }
-            x += 1.0;
-        }
+    if p0 == 1.0 {
+        return n0;
     }
-    // Hörmann's BTRS.
+    let p = if p0 <= 0.5 { p0 } else { 1.0 - p0 };
     let q = 1.0 - p;
-    let spq = (nf * p * q).sqrt();
-    let b = 1.15 + 2.53 * spq;
-    let a = -0.0873 + 0.0248 * b + 0.01 * p;
-    let c = nf * p + 0.5;
-    let vr = 0.92 - 4.2 / b;
-    let alpha = (2.83 + 5.1 / b) * spq;
-    let lpq = (p / q).ln();
-    let m = ((nf + 1.0) * p).floor();
-    let h = __rand_ln_fact(m) + __rand_ln_fact(nf - m);
-    loop {
-        let u = rng.r#gen::<f64>() - 0.5;
-        let v: f64 = rng.r#gen();
-        let us = 0.5 - u.abs();
-        let k = ((2.0 * a / us + b) * u + c).floor();
-        if k < 0.0 || k > nf {
-            continue;
+    let result: u64;
+    if (n0 as f64) * p < 10.0 && n0 <= 2147483647 {
+        let s = p / q;
+        let a = ((n0 + 1) as f64) * s;
+        let mut r = q.powi(n0 as i32);
+        let mut u: f64 = rng.r#gen();
+        let mut x: u64 = 0;
+        while u > r {
+            u -= r;
+            x += 1;
+            r *= a / (x as f64) - s;
         }
-        if us >= 0.07 && v <= vr {
-            return k as u64;
+        result = x;
+    } else {
+        let n = n0 as f64;
+        let np = n * p;
+        let npq = np * q;
+        let f_m = np + p;
+        let m = f_m as i64;
+        let p1 = (2.195 * npq.sqrt() - 4.6 * q).floor() + 0.5;
+        let x_m = (m as f64) + 0.5;
+        let x_l = x_m - p1;
+        let x_r = x_m + p1;
+        let c = 0.134 + 20.5 / (15.3 + (m as f64));
+        let p2 = p1 * (1.0 + 2.0 * c);
+        let ll = (f_m - x_l) / (f_m - x_l * p);
+        let lambda_l = ll * (1.0 + 0.5 * ll);
+        let lr = (x_r - f_m) / (x_r * q);
+        let lambda_r = lr * (1.0 + 0.5 * lr);
+        let p3 = p2 + c / lambda_l;
+        let p4 = p3 + c / lambda_r;
+        let mut y: i64;
+        loop {
+            // (`Uniform::new(0, p4)` / `new(0, 1)`: 52-bit draws, as `gen_range`'s.)
+            let u: f64 = rng.gen_range(0.0..p4);
+            let mut v: f64 = rng.gen_range(0.0..1.0);
+            if !(u > p1) {
+                y = (x_m - p1 * v + u) as i64;
+                break;
+            }
+            if !(u > p2) {
+                let x = x_l + (u - p1) / c;
+                v = v * c + 1.0 - (x - x_m).abs() / p1;
+                if v > 1.0 {
+                    continue;
+                }
+                y = x as i64;
+            } else if !(u > p3) {
+                y = (x_l + v.ln() / lambda_l) as i64;
+                if y < 0 {
+                    continue;
+                }
+                v *= (u - p2) * lambda_l;
+            } else {
+                y = (x_r - v.ln() / lambda_r) as i64;
+                if y > 0 && (y as u64) > n0 {
+                    continue;
+                }
+                v *= (u - p3) * lambda_r;
+            }
+            let k = (y - m).abs();
+            if !(k > 20 && (k as f64) < 0.5 * npq - 1.0) {
+                let s = p / q;
+                let a = s * (n + 1.0);
+                let mut f = 1.0;
+                if m < y {
+                    let mut i = m;
+                    loop {
+                        i += 1;
+                        f *= a / (i as f64) - s;
+                        if i == y {
+                            break;
+                        }
+                    }
+                } else if m > y {
+                    let mut i = y;
+                    loop {
+                        i += 1;
+                        f /= a / (i as f64) - s;
+                        if i == m {
+                            break;
+                        }
+                    }
+                }
+                if v > f {
+                    continue;
+                }
+                break;
+            }
+            let k = k as f64;
+            let rho = (k / npq) * ((k * (k / 3.0 + 0.625) + 1.0 / 6.0) / npq + 0.5);
+            let t = -0.5 * k * k / npq;
+            let alpha = v.ln();
+            if alpha < t - rho {
+                break;
+            }
+            if alpha > t + rho {
+                continue;
+            }
+            let x1 = (y + 1) as f64;
+            let f1 = (m + 1) as f64;
+            let z = ((n as i64) + 1 - m) as f64;
+            let w = ((n as i64) - y + 1) as f64;
+            if alpha
+                > x_m * (f1 / x1).ln()
+                    + (n - (m as f64) + 0.5) * (z / w).ln()
+                    + ((y - m) as f64) * (w * p / (x1 * q)).ln()
+                    + __rand_stirling(f1)
+                    + __rand_stirling(z)
+                    - __rand_stirling(x1)
+                    - __rand_stirling(w)
+            {
+                continue;
+            }
+            break;
         }
-        let v = (v * alpha / (a / (us * us) + b)).ln();
-        if v <= h - __rand_ln_fact(k) - __rand_ln_fact(nf - k) + (k - m) * lpq {
-            return k as u64;
-        }
+        result = y as u64;
     }
+    if p != p0 { n0 - result } else { result }
+}
+
+fn __rand_stirling(a: f64) -> f64 {
+    let a2 = a * a;
+    (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / a2) / a2) / a2) / a2) / a / 166320.0
 }
 
 /// The number types `Uniform` samples.
@@ -850,7 +1051,7 @@ impl<F: RandFloat> RandNormal<F> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandLogNormal<F> {
     mu: F,
     sigma: F,
@@ -888,7 +1089,7 @@ impl<F: RandFloat> RandLogNormal<F> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandExp<F> {
     lambda: F,
 }
@@ -908,7 +1109,7 @@ impl<F: RandFloat> RandExp<F> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandPoisson<F> {
     lambda: F,
 }
@@ -926,7 +1127,7 @@ impl<F: RandFloat> RandPoisson<F> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandGamma<F> {
     shape: F,
     scale: F,
@@ -936,18 +1137,17 @@ impl<F: RandFloat> RandGamma<F> {
     pub fn new(shape: F, scale: F) -> Result<RandGamma<F>, RandGammaError> {
         if !(shape.__f() > 0.0) { return Err(RandGammaError::ShapeTooSmall); }
         if !(scale.__f() > 0.0) { return Err(RandGammaError::ScaleTooSmall); }
-        if scale.__f().is_infinite() { return Err(RandGammaError::ScaleTooLarge); }
         Ok(RandGamma { shape, scale })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(__rand_gamma(self.shape.__f(), self.scale.__f(), rng))
+        F::__of(__rand_gamma::<F, R>(self.shape.__f(), self.scale.__f(), rng))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandBeta<F> {
     alpha: F,
     beta: F,
@@ -960,32 +1160,32 @@ impl<F: RandFloat> RandBeta<F> {
         Ok(RandBeta { alpha, beta })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of({ let x = __rand_gamma(self.alpha.__f(), 1.0, rng); let y = __rand_gamma(self.beta.__f(), 1.0, rng); x / (x + y) })
+        F::__of(__rand_beta::<F, R>(self.alpha.__f(), self.beta.__f(), rng))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandChiSquared<F> {
     k: F,
 }
 
 impl<F: RandFloat> RandChiSquared<F> {
     pub fn new(k: F) -> Result<RandChiSquared<F>, RandChiSquaredError> {
-        if !(k.__f() > 0.0) { return Err(RandChiSquaredError::DoFTooSmall); }
+        if k.__f() != 1.0 && !(__rand_rf::<F>(0.5 * k.__f()) > 0.0) { return Err(RandChiSquaredError::DoFTooSmall); }
         Ok(RandChiSquared { k })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(__rand_gamma(self.k.__f() / 2.0, 2.0, rng))
+        F::__of(__rand_chi_squared::<F, R>(self.k.__f(), rng))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandStudentT<F> {
     n: F,
 }
@@ -996,13 +1196,221 @@ impl<F: RandFloat> RandStudentT<F> {
         Ok(RandStudentT { n })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of({ let z = __rand_std_normal(rng); let n = self.n.__f(); z / (__rand_gamma(n / 2.0, 2.0, rng) / n).sqrt() })
+        let norm = __rand_normal_f::<F, R>(rng);
+        let n = self.n.__f();
+        F::__of(norm * __rand_rf::<F>(__rand_rf::<F>(n / __rand_chi_squared::<F, R>(n, rng)).sqrt()))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
     }
 }
 
+// `{:?}` as rand_distr shows these: its fields, computed from the parameters kept here.
+/// `Exp { lambda_inverse }` for a rate.
+struct __RandDbgExp<F>(F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgExp<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        f.debug_struct("Exp")
+            .field("lambda_inverse", &F::__of(1.0 / s.0.__f()))
+            .finish()
+    }
+}
+/// `GammaLargeShape { scale, c, d }` for a shape and scale.
+struct __RandDbgGammaLarge<F>(F, F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgGammaLarge<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        {
+            let d = __rand_rf::<F>(s.0.__f() - __rand_rf::<F>(1.0 / 3.0));
+            let c = __rand_rf::<F>(1.0 / __rand_rf::<F>(__rand_rf::<F>(9.0 * d).sqrt()));
+            f.debug_struct("GammaLargeShape")
+                .field("scale", &s.1)
+                .field("c", &F::__of(c))
+                .field("d", &F::__of(d))
+                .finish()
+        }
+    }
+}
+/// `GammaSmallShape { inv_shape, large_shape }`.
+struct __RandDbgGammaSmall<F>(F, F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgGammaSmall<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        f.debug_struct("GammaSmallShape")
+            .field("inv_shape", &F::__of(1.0 / s.0.__f()))
+            .field("large_shape", &__RandDbgGammaLarge(F::__of(s.0.__f() + 1.0), s.1))
+            .finish()
+    }
+}
+/// `Gamma { repr }`, by shape: `One(Exp)`, `Small(..)` below 1, `Large(..)` above.
+struct __RandDbgGamma<F>(F, F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgGamma<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        f.debug_struct("Gamma")
+            .field("repr", &__RandDbgGammaRepr(s.0, s.1))
+            .finish()
+    }
+}
+struct __RandDbgGammaRepr<F>(F, F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgGammaRepr<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        {
+            let shape = s.0.__f();
+            if shape == 1.0 {
+                f.debug_tuple("One").field(&__RandDbgExp(F::__of(1.0 / s.1.__f()))).finish()
+            } else if shape < 1.0 {
+                f.debug_tuple("Small").field(&__RandDbgGammaSmall(s.0, s.1)).finish()
+            } else {
+                f.debug_tuple("Large").field(&__RandDbgGammaLarge(s.0, s.1)).finish()
+            }
+        }
+    }
+}
+/// `ChiSquared { repr }`: `DoFExactlyOne`, or `DoFAnythingElse(Gamma(k / 2, 2))`.
+struct __RandDbgChi<F>(F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgChi<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        f.debug_struct("ChiSquared")
+            .field("repr", &__RandDbgChiRepr(s.0))
+            .finish()
+    }
+}
+struct __RandDbgChiRepr<F>(F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgChiRepr<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        {
+            if s.0.__f() == 1.0 {
+                f.write_str("DoFExactlyOne")
+            } else {
+                f.debug_tuple("DoFAnythingElse")
+                    .field(&__RandDbgGamma(F::__of(0.5 * s.0.__f()), F::__of(2.0)))
+                    .finish()
+            }
+        }
+    }
+}
+/// Beta's `BB { alpha, beta, gamma }` / `BC { alpha, beta, delta, kappa1, kappa2 }`, for the
+/// (ordered) `a` and `b` it keeps.
+struct __RandDbgBetaAlgo<F>(F, F);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgBetaAlgo<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        {
+            let (a, b) = (s.0.__f(), s.1.__f());
+            let alpha = __rand_rf::<F>(a + b);
+            if a > 1.0 && a <= b {
+                let beta = __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(alpha - 2.0) / __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(2.0 * a) * b) - alpha)).sqrt());
+                let gamma = __rand_rf::<F>(a + __rand_rf::<F>(1.0 / beta));
+                f.debug_tuple("BB")
+                    .field(&__RandDbgFields("BB", [("alpha", F::__of(alpha)), ("beta", F::__of(beta)), ("gamma", F::__of(gamma))].to_vec()))
+                    .finish()
+            } else {
+                let beta = __rand_rf::<F>(1.0 / b);
+                let delta = __rand_rf::<F>(__rand_rf::<F>(1.0 + a) - b);
+                let kappa1 = __rand_rf::<F>(
+                    __rand_rf::<F>(delta * __rand_rf::<F>(__rand_rf::<F>(1.0 / 18.0 / 4.0) + __rand_rf::<F>(__rand_rf::<F>(3.0 / 18.0 / 4.0) * b)))
+                        / __rand_rf::<F>(__rand_rf::<F>(a * beta) - __rand_rf::<F>(14.0 / 18.0)),
+                );
+                let kappa2 = __rand_rf::<F>(0.25 + __rand_rf::<F>(__rand_rf::<F>(0.5 + __rand_rf::<F>(0.25 / delta)) * b));
+                f.debug_tuple("BC")
+                    .field(&__RandDbgFields(
+                        "BC",
+                        [("alpha", F::__of(alpha)), ("beta", F::__of(beta)), ("delta", F::__of(delta)), ("kappa1", F::__of(kappa1)), ("kappa2", F::__of(kappa2))].to_vec(),
+                    ))
+                    .finish()
+            }
+        }
+    }
+}
+/// A struct of `F` fields, by name.
+struct __RandDbgFields<F>(&'static str, Vec<(&'static str, F)>);
+impl<F: RandFloat> std::fmt::Debug for __RandDbgFields<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let mut d = f.debug_struct(self.0);
+        for (name, v) in &self.1 {
+            d.field(name, v);
+        }
+        d.finish()
+    }
+}
+
+impl<F: RandFloat> std::fmt::Debug for RandExp<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        std::fmt::Debug::fmt(&__RandDbgExp(s.lambda), f)
+    }
+}
+impl<F: RandFloat> std::fmt::Debug for RandLogNormal<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        f.debug_struct("LogNormal")
+            .field("norm", &RandNormal { mean: s.mu, std_dev: s.sigma })
+            .finish()
+    }
+}
+impl<F: RandFloat> std::fmt::Debug for RandPoisson<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        {
+            let lambda = s.lambda.__f();
+            let log_lambda = __rand_rf::<F>(lambda.ln());
+            let magic_val = __rand_rf::<F>(
+                __rand_rf::<F>(lambda * log_lambda) - __rand_log_gamma::<F>(__rand_rf::<F>(1.0 + lambda)),
+            );
+            f.debug_struct("Poisson")
+                .field("lambda", &s.lambda)
+                .field("exp_lambda", &F::__of((-lambda).exp()))
+                .field("log_lambda", &F::__of(log_lambda))
+                .field("sqrt_2lambda", &F::__of(__rand_rf::<F>(2.0 * lambda).sqrt()))
+                .field("magic_val", &F::__of(magic_val))
+                .finish()
+        }
+    }
+}
+impl<F: RandFloat> std::fmt::Debug for RandGamma<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        std::fmt::Debug::fmt(&__RandDbgGamma(s.shape, s.scale), f)
+    }
+}
+impl<F: RandFloat> std::fmt::Debug for RandChiSquared<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        std::fmt::Debug::fmt(&__RandDbgChi(s.k), f)
+    }
+}
+impl<F: RandFloat> std::fmt::Debug for RandStudentT<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        f.debug_struct("StudentT")
+            .field("chi", &__RandDbgChi(s.n))
+            .field("dof", &s.n)
+            .finish()
+    }
+}
+impl<F: RandFloat> std::fmt::Debug for RandBeta<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = self;
+        {
+            // (rand_distr keeps the smaller first, swapped again for BC, where the larger leads.)
+            let (lo, hi, switched) = if s.alpha.__f() < s.beta.__f() { (s.alpha, s.beta, false) } else { (s.beta, s.alpha, true) };
+            let (a, b, switched) = if lo.__f() > 1.0 { (lo, hi, switched) } else { (hi, lo, !switched) };
+            f.debug_struct("Beta")
+                .field("a", &a)
+                .field("b", &b)
+                .field("switched_params", &switched)
+                .field("algorithm", &__RandDbgBetaAlgo(a, b))
+                .finish()
+        }
+    }
+}
+
+/// `rand_distr::Triangular`, at `F`'s precision.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RandTriangular<F> {
     min: F,
@@ -1017,16 +1425,15 @@ impl<F: RandFloat> RandTriangular<F> {
         Ok(RandTriangular { min, max, mode })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of({
-            let (min, max, mode) = (self.min.__f(), self.max.__f(), self.mode.__f());
-            let f: f64 = rng.r#gen();
-            let (diff_mode, range) = (mode - min, max - min);
-            let f_range = f * range;
-            if f_range < diff_mode {
-                min + (f_range * diff_mode).sqrt()
-            } else {
-                max - ((range - f_range) * (max - mode)).sqrt()
-            }
+        let (min, max, mode) = (self.min.__f(), self.max.__f(), self.mode.__f());
+        let f = __rand_gen_f::<F, R>(rng);
+        let diff_mode_min = __rand_rf::<F>(mode - min);
+        let range = __rand_rf::<F>(max - min);
+        let f_range = __rand_rf::<F>(f * range);
+        F::__of(if f_range < diff_mode_min {
+            min + __rand_rf::<F>(__rand_rf::<F>(f_range * diff_mode_min).sqrt())
+        } else {
+            max - __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(range - f_range) * __rand_rf::<F>(max - mode)).sqrt())
         })
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
@@ -1034,26 +1441,29 @@ impl<F: RandFloat> RandTriangular<F> {
     }
 }
 
+/// `rand_distr::Pareto`, at `F`'s precision.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RandPareto<F> {
     scale: F,
-    shape: F,
+    inv_neg_shape: F,
 }
 
 impl<F: RandFloat> RandPareto<F> {
     pub fn new(scale: F, shape: F) -> Result<RandPareto<F>, RandParetoError> {
         if !(scale.__f() > 0.0) { return Err(RandParetoError::ScaleTooSmall); }
         if !(shape.__f() > 0.0) { return Err(RandParetoError::ShapeTooSmall); }
-        Ok(RandPareto { scale, shape })
+        Ok(RandPareto { scale, inv_neg_shape: F::__of(-1.0 / shape.__f()) })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(self.scale.__f() * __rand_open_closed(rng).powf(-1.0 / self.shape.__f()))
+        let u = __rand_open_closed_f::<F, R>(rng);
+        F::__of(self.scale.__f() * __rand_rf::<F>(u.powf(self.inv_neg_shape.__f())))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
     }
 }
 
+/// `rand_distr::Cauchy`, at `F`'s precision.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RandCauchy<F> {
     median: F,
@@ -1066,27 +1476,33 @@ impl<F: RandFloat> RandCauchy<F> {
         Ok(RandCauchy { median, scale })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of({ let x: f64 = rng.r#gen(); self.median.__f() + self.scale.__f() * (std::f64::consts::PI * x).tan() })
+        let x = __rand_gen_f::<F, R>(rng);
+        let pi = __rand_rf::<F>(std::f64::consts::PI);
+        let comp_dev = __rand_rf::<F>(__rand_rf::<F>(pi * x).tan());
+        F::__of(self.median.__f() + __rand_rf::<F>(self.scale.__f() * comp_dev))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
     }
 }
 
+/// `rand_distr::Weibull`, at `F`'s precision.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RandWeibull<F> {
+    inv_shape: F,
     scale: F,
-    shape: F,
 }
 
 impl<F: RandFloat> RandWeibull<F> {
     pub fn new(scale: F, shape: F) -> Result<RandWeibull<F>, RandWeibullError> {
         if !(scale.__f() > 0.0) { return Err(RandWeibullError::ScaleTooSmall); }
         if !(shape.__f() > 0.0) { return Err(RandWeibullError::ShapeTooSmall); }
-        Ok(RandWeibull { scale, shape })
+        Ok(RandWeibull { inv_shape: F::__of(1.0 / shape.__f()), scale })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(self.scale.__f() * (-__rand_open_closed(rng).ln()).powf(1.0 / self.shape.__f()))
+        let x = __rand_open_closed_f::<F, R>(rng);
+        let l = __rand_rf::<F>(-__rand_rf::<F>(x.ln()));
+        F::__of(self.scale.__f() * __rand_rf::<F>(l.powf(self.inv_shape.__f())))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
@@ -1121,18 +1537,30 @@ impl RandDistribution<u64> for RandBinomial {
     }
 }
 
-/// `rand_distr::Geometric`: failures before the first success.
+/// `rand_distr::Geometric`: failures before the first success (rand_distr 0.4: the trivial
+/// algorithm from p = 2/3, else Bringmann and Friedrich's, with `pi = (1 - p)^(2^k)`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RandGeometric {
     p: f64,
+    pi: f64,
+    k: u64,
 }
 
 impl RandGeometric {
     pub fn new(p: f64) -> Result<RandGeometric, RandGeoError> {
-        if !(0.0..=1.0).contains(&p) {
+        if !p.is_finite() || p < 0.0 || p > 1.0 {
             return Err(RandGeoError::InvalidProbability);
         }
-        Ok(RandGeometric { p })
+        if p == 0.0 || p >= 2.0 / 3.0 {
+            return Ok(RandGeometric { p, pi: p, k: 0 });
+        }
+        let mut k = 1;
+        let mut pi = (1.0 - p).powi(2);
+        while pi > 0.5 {
+            k += 1;
+            pi = pi * pi;
+        }
+        Ok(RandGeometric { p, pi, k })
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = u64> {
         std::iter::repeat_with(move || self.sample(&mut rng))
@@ -1141,14 +1569,34 @@ impl RandGeometric {
 
 impl RandDistribution<u64> for RandGeometric {
     fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> u64 {
-        if self.p == 1.0 {
-            return 0;
+        if self.p >= 2.0 / 3.0 {
+            let mut failures = 0;
+            loop {
+                let u: f64 = rng.r#gen();
+                if u <= self.p {
+                    break;
+                }
+                failures += 1;
+            }
+            return failures;
         }
         if self.p == 0.0 {
             return u64::MAX;
         }
-        let u = __rand_open_closed(rng);
-        let k = (u.ln() / (1.0 - self.p).ln()).floor();
-        if k >= u64::MAX as f64 { u64::MAX } else { k as u64 }
+        let (p, pi, k) = (self.p, self.pi, self.k);
+        let mut d: u64 = 0;
+        while rng.r#gen::<f64>() < pi {
+            d += 1;
+        }
+        let m = loop {
+            // (`gen::<u64>() & (2^k - 1)`, exact: the low bits of a rounded `u64` are lost.)
+            let m = rng.__low_u64(k);
+            let p_reject = if m <= 2147483647 { (1.0 - p).powi(m as i32) } else { (1.0 - p).powf(m as f64) };
+            let u: f64 = rng.r#gen();
+            if u < p_reject {
+                break m;
+            }
+        };
+        d * 2u64.pow(k as u32) + m
     }
 }

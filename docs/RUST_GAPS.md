@@ -114,8 +114,9 @@ The gaps fall into three parts:
 Compile errors in code a script could plausibly contain:
 
 - **A whole item of a `Vec<(usize, &mut T)>` collected from `iter_mut()`** over numbers,
-  strings or bools, wrapped (`Some(&mut rs[1])`). (Passed straight to your function's or
-  method's `&mut (usize, &mut i32)` parameter, `f(&mut rs[1])`, it works.) Bind it
+  strings or bools, wrapped other than as an argument (`let o = Some(&mut rs[1]);`). (Passed
+  to your function's or method's `&mut (usize, &mut i32)` parameter, `f(&mut rs[1])`, or its
+  `Option<&mut (usize, &mut i32)>` one, `f(Some(&mut rs[1]))`, it works.) Bind it
   (`let t = &mut rs[1];`, `let (i, r) = &mut rs[1];`), write through its fields
   (`*rs[1].1 = 9`), or pass `&rs[1]` (a copy with the values read, which is all a
   `&(usize, &mut T)` can see). (A `Vec<&mut T>` indexes: `*rs[1] = 9`.)
@@ -144,11 +145,23 @@ Compile errors in code a script could plausibly contain:
   tuple type, a parameter written `(usize, &mut i32)` / `&mut (usize, &mut i32)`, and what
   those are bound to or borrowed into (`let (i, r) = t;`, `let u = &t;`), and what your own
   function or method declared `-> (u8, &mut i32)` returns. Items of a local
-  `Vec<(u8, &mut i32)>` keep theirs too, indexed (`*v[0].1 += 1`), looped over, or taken out
-  (`v.pop()`, `v.remove(i)`, `v.swap_remove(i)`, `v.into_iter().next()`). So does a struct or
-  enum field written `(u8, &'a mut i32)` (`H { t: (1, &mut x) }`, then `*h.t.1 += 10`). A
-  tuple stored in a `Vec` field or a generic struct's field holds a copy, so writes through its
-  `.1` don't reach `x`.
+  `Vec<(u8, &mut i32)>` (written so, or a `vec![(1, &mut x)]` literal) keep theirs too, indexed
+  (`*v[0].1 += 1`), looped over, pushed or inserted, or taken out (`v.pop()`, `v.remove(i)`,
+  `v.swap_remove(i)`, `v.into_iter().next()`), and so do those of a struct field written
+  `Vec<(u8, &'a mut i32)>` (`V { v: vec![(1, &mut x)] }`, then `*s.v[0].1 += 10`). So does a
+  struct or enum field written `(u8, &'a mut i32)` (`H { t: (1, &mut x) }`, then `*h.t.1 +=
+  10`). So does a generic struct's field (`g: T`) given a tuple literal or a bare `&mut x` in a
+  `let` (`let g = G { g: (1, &mut x) };`, then `*g.g.1 += 10`), while the local is only used
+  through its fields, printed, or taken by shared reference (`show(&g)`, a `&self` method,
+  which see a copy with the values read), or given whole to code generic over its parameters
+  (`consume<T>(g: G<T>)`, `bump(&mut g)` with `g: &mut G<T>`, a by-value or `&mut self` method
+  of an `impl<T> G<T>`, `drop(g)`), which sees the same copy: assigning a new value to its `g`
+  there doesn't reach the caller's. Given to a function written over the concrete type
+  (`fn f(g: G<(u8, &mut i32)>)`) it's a compile error that asks for `mut`. A parameter of
+  your function or inherent method written `Vec<(u8, &mut i32)>`, `&mut Vec<&mut i32>` or `&[(u8,
+  &mut i32)]` holds slots too (given a literal or a Vec of slots; a plain Vec, such as one
+  your function returns, is wrapped as copies), but a trait method's parameter written so holds
+  copies, so writes through its items don't reach `x`.
 - **`v.try_into()` from a slice or `Vec` to an array checks the length only where the code
   around it writes one**: a `let` annotation (`let a: [u8; 4] = ..` / `Result<[u8; 4], _>`),
   a parameter of one of the file's functions, the function's return type, a field of one of
@@ -165,9 +178,13 @@ Compile errors in code a script could plausibly contain:
   rand's sequence through `gen`, `gen_range`, `gen_bool`, `gen_ratio`, `fill`, `shuffle`,
   `choose`, `choose_multiple`, `Uniform` and an iterator's `choose`. But a 64-bit value is a
   JS number, so `gen::<u64>()` / `next_u64()` are rand's values rounded past 2^53, and a seed above
-  2^53 (`seed_from_u64(u64::MAX)`) isn't rand's seed. The `rand_distr` distributions
-  other than `StandardNormal`, `Normal`, `LogNormal`, `Exp1` and `Exp` (rand_distr's ziggurat)
-  and `Poisson` sample their own way (so differ from rand's for a seed), as does `iter.choose` through an
+  2^53 (`seed_from_u64(u64::MAX)`) isn't rand's seed. The bundled `rand_distr` distributions
+  give rand_distr 0.4's numbers, though one that goes through `powf` (`Pareto`, `Weibull`,
+  `Gamma` below a shape of 1) can be an ulp off, since JS's `Math.pow` rounds differently.
+  Their `{:?}` is rand's (`Normal { mean: 1.0, std_dev: 2.0 }`, `Gamma { repr: Large(..) }`),
+  except `Uniform`, `WeightedIndex` and `Bernoulli`, which show the bounds, weights and
+  probability they keep (`Bernoulli { p: 0.5 }`, where rand shows its `u64` threshold).
+  `iter.choose` samples its own way (so differs from rand's for a seed) through an
   adapter whose `size_hint` isn't followed (`chain`, `skip`, `take`, `map`, `filter` and
   `enumerate` over ranges, Vecs, `chars()` and `once` are; `flat_map`, `step_by`, `zip` or a
   char range aren't: rand's result depends on the hint). `thread_rng()` and `from_entropy()` are
@@ -582,7 +599,10 @@ There is one JS thread, and scripts share it with the game.
   (`self.timer.as_mut().map(|n| *n += 1)`, `.filter(..)`, `.is_some_and(..)`). As an argument to a
   `&mut i32` parameter it's a cell over the place, or a temp written back after the call when the
   callee can't keep the borrow. A `Vec<&mut i32>` (or `Vec<(usize, &mut i32)>`) written as the
-  type of a `let` holds slots too: `refs.push(&mut a)`, `vec![(0, &mut c)]`, `Slot::Live(&mut a)`
+  type of a `let` or a struct field, or a `let` of a `vec![&mut a, &mut b]` literal, holds
+  slots too (so does a parameter written so, but not a trait method's: see "A tuple holding a
+  `&mut`" above): `refs.push(&mut a)`,
+  `vec![(0, &mut c)]`, `Slot::Live(&mut a)`
   for a variant declared `Live(&'a mut i32)`, and `v.iter_mut().partition(..)` into two such
   Vecs. Your generic `-> &mut T` / `-> Option<&mut T>` (`fn first_mut<T>(v: &mut [T])`, an
   `impl<T>` method) returns a slot whatever `T` is, which the caller reads the value out of when

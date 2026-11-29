@@ -2181,7 +2181,7 @@ impl Codegen<'_> {
             lines(
                 self,
                 vec![
-                    "$dbg(...$fs) { const f = { s: \"\", $fs }; this.fmt$dbg(f); return f.s; }"
+                    "$dbg(...$fs) { const f = { s: \"\", $fs, o: κσ.$takeDbgSpec() }; this.fmt$dbg(f); return f.s; }"
                         .to_string(),
                 ],
             );
@@ -2311,6 +2311,13 @@ impl Codegen<'_> {
             lines(self, ls);
         }
         if def.derives("Debug") {
+            // (A bundled crate's struct prints the name it has there: `RandNormal` is `Normal`.)
+            let dbg_name = |cg: &Self, v: &str| -> String {
+                let bundled = (!def.is_enum && cg.off(node) >= cg.prelude_at)
+                    .then(|| crate::bundled::user_name(v))
+                    .flatten();
+                super::js_string(bundled.unwrap_or(cg.display_name(v)))
+            };
             // `$fs[i]` formats type parameter `i` (callers that know the type pass them).
             let params: HashMap<String, String> = def
                 .type_params
@@ -2351,11 +2358,11 @@ impl Codegen<'_> {
                         .collect();
                     match v.shape {
                         Shape::Unit => {
-                            format!("return {};", super::js_string(self.display_name(&v.name)))
+                            format!("return {};", dbg_name(self, &v.name))
                         }
                         Shape::Tuple => format!(
                             "return κσ.$dbgStruct({}, null, [{}]);",
-                            super::js_string(self.display_name(&v.name)),
+                            dbg_name(self, &v.name),
                             vals.join(", ")
                         ),
                         Shape::Named => {
@@ -2363,7 +2370,7 @@ impl Codegen<'_> {
                                 v.fields.iter().map(|f| super::js_string(&f.name)).collect();
                             format!(
                                 "return κσ.$dbgStruct({}, [{}], [{}]);",
-                                super::js_string(self.display_name(&v.name)),
+                                dbg_name(self, &v.name),
                                 names.join(", "),
                                 vals.join(", ")
                             )
@@ -2494,11 +2501,12 @@ impl Codegen<'_> {
                         .lookup(fname.text().to_string().as_str())
                         .map(|l| l.js.clone())
                         .unwrap_or_else(|| "undefined".into());
-                    (
-                        Frag::mapped(self.off(fname.syntax()), js),
-                        true,
-                        field.ty.clone(),
-                    )
+                    let mut frag = Frag::mapped(self.off(fname.syntax()), js);
+                    // (`V { v }` of a plain Vec into a `Vec<(u8, &'a mut i32)>` field.)
+                    if let Some(shape) = self.types.slot_val_wraps.get(&self.range_of(f.syntax())) {
+                        frag = frag.wrap("κσ.$valSlots(", &format!(", {shape})"));
+                    }
+                    (frag, true, field.ty.clone())
                 }
             };
             let _ = ty;

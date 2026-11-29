@@ -3851,6 +3851,11 @@ impl<'a> Codegen<'a> {
             let f = frag.wrap("κσ.$readSlots(", &format!(", {shape})"));
             return (f.at(start), ty);
         }
+        // A Vec of plain values stored in a `Vec<(u8, &'a mut i32)>` field: each in a cell.
+        if let Some(shape) = self.types.slot_val_wraps.get(&r) {
+            let f = frag.wrap("κσ.$valSlots(", &format!(", {shape})"));
+            return (f.at(start), ty);
+        }
         // A slot-valued expression (`s.at(0)` of your `-> &mut i32`, `w.n` of `n: &mut i32`,
         // `o.unwrap()` of an `Option<&mut i32>`) read as its value, unless the slot is kept.
         if self.types.slot_values.contains(&r) && !self.types.slot_keeps.contains(&r) {
@@ -11365,6 +11370,8 @@ fn format_value(
         }
         return s;
     }
+    // `{:.2?}`: the floats in the value (an element, a field) print with that precision.
+    let dbg_prec = if spec.debug { precision.clone() } else { None };
     let mut s = if spec.debug {
         match ty {
             Ty::Tuple(es) => call("κσ.$dbgTuple", f, &format!(", {}", tuple_formatters(es))),
@@ -11413,6 +11420,11 @@ fn format_value(
             _ => f,
         }
     };
+    if let Some(p) = dbg_prec {
+        let mut g = Frag::text("κσ.$withDbgPrec(");
+        g.append(p).push(", () => ").append(s).push(")");
+        s = g;
+    }
     // `{:#?}`: pretty, one field or element per line.
     if spec.debug && spec.alt {
         s = call("κσ.$pretty", s, "");

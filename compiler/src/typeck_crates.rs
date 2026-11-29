@@ -337,6 +337,7 @@ impl Checker<'_> {
                         | "next_u32"
                         | "next_u64"
                         | "__uniform_int"
+                        | "__low_u64"
                 ) {
                     self.check_mutable(recv, Mutation::Borrow);
                 }
@@ -400,6 +401,15 @@ impl Checker<'_> {
                     "next_u64" => {
                         count(self, 0);
                         self.note_crate(m.syntax(), "rand.nextU64", vec![]);
+                        Ty::Int(IntKind::U64)
+                    }
+                    // (The bundled `Geometric`: `gen::<u64>() & (2^k - 1)`, exact.)
+                    "__low_u64" => {
+                        count(self, 1);
+                        if let Some(a) = args.first() {
+                            self.check(a, &Ty::Int(IntKind::U64));
+                        }
+                        self.note_crate(m.syntax(), "rand.lowU64", vec![]);
                         Ty::Int(IntKind::U64)
                     }
                     // (The bundled `Uniform<int>`: `sample` with rand 0.8's own rejection zone.)
@@ -581,6 +591,10 @@ impl Checker<'_> {
                 let dt = self.infer(a, None);
                 let dt = self.shallow(&dt);
                 if let Some(t) = self.unit_dist(m, &dt, suffix) {
+                    // `rng.sample::<f32, _>(Open01)`: the turbofish picks the output type.
+                    if let Some(given) = self.turbofish(m) {
+                        self.unify(&t, &given);
+                    }
                     return Some(wrap(t));
                 }
                 let out = match &dt {
