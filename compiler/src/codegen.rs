@@ -1558,7 +1558,10 @@ impl<'a> Codegen<'a> {
     fn lower_type(&mut self, t: &ast::Type) -> Ty {
         match t {
             ast::Type::RefType(r) => r.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
-            ast::Type::PtrType(r) => r.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
+            ast::Type::PtrType(r) => Ty::ptr(
+                r.mut_token().is_some(),
+                r.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
+            ),
             ast::Type::ParenType(p) => p.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
             ast::Type::TupleType(tt) if tt.fields().next().is_none() => Ty::Unit,
             ast::Type::TupleType(tt) => {
@@ -3611,6 +3614,8 @@ impl<'a> Codegen<'a> {
             // iterator.)
             e if is_call(e, &["iter", "iter_mut", "into_iter"])
                 && !self.own_iter_call(e)
+                // (`iter_mut()` yielding slots, for a loop that keeps its bindings.)
+                && !self.types.slot_calls.contains(&self.range_of(e.syntax()))
                 && !matches!(
                     receiver(e).and_then(|r| self.ty_of(r.syntax())),
                     Some(Ty::Param(_))
@@ -3647,6 +3652,14 @@ impl<'a> Codegen<'a> {
             other => other,
         };
         let source = match source_ty {
+            // (A slot iterator, `iter_mut()` of a loop that keeps its bindings.)
+            Ty::Iter { mutable: true, .. }
+                if self.types.slot_calls.contains(&self.range_of(source.syntax())) =>
+            {
+                enumerate = false;
+                by_mut_ref = false;
+                iterable.clone()
+            }
             Ty::Iter { mutable: false, .. } | Ty::Set(_)
                 if !by_mut_ref && (enumerate || matches!(source_ty, Ty::Iter { .. })) =>
             {
@@ -4207,9 +4220,8 @@ impl<'a> Codegen<'a> {
             ast::Expr::CallExpr(c)
                 if crate::typeck::result_ctor_call(c).is_some()
                     && !crate::typeck::ctor_name(c).is_some_and(|n| {
-                        self.lookup(n).is_some()
-                            || (self.fns.contains_key(n)
-                                && crate::stdtime::user_ctor_fn_at(self.src, c.syntax()))
+                        (self.lookup(n).is_some() || self.fns.contains_key(n))
+                            && crate::stdtime::user_ctor_fn_at(self.src, c.syntax())
                     }) =>
             {
                 self.emit_result_ctor(c, crate::typeck::result_ctor_call(c).unwrap())
@@ -4767,6 +4779,47 @@ impl<'a> Codegen<'a> {
                 })
     }
 
+    /// A pointer cast that changes the pointee (`PtrCast`), around the pointer `f`: `node` is
+    /// the cast (an `as` or a `cast::<U>()`), whose written array type gives a gather's length.
+    fn wrap_ptr_cast(&mut self, f: Frag, kind: &crate::typeck::PtrCast, node: &SyntaxNode) -> Frag {
+        use crate::typeck::PtrCast;
+        let loc = self.location(node);
+        match kind {
+            PtrCast::Project(k) => f.wrap("κσ.$ptrProj(", &format!(", {k:?})")),
+            PtrCast::Unproject(k) => f.wrap("κσ.$ptrUnproj(", &format!(", {k:?}, {loc:?})")),
+            PtrCast::Decay => f.wrap("κσ.$ptrDecay(", &format!(", {loc:?})")),
+            PtrCast::Gather => {
+                let n = node
+                    .descendants()
+                    .filter_map(ast::ArrayType::cast)
+                    .last()
+                    .and_then(|a| a.const_arg())
+                    .and_then(|c| c.expr());
+                let n = match n {
+                    Some(e) => self.emit_expr(&e, None).0,
+                    None => Frag::text("1"),
+                };
+                let mut out = f.wrap("κσ.$ptrGather(", ", ");
+                out.append(n).push(format!(", {loc:?})"));
+                out
+            }
+            PtrCast::Same | PtrCast::Layout => f,
+        }
+    }
+
+    /// `*p` with `p` a raw pointer to a struct, enum or collection (not a number, string, bool or
+    /// Option, whose pointers are cells), which isn't itself a pointer (`*p` of a `&*mut T`).
+    fn obj_ptr_deref(&self, p: &ast::PrefixExpr) -> bool {
+        if p.op_kind() != Some(UnaryOp::Deref) {
+            return false;
+        }
+        let Some(inner) = p.expr() else { return false };
+        let inner_ty = self.ty_of(inner.syntax());
+        matches!(&inner_ty, Some(Ty::Ptr { inner: pt, .. }) if !crate::typeck::ptr_cellable(pt) && !matches!(**pt, Ty::Param(_) | Ty::Unknown))
+            // (`*p` of a `p: &*mut T` binding is `p` itself: the same type.)
+            && self.ty_of(p.syntax()) != inner_ty
+    }
+
     fn emit_prefix(&mut self, p: &ast::PrefixExpr, expected: Option<&Ty>) -> (Frag, Ty) {
         let Some(inner) = p.expr() else {
             return (Frag::text("undefined"), Ty::Unknown);
@@ -4780,6 +4833,20 @@ impl<'a> Codegen<'a> {
         }
         match p.op_kind() {
             // `*p.add(i)` / `*v.as_ptr()`: the element the moved pointer's cell reads.
+            // `*v[0]` of a `Vec<*mut i32>`: the place the pointer's cell reads.
+            Some(UnaryOp::Deref) if self.types.ptrs.typed_derefs.contains(&self.range_of(p.syntax())) => {
+                let (f, _) = self.emit_expr(&inner, None);
+                let t = self.ty_of(p.syntax()).unwrap_or(Ty::Unknown);
+                (f.wrap("(", ")[0]"), t)
+            }
+            // `*p` of a raw pointer to a struct, enum or collection: the object, or the place a
+            // pointer into a container reads.
+            Some(UnaryOp::Deref) if self.obj_ptr_deref(p) => {
+                let (f, _) = self.emit_expr(&inner, None);
+                let t = self.ty_of(p.syntax()).unwrap_or(Ty::Unknown);
+                let loc = self.location(p.syntax());
+                (f.wrap("κσ.$deref(", &format!(", {loc:?})")), t)
+            }
             Some(UnaryOp::Deref) if self.buf_ptr_call(&inner) => {
                 let (f, t) = self.emit_expr(&inner, expected);
                 (f.wrap("(", ")[0]"), t)
@@ -5121,6 +5188,17 @@ impl<'a> Codegen<'a> {
                         }
                     },
                 };
+                // `*p = v` through a raw pointer to a struct, enum or collection.
+                if op.is_none()
+                    && let ast::Expr::PrefixExpr(pe) = strip_refs(&lhs)
+                    && self.obj_ptr_deref(&pe)
+                    && let Some(pi) = pe.expr()
+                {
+                    let (pf, _) = self.emit_expr(&pi, None);
+                    let mut f = Frag::text("κσ.$ptrWrite(");
+                    f.append(pf).push(", ").append(value).push(")");
+                    return (f, Ty::Unit);
+                }
                 // `*r = v` / `*self = v` with `r` a `&mut` to a struct or enum (or a `Vec`, map,
                 // set or other collection): the JS variable holds the object itself, so replace
                 // its contents in place. (An iterator's too: `*self = saved` in an impl for
@@ -5582,19 +5660,121 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `s.f` / `(*p).f` / `t.0` of a plain place, as the object holding the field and the field's
+    /// JS key (`"f"`, `0`), for a pointer at it.
+    fn field_place_key(&mut self, fe: &ast::FieldExpr) -> Option<(Frag, String)> {
+        let recv = fe.expr()?;
+        let simple = |e: &ast::Expr| {
+            let mut e = strip_parens_expr(e);
+            loop {
+                match e {
+                    ast::Expr::PathExpr(_) => return true,
+                    ast::Expr::FieldExpr(f) => match f.expr() {
+                        Some(x) => e = strip_parens_expr(&x),
+                        None => return false,
+                    },
+                    ast::Expr::PrefixExpr(p) if p.op_kind() == Some(UnaryOp::Deref) => match p.expr() {
+                        Some(x) => e = strip_parens_expr(&x),
+                        None => return false,
+                    },
+                    _ => return false,
+                }
+            }
+        };
+        if !simple(&recv) || !matches!(self.ty_of(recv.syntax()), Some(Ty::Adt(..) | Ty::Tuple(_))) {
+            return None;
+        }
+        let (bf, _) = self.emit_expr(&recv, None);
+        let (ff, _) = self.emit_expr(&ast::Expr::FieldExpr(fe.clone()), None);
+        let (b, f) = (bf.plain(), ff.plain());
+        let rest = f.strip_prefix(&b)?;
+        let key = if let Some(id) = rest.strip_prefix('.') {
+            if id.is_empty() || !id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+                return None;
+            }
+            format!("{id:?}")
+        } else if let Some(n) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            if !n.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            n.to_string()
+        } else {
+            return None;
+        };
+        Some((bf, key))
+    }
+
     fn emit_cast(&mut self, c: &ast::CastExpr) -> (Frag, Ty) {
         let (Some(inner), Some(target)) = (c.expr(), c.ty()) else {
             return (Frag::text("undefined"), Ty::Unknown);
         };
         // `&mut x as *mut i32`: the same reference (a cell for numbers).
         if crate::typeck::is_ptr_type(&target) {
-            return self.emit_expr(&inner, None);
+            let ty = self.ty_of(c.syntax()).unwrap_or(Ty::Unknown);
+            if let Some(kind) = self.types.ptrs.casts.get(&self.range_of(c.syntax())).cloned() {
+                let (f, _) = self.emit_expr(&inner, None);
+                return (self.wrap_ptr_cast(f, &kind, c.syntax()), ty);
+            }
+            return (self.ptr_of(&inner, &ty), ty);
         }
         // The type checker's type knows trait objects and closure types (`Box<dyn Score>`).
         let to = match self.ty_of(c.syntax()) {
             Some(t @ (Ty::Dyn(_, _) | Ty::Closure { .. })) => t,
             _ => self.lower_type(&target),
         };
+        self.emit_cast_value(c, &inner, to)
+    }
+
+    /// `inner` (a reference, or a pointer already) as a raw pointer of type `ty`: `&mut x as *mut T`,
+    /// `NonNull::from(&mut x)`. A pointer to a number, string, bool or Option is its cell; to an
+    /// element, a pointer into the Vec; to a field, a pointer at the field; to a whole object, an
+    /// `ObjPtr`, which compares and hashes by identity.
+    pub(super) fn ptr_of(&mut self, inner: &ast::Expr, ty: &Ty) -> Frag {
+        {
+            let inner = inner.clone();
+            let ty = ty.clone();
+            let obj = matches!(&ty, Ty::Ptr { inner: pt, .. }
+                if !crate::typeck::ptr_cellable(pt) && !matches!(**pt, Ty::Param(_) | Ty::Unknown | Ty::Var(_)))
+                && (matches!(strip_parens_expr(&inner), ast::Expr::RefExpr(_))
+                    || !matches!(self.ty_of(inner.syntax()), Some(Ty::Ptr { .. })));
+            if obj {
+                // `&mut v[i] as *mut Point`: a pointer at that element, which `add` can move.
+                if let ast::Expr::RefExpr(r) = strip_parens_expr(&inner)
+                    && let Some(ast::Expr::IndexExpr(ix)) = r.expr().map(|e| strip_parens_expr(&e))
+                    && matches!(ix.base().and_then(|b| self.ty_of(b.syntax())), Some(Ty::Vec(_)))
+                    && !matches!(ix.index().and_then(|i| self.ty_of(i.syntax())), Some(Ty::Range(..)))
+                    && let (Some(base), Some(index)) = (ix.base(), ix.index())
+                {
+                    let (bf, _) = self.emit_expr(&base, None);
+                    let (xf, xt) = self.emit_expr(&index, None);
+                    let xf = self.by_value(&index, xf, &xt);
+                    let loc = self.location(ix.syntax());
+                    let mut f = Frag::text("κσ.$placeSlot(");
+                    f.append(bf).push(", ").append(xf).push(format!(", {loc:?})"));
+                    return f;
+                }
+                // `&mut s.shape as *mut Shape`: a pointer at the field, so a later `s.shape = ..`
+                // is what it reads.
+                if let ast::Expr::RefExpr(r) = strip_parens_expr(&inner)
+                    && let Some(ast::Expr::FieldExpr(fe)) = r.expr().map(|e| strip_parens_expr(&e))
+                    && let Some((bf, key)) = self.field_place_key(&fe)
+                {
+                    let loc = self.location(fe.syntax());
+                    let mut f = Frag::text("new κσ.Ptr(");
+                    f.append(bf).push(format!(", {key}, {loc:?})"));
+                    return f;
+                }
+                // A whole object: a pointer that compares and hashes by identity.
+                let (f, _) = self.emit_expr(&inner, None);
+                return f.wrap("new κσ.ObjPtr(", ")");
+            }
+            self.emit_expr(&inner, None).0
+        }
+    }
+
+    /// `x as T` for a value (not a pointer) type `to`.
+    fn emit_cast_value(&mut self, c: &ast::CastExpr, inner: &ast::Expr, to: Ty) -> (Frag, Ty) {
+        let inner = inner.clone();
         let (f, from) = self.operand(&inner, None);
         let from = from.default_lit();
         let big = |k: &IntKind| k.is_big();
@@ -7762,6 +7942,14 @@ impl<'a> Codegen<'a> {
             f.append(a).push("))");
             return (f, Ty::Unit);
         }
+        // `s.as_ptr()` of a string: a pointer into its UTF-8 bytes.
+        if self.types.ptrs.str_ptrs.contains(&self.range_of(&node)) {
+            let (rf, _) = self.emit_expr(&recv, None);
+            let loc = self.location(&node);
+            let ty = self.ty_of(&node).unwrap_or(Ty::Unknown);
+            let f = rf.wrap("new κσ.Ptr(κσ.$utf8(", &format!("), 0, {loc:?})"));
+            return (f.at(name_off), ty);
+        }
         // `v.as_ptr()` of numbers, strings or bools: a pointer at element 0 that can move.
         if self.types.ptrs.bufs.contains(&self.range_of(&node)) {
             let (rf, _) = self.emit_expr(&recv, None);
@@ -7793,12 +7981,78 @@ impl<'a> Codegen<'a> {
         if let Some(&in_cell) = self.types.ptrs.methods.get(&self.range_of(&node)) {
             let (rf, _) = self.emit_expr(&recv, None);
             let ty = self.ty_of(&node).unwrap_or(Ty::Unknown);
-            let f = match (method.as_str(), in_cell) {
+            if let Some(kind) = self.types.ptrs.casts.get(&self.range_of(&node)).cloned() {
+                let f = self.wrap_ptr_cast(rf, &kind, &node);
+                return (f.at(name_off), ty);
+            }
+            let f = match (crate::typeck::ptr_method_alias(method.as_str()), in_cell) {
                 ("is_null", _) => rf.wrap("(", " == null)"),
                 ("as_mut", true) => rf.wrap("κσ.$ptrSlot(", ")"),
                 ("as_ref", true) => rf.wrap("κσ.$ptrGet(", ")"),
                 ("read", true) => rf.wrap("(", ")[0]"),
-                ("add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset" | "offset_from", true) => {
+                ("read", false) => {
+                    let f = rf.wrap("κσ.$ptrRead(", ")");
+                    if self.copied_on_read(&ty) { f.wrap("κσ.$clone(", ")") } else { f }
+                }
+                ("replace", _) => {
+                    let v = match m.arg_list().and_then(|a| a.args().next()) {
+                        Some(a) => {
+                            let (f, t) = self.emit_expr(&a, None);
+                            self.by_value(&a, f, &t)
+                        }
+                        None => Frag::text("undefined"),
+                    };
+                    let mut f = rf.wrap("κσ.$ptrReplace(", ", ");
+                    f.append(v).push(&format!(", {in_cell})"));
+                    f
+                }
+                ("copy_to" | "copy_to_nonoverlapping" | "copy_from" | "copy_from_nonoverlapping", _) => {
+                    let mut it = m.arg_list().into_iter().flat_map(|l| l.args());
+                    let other = match it.next() {
+                        Some(a) => self.emit_expr(&a, None).0,
+                        None => Frag::text("undefined"),
+                    };
+                    let n = match it.next() {
+                        Some(a) => self.emit_expr(&a, None).0,
+                        None => Frag::text("0"),
+                    };
+                    let clone = !in_cell && self.copied_on_read(ty_pointee(&self.ty_of(recv.syntax())));
+                    let mut f = Frag::text("κσ.$ptrCopy(");
+                    if method.starts_with("copy_to") {
+                        f.append(rf).push(", ").append(other);
+                    } else {
+                        f.append(other).push(", ").append(rf);
+                    }
+                    f.push(", ").append(n).push(format!(", {clone}, {in_cell})"));
+                    f
+                }
+                ("write_bytes", _) => {
+                    let mut it = m.arg_list().into_iter().flat_map(|l| l.args());
+                    let byte = it.next();
+                    let n = match it.next() {
+                        Some(a) => self.emit_expr(&a, None).0,
+                        None => Frag::text("0"),
+                    };
+                    let elem = ty_pointee(&self.ty_of(recv.syntax())).clone();
+                    let zero = self.write_bytes_value(&node, &elem, byte.as_ref());
+                    let mut f = rf.wrap("κσ.$ptrFill(", ", ");
+                    f.append(n).push(", ").append(zero).push(format!(", {in_cell})"));
+                    f
+                }
+                ("len", _) if matches!(ty_pointee(&self.ty_of(recv.syntax())), Ty::Vec(_)) => {
+                    rf.wrap("κσ.$deref(", ").length")
+                }
+                ("swap", _) => {
+                    let q = match m.arg_list().and_then(|a| a.args().next()) {
+                        Some(a) => self.emit_expr(&a, None).0,
+                        None => Frag::text("undefined"),
+                    };
+                    let mut f = rf.wrap("κσ.$ptrSwap(", ", ");
+                    f.append(q).push(&format!(", {in_cell})"));
+                    f
+                }
+                ("as_ref" | "as_mut", false) => rf.wrap("κσ.$ptrAsRef(", ")"),
+                ("add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset" | "offset_from", _) => {
                     let a = match m.arg_list().and_then(|a| a.args().next()) {
                         Some(a) => self.emit_expr(&a, None).0,
                         None => Frag::text("undefined"),
@@ -7811,6 +8065,18 @@ impl<'a> Codegen<'a> {
                     };
                     let mut f = rf.wrap(head, &format!(", {neg}("));
                     f.append(a).push(&format!("), {loc:?})"));
+                    f
+                }
+                ("write", false) => {
+                    let v = match m.arg_list().and_then(|a| a.args().next()) {
+                        Some(a) => {
+                            let (f, t) = self.emit_expr(&a, None);
+                            self.by_value(&a, f, &t)
+                        }
+                        None => Frag::text("undefined"),
+                    };
+                    let mut f = rf.wrap("κσ.$ptrWrite(", ", ");
+                    f.append(v).push(")");
                     f
                 }
                 ("write", true) => {
@@ -9393,6 +9659,20 @@ impl<'a> Codegen<'a> {
         {
             return true;
         }
+        // (`nn.as_mut().name` of a raw pointer or `NonNull`: a field of the object it points at.)
+        if let ast::Expr::FieldExpr(fe) = strip_parens_expr(recv) {
+            let mut base = fe.expr();
+            while let Some(ast::Expr::FieldExpr(f)) = base.as_ref().map(strip_parens_expr) {
+                base = f.expr();
+            }
+            if let Some(ast::Expr::MethodCallExpr(m)) = base.as_ref().map(strip_parens_expr)
+                && m.name_ref().is_some_and(|n| matches!(n.text().as_ref(), "as_mut" | "as_ref"))
+                && m.receiver().and_then(|r| self.ty_of(r.syntax())).is_some_and(|t| matches!(t, Ty::Ptr { .. }))
+                && m.receiver().is_some_and(|r| is_pure(&strip_refs(&r)))
+            {
+                return true;
+            }
+        }
         // (A slot read through, `r.unwrap()` of a kept `ok_or`: `(..)[1]`.)
         let r = self.range_of(strip_parens_expr(recv).syntax());
         if self.types.slot_values.contains(&r) && !self.types.slot_keeps.contains(&r) {
@@ -10268,6 +10548,7 @@ impl<'a> Codegen<'a> {
             "remove" => (helper("vecRemove", vec![a(0), loc]), elem.clone()),
             "swap" => (helper("vecSwap", vec![a(0), a(1), loc]), Ty::Unit),
             "truncate" => (helper("vecTruncate", vec![a(0)]), Ty::Unit),
+            "set_len" => (helper("vecSetLen", vec![a(0)]), Ty::Unit),
             "clear" => (helper("vecClear", vec![]), Ty::Unit),
             "reverse" => (mcall("reverse", vec![]), Ty::Unit),
             // JS's default sort compares as strings; κσ.$cmp is Rust's `Ord` for numbers,
@@ -11299,9 +11580,19 @@ fn format_value(
         return s;
     }
     // `{:p}`: a made-up address, the same for the same object; padded like a string.
+    // (A raw pointer into a buffer: the buffer's address plus `i * size_of::<T>()`.)
     if spec.kind == Some('p') {
+        let size = match ty {
+            Ty::Ptr { inner, .. } => match &**inner {
+                Ty::Int(k) => k.bits().div_ceil(8) as u64,
+                Ty::Float { f32: true } | Ty::Char => 4,
+                Ty::Bool => 1,
+                _ => 8,
+            },
+            _ => 8,
+        };
         let mut g = Frag::text("κσ.$fmtPtr(");
-        g.append(f).push(")");
+        g.append(f).push(format!(", {size})"));
         let plain = Spec {
             kind: None,
             ..spec.clone()
@@ -11622,5 +11913,14 @@ impl Codegen<'_> {
             Some(k) if k.ends_with("$own") => k.clone(),
             _ => method.to_string(),
         }
+    }
+}
+
+/// What a raw pointer type points at (any other type: itself).
+fn ty_pointee(t: &Option<Ty>) -> &Ty {
+    match t {
+        Some(Ty::Ptr { inner, .. }) => inner,
+        Some(t) => t,
+        None => &Ty::Unknown,
     }
 }

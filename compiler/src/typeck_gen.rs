@@ -593,6 +593,11 @@ pub fn subst(t: &Ty, m: &HashMap<String, Ty>) -> Ty {
         Ty::Dyn(n, args) => Ty::Dyn(n.clone(), args.iter().map(|a| subst(a, m)).collect()),
         Ty::RefCell(x) => Ty::RefCell(s(x)),
         Ty::MutRef(x) => Ty::MutRef(s(x)),
+        Ty::Ptr { mutable, nonnull, inner } => Ty::Ptr {
+            mutable: *mutable,
+            nonnull: *nonnull,
+            inner: s(inner),
+        },
         Ty::Iter { elem, mutable } => Ty::Iter {
             elem: s(elem),
             mutable: *mutable,

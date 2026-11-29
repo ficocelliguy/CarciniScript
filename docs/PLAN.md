@@ -445,13 +445,32 @@ parameter is invisible to that tracking.
 - **Later:** typed-array backing for `Vec<u8>` / `Vec<u32>` (byte views) and a "complete object"
   fast path. Each waits for a profile or the corpus to ask for it.
 
+**As built (2026-11-29).** Phases 0–6 are done; Phase 7 is done except deleting the redundant
+`Ptrs` sets and the corpus rerun. Where the build differs from the design above:
+- **Hybrid runtime, not one class everywhere.** A pointer to a whole struct is still the object
+  itself wherever the type checker can't see a reference become a pointer: `unify` lets a
+  reference and a pointer to the same type unify, and nothing records those coercion sites. The
+  creation sites it can see (`&x as *const T`, `addr_of!`, `NonNull::from`, `Box::into_raw`)
+  make an `ObjPtr`. Elements and fields are `Ptr(b, i)` and `Ptr(obj, "f")`, and cells stay as
+  they were (`Ptr` speaks their `[0]` / `[1]` protocol). `$deref` / `$ptrRead` / `$ptrWrite`
+  accept every shape.
+- **Writes past a Vec's end** go into a spare-capacity map on the array, not the array, so
+  `len()` stays right until `set_len` takes them in (base64-simd's reserve-and-write).
+- **Transparent casts** keep a field path (`proj`) on the `Ptr`. `from_raw_parts` through one
+  gives a copy, and `from_raw_parts_mut` panics.
+- **`{:p}`** steps by the element size for numbers, `bool` and `char`, and by 8 otherwise.
+- **The rendered test is a `run.mjs` check, not `test/rendered/`.** That suite compares against
+  rustc's stderr, and rustc accepts the layout casts.
+- **`UnsafeCell::get` / `RefCell::as_ptr` didn't move to `Ptr`.** The cell they already made
+  works.
+
 Each phase below:
 - lands with its fixtures passing natively and under node
 - adds `record-native` entries to `manifest.json`
 - moves its shapes out of RUST_GAPS "Raw pointers" and FEATURES.md row 44
 - ends with a rerun of `unsafe.mjs` over a fresh survey
 
-- [ ] **Phase 0: quick wins on today's representation** (½ day, no new type).
+- [x] **Phase 0: quick wins on today's representation** (½ day, no new type).
   - **Work:**
     - `ptr::read_volatile` / `read_unaligned` (functions and methods) as `read`, and
       `write_volatile` / `write_unaligned` as `write`. This flips libm's `force_eval!`.
@@ -469,7 +488,7 @@ Each phase below:
     - Rejection rows: `p.cast::<u16>()` on a `*const u8` keeps the layout message, and so does
       `p.byte_add(1)`.
     - Unit test for `cast_kind`.
-- [ ] **Phase 1: `Ty::Ptr`** (2–3 days). Pointer types no longer lower to their pointee.
+- [x] **Phase 1: `Ty::Ptr`** (2–3 days). Pointer types no longer lower to their pointee.
   - **Type and display:** add the variant, lower it at `typeck.rs:2105`, `codegen.rs:1561` and
     `bindings.rs:345`, and display it as `*const T` / `*mut T` / `NonNull<T>`.
   - **Unification:**
@@ -495,7 +514,7 @@ Each phase below:
       RUST_GAPS lists it as accepted today.
     - Fixture `ptr_in_containers.rs`: `Vec<*mut i32>`, `Option<*const Node>`, `(*mut u8, usize)`,
       and a closure taking `*mut T`.
-- [ ] **Phase 2: `κσ.Ptr` replaces the three runtime shapes** (2 days).
+- [x] **Phase 2: `κσ.Ptr` replaces the three runtime shapes** (2 days).
   - **Runtime** (`rt.js`):
     - `class Ptr { b, i }` with checked `[0]` / `[1]`, and `ObjPtr` whose setter `$replace`s.
     - `toJSON` returning a buffer id from a `WeakMap` counter plus `i`, for hash keys.
@@ -518,7 +537,7 @@ Each phase below:
       the prototype.
     - Fixture `ptr_hash_keys.rs`: `HashSet<*const Node>` and `#[derive(PartialEq, Hash)]` on a
       struct with a pointer field, compared by identity.
-- [ ] **Phase 3: struct pointees move** (1–2 days).
+- [x] **Phase 3: struct pointees move** (1–2 days).
   - **Work:**
     - `as_ptr` / `as_mut_ptr` of Vecs and slices of structs.
     - `add` / `sub` / `offset` / `offset_from` on them, with the bounds check on access rather
@@ -543,7 +562,7 @@ Each phase below:
       pointers.
     - Rejection row: `add()` on a pointer to a local struct is a run-time panic, not a compile
       error, so assert its panic text in the fixture with `// test: stderr`.
-- [ ] **Phase 4: `NonNull<T>`** (1 day).
+- [x] **Phase 4: `NonNull<T>`** (1 day).
   - **Work:**
     - The type is `Ty::Ptr { nonnull: true }`, so `Option<NonNull<T>>` is null-or-pointer with
       no wrapper allocation. Drop `NonNull` from `is_unmodeled_std_type`.
@@ -562,7 +581,7 @@ Each phase below:
       `NonNull::from(&mut x)` writes, `HashMap<NonNull<T>, _>`.
     - Rejection: rustc's own error for `NonNull::new_unchecked` outside `unsafe`, if the
       compiler models unsafe-ness. Otherwise note it in RUST_GAPS.
-- [ ] **Phase 5: bulk operations** (1–2 days).
+- [x] **Phase 5: bulk operations** (1–2 days).
   - **Work:**
     - `slice::from_raw_parts(_mut)(p, n)` → `sliceView(p.b, p.i, n)`, with a view base flattened.
     - `ptr::copy`: memmove semantics, using `copyWithin` on the same base.
@@ -583,7 +602,7 @@ Each phase below:
     - Fixture `slice_from_raw_parts.rs`: a view that mutates the original, a nested sub-view,
       and `from_raw_parts` over a `MaybeUninit` buffer (with Phase 6).
     - Rejection row: `write_bytes(p, 1, n)` on `*mut u32` gets a layout message.
-- [ ] **Phase 6: casts that keep a JS meaning, and string byte pointers** (1–2 days).
+- [x] **Phase 6: casts that keep a JS meaning, and string byte pointers** (1–2 days).
   - **Work:**
     - **Transparent-wrapper casts:** `MaybeUninit<T>` / `ManuallyDrop<T>` / `UnsafeCell<T>` /
       `Cell<T>` / user `#[repr(transparent)]` one-field structs, each ↔ `T`. The pointer carries
@@ -606,7 +625,7 @@ Each phase below:
         whichever is decidable
       - `String::as_mut_ptr`
     - Unit tests for `is_transparent_wrapper` and the extended `cast_kind`.
-- [ ] **Phase 7: finish** (1 day).
+- [ ] **Phase 7: finish** (1 day). Done except the `Ptrs` cleanup and the corpus rerun.
   - **Work:**
     - `{:p}` prints `id(base) + i * size_of::<T>()`, so `p.add(1)` prints +size.
     - Delete the range and name sets in `Ptrs` that `Ty::Ptr` made redundant (`fields` by name
@@ -684,32 +703,16 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 Found in passing and not fixed yet (checked against the current tree, 2026-11-29). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- **`fmt::write(w, args)` in a file with no `io::` name fails to compile.** `use std::fmt; pub fn
-  g(s: &mut String) -> fmt::Result { fmt::write(s, format_args!("{}", 1)) }` is rejected with
-  "cannot find function `__fmt_write` in this scope"; rustc accepts it. The `stdgaps.rs` rewrite
-  to `__fmt_write` happens, but that function lives in `io_prelude.rs`, which `stdtime.rs` only
-  bundles when the file mentions `io::Write` / `io::Read` or other io names (found 2026-11-29; 4
-  registry files call `fmt::write(` with no io name).
-- **`&mut *self.p` returned from a method, with `p: *mut usize`, panics.** `fn p_mut(&self) ->
-  &mut usize { unsafe { &mut *self.p } }` then `*s.p_mut() += 5` throws "Cannot create property
-  '1' on number" (rustc prints the updated value): the method returns `(this.p)[1]`, the number,
-  where the caller expects a slot (found 2026-11-29; `&mut *cell.get()` of an `UnsafeCell` works).
-- **A type alias in a turbofish inside a macro's arguments isn't expanded.** `type Alias = (u8,
-  u16);` then `println!("{}", Vec::<Alias>::new().len())` (or `size_of::<Alias>()`, or
-  `iter::empty::<Alias>()`) is "cannot find type `Alias` in this scope"; outside a macro call it
-  works. `alias.rs`'s token-tree pass only replaces an alias that starts a path (found
-  2026-11-29).
-- **Programs rustc rejects that compile here** (found 2026-11-29, each checked with rustc):
-  - `let x = if true { 1 };` (E0317, `if` may be missing an `else` clause).
-  - `let x: u8 = 300;` (deny-by-default `overflowing_literals`).
-  - `p.x` on a private field of a struct from another module (E0616).
-  - `struct N { next: Option<N> }` (E0072, recursive type has infinite size).
-  - `for x in v.iter() { if x == 1 {} }` (E0277, can't compare `&{integer}` with `{integer}`).
-- **Wrong diagnostics for two common mistakes** (found 2026-11-29):
-  - `for x in v.iter_mut() { x += 1; }` reports E0384 "cannot assign twice to immutable variable
-    `x`"; rustc's is E0368 "binary assignment operation `+=` cannot be applied to type
-    `&mut {integer}`" (the fix is `*x += 1`).
-  - `let s = "ab"; for c in s {}` reports "`String` is not an iterator"; rustc names `&str`.
+- **A closure given to `self.f.map(..)` that assigns `self.f` is a borrow error.** `struct S {
+  x: Option<u32> }` with `fn a(&mut self) -> Option<u32> { self.x.map(|v| { self.x = None; v })
+  }` is "cannot use `self.x` because it was mutably borrowed"; rustc accepts it, since
+  `Option<u32>` is `Copy` and `map` takes `self.x` by value before the closure runs. The same
+  goes for `Option<NonNull<T>>` and `Option<*mut T>` fields (found 2026-11-29 writing
+  `nonnull_linked_list.rs`, which copies the field to a local first).
+- **E0072 for a cycle of two or more types marks the later headers with `-`, not `^`.** `struct
+  A { b: Option<B> } struct B { a: (A, i32) }` is rejected with rustc's message and suggestion,
+  but rustc makes each type's header a primary span; `RawDiag` spans are always secondary
+  (found 2026-11-29).
 
 ## Risks
 

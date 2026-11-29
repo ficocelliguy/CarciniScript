@@ -1252,6 +1252,7 @@ impl Checker<'_> {
             }
             self.check(a, p);
         }
+        self.finish_slot_args(args, &[]);
         // (`t.take(vec![&mut a])` with `fn take(&self, v: Vec<&mut i32>)`: see
         // `FnSig::vec_slot_params`.)
         for (a, s) in args.iter().zip(sig.vec_slot_params.clone()) {

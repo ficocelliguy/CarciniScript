@@ -72,7 +72,7 @@ fn group_of(lint: &str) -> Option<&'static str> {
         "non_snake_case" | "non_camel_case_types" | "non_upper_case_globals" => {
             Some("nonstandard_style")
         }
-        "while_true" | "inexact_64bit" | "deprecated" => None,
+        "while_true" | "inexact_64bit" | "deprecated" | "overflowing_literals" => None,
         _ => Some("unused"),
     }
 }
@@ -132,6 +132,90 @@ impl<'a> Linter<'a> {
         self.upper_case_globals();
         self.must_use();
         self.inexact_64bit();
+        self.overflowing_literals();
+    }
+
+    /// `overflowing_literals` (deny by default): `let x: u8 = 300;`, `-129i8`.
+    fn overflowing_literals(&mut self) {
+        let mut found: Vec<(Range, String, String, Option<String>)> = Vec::new();
+        for (n, base) in self.all_nodes() {
+            let Some(l) = ast::Literal::cast(n.clone()) else { continue };
+            let ast::LiteralKind::IntNumber(_) = l.kind() else { continue };
+            if base == 0 && self.skipped(&n) {
+                continue;
+            }
+            let (s, e) = range(&n);
+            let (s, e) = (s + base, e + base);
+            let Some(Ty::Int(k)) = self.ty((s, e)).cloned() else { continue };
+            let text = n.text().to_string();
+            let Some(v) = int_literal(&text) else { continue };
+            // `-128i8`: the negation is part of the literal.
+            let neg = n
+                .parent()
+                .and_then(ast::PrefixExpr::cast)
+                .is_some_and(|p| p.op_kind() == Some(ast::UnaryOp::Neg));
+            let (min, max): (i128, u128) = match k {
+                IntKind::I8 => (i8::MIN.into(), i8::MAX as u128),
+                IntKind::I16 => (i16::MIN.into(), i16::MAX as u128),
+                IntKind::I32 => (i32::MIN.into(), i32::MAX as u128),
+                IntKind::I64 | IntKind::Isize => (i64::MIN.into(), i64::MAX as u128),
+                IntKind::I128 => (i128::MIN, i128::MAX as u128),
+                IntKind::U8 => (0, u8::MAX.into()),
+                IntKind::U16 => (0, u16::MAX.into()),
+                IntKind::U32 => (0, u32::MAX.into()),
+                IntKind::U64 | IntKind::Usize => (0, u64::MAX.into()),
+                IntKind::U128 => (0, u128::MAX),
+            };
+            let fits = if neg { v <= min.unsigned_abs() } else { v <= max };
+            // (A negated unsigned literal is E0600, reported by the type checker.)
+            if fits || (neg && min == 0) {
+                continue;
+            }
+            let ty = Ty::Int(k).describe();
+            let shown = if neg { format!("-{text}") } else { text.clone() };
+            let decimal = !text.starts_with("0x") && !text.starts_with("0o") && !text.starts_with("0b");
+            let note = if decimal {
+                format!("the literal `{shown}` does not fit into the type `{ty}` whose range is `{min}..={max}`")
+            } else {
+                format!("the literal `{shown}` (decimal `{v}`) does not fit into the type `{ty}`")
+            };
+            // rustc suggests a type for a signed literal: the unsigned one of the same width for a
+            // positive value, else the narrowest wider signed one.
+            let width = |k: IntKind| match k {
+                IntKind::I8 => 8,
+                IntKind::I16 => 16,
+                IntKind::I32 => 32,
+                IntKind::I64 | IntKind::Isize => 64,
+                _ => 128,
+            };
+            let signed = matches!(k, IntKind::I8 | IntKind::I16 | IntKind::I32 | IntKind::I64 | IntKind::Isize | IntKind::I128);
+            let suggest = signed.then(|| {
+                let w = width(k);
+                if !neg && w < 128 && v <= (1u128 << w) - 1 {
+                    return Some(format!("u{w}"));
+                }
+                [16u32, 32, 64, 128].into_iter().filter(|x| *x > w).find_map(|x| {
+                    let max = (1u128 << (x - 1)) - 1;
+                    let fits = if neg { v <= max + 1 } else { v <= max };
+                    fits.then(|| format!("i{x}"))
+                })
+            });
+            let at = if neg { range(n.parent().as_ref().unwrap_or(&n)) } else { range(&n) };
+            found.push(((at.0 + base, at.1 + base), ty, note, suggest.flatten()));
+        }
+        for ((s, e), ty, note, suggest) in found {
+            let mut d = self.diag(s, e, format!("literal out of range for `{ty}`"));
+            d.notes.push(note);
+            if let Some(t) = suggest {
+                // (After the note, as rustc orders it.)
+                d.children.push(Child {
+                    kind: "help".into(),
+                    message: format!("consider using the type `{t}` instead"),
+                    ..Default::default()
+                });
+            }
+            self.emit("overflowing_literals", d);
+        }
     }
 
     /// Code a normal build leaves out (`#[cfg(test)]`, a false `cfg`), which rustc doesn't lint.
@@ -196,7 +280,8 @@ impl<'a> Linter<'a> {
                 };
             }
         }
-        Some(("warning", None))
+        // (`overflowing_literals` is deny by default.)
+        Some((if lint == "overflowing_literals" { "error" } else { "warning" }, None))
     }
 
     fn diag(&self, start: usize, end: usize, message: impl Into<String>) -> Diagnostic {
@@ -2741,7 +2826,7 @@ impl Linter<'_> {
                     }
                 }
             } else if let Some(s) = ast::Struct::cast(it.node.clone()) {
-                if reads_all.contains(&it.name) || !uses.constructed.contains(&it.name) {
+                if reads_all.contains(&it.name) || !uses.constructed.contains(&it.name) || repr_c_or_transparent(&s) {
                     continue;
                 }
                 if let Some(d) = self.unread_fields(&it.name, (owner_s, owner_e), s.field_list(), "struct", &it.name, &ignored, &uses) {
@@ -3114,4 +3199,15 @@ fn derived_note(ty_name: &str, ignored: &[String]) -> Option<String> {
             list(many)
         )),
     }
+}
+
+/// `#[repr(C)]` / `#[repr(transparent)]`: rustc doesn't report such a struct's unread fields (its
+/// layout is the point, read through pointers or by foreign code).
+fn repr_c_or_transparent(s: &ast::Struct) -> bool {
+    use ra_ap_syntax::ast::HasAttrs;
+    s.attrs().any(|a| {
+        let t: String = a.syntax().text().to_string().chars().filter(|c| !c.is_whitespace()).collect();
+        t.strip_prefix("#[repr(")
+            .is_some_and(|r| r.trim_end_matches(")]").split(',').any(|p| p == "C" || p == "transparent"))
+    })
 }

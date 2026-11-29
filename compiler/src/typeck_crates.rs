@@ -337,6 +337,7 @@ impl Checker<'_> {
                         | "next_u32"
                         | "next_u64"
                         | "__uniform_int"
+                        | "__uniform_float"
                         | "__low_u64"
                 ) {
                     self.check_mutable(recv, Mutation::Borrow);
@@ -411,6 +412,16 @@ impl Checker<'_> {
                         }
                         self.note_crate(m.syntax(), "rand.lowU64", vec![]);
                         Ty::Int(IntKind::U64)
+                    }
+                    // (The bundled `Uniform<float>`: rand 0.8's `value0_1 * scale + low`.)
+                    "__uniform_float" => {
+                        count(self, 2);
+                        let t = self.fresh(VarKind::General);
+                        for a in args.iter().take(2) {
+                            self.check(a, &t);
+                        }
+                        self.note_crate(m.syntax(), "rand.uniformFloat", vec![t.clone()]);
+                        t
                     }
                     // (The bundled `Uniform<int>`: `sample` with rand 0.8's own rejection zone.)
                     "__uniform_int" => {

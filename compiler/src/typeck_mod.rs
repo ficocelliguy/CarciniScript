@@ -669,6 +669,11 @@ fn erase_vars(t: &Ty) -> Ty {
         Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(erase_vars).collect()),
         Ty::Adt(n, args) => Ty::Adt(n.clone(), args.iter().map(erase_vars).collect()),
         Ty::RefCell(x) => Ty::RefCell(e(x)),
+        Ty::Ptr { mutable, nonnull, inner } => Ty::Ptr {
+            mutable: *mutable,
+            nonnull: *nonnull,
+            inner: e(inner),
+        },
         Ty::Iter { elem, mutable } => Ty::Iter {
             elem: e(elem),
             mutable: *mutable,

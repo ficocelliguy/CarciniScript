@@ -216,6 +216,10 @@ pub(crate) fn has_rewrites(text: &str) -> bool {
             "include!",
             "fmt::format",
             "fmt::write(",
+            "addr_of",
+            "raw const",
+            "get_unchecked",
+            "raw mut",
             "write_fmt",
             "NonZero",
             "dyn FmtWrite",
@@ -586,6 +590,10 @@ pub(crate) fn expand(
     edits.extend(c_string_literals(&file));
     edits.extend(into_impls(&file, text));
     edits.extend(os_string_pushes(&file, &imports));
+    edits.extend(raw_refs(&file));
+    if text.contains("get_unchecked") {
+        edits.extend(unchecked_gets(&file));
+    }
     let txt = |i: usize| toks.get(i).map(|t| t.text.clone()).unwrap_or_default();
     let mut errors = Vec::new();
     let mut i = 0;
@@ -682,6 +690,26 @@ pub(crate) fn expand(
             edits.push((start, toks[close].end, format!("{v:?}")));
             i = close + 1;
             continue;
+        }
+        // ---- `addr_of!(place)` / `ptr::addr_of_mut!(place)`: `(&(place) as *const _)` / `(&mut
+        // (place) as *mut _)`, the cast that makes a raw pointer of a place (as `&raw` is below).
+        if (name == "addr_of" || name == "addr_of_mut")
+            && txt(i + 1) == "!"
+            && let Some(close) = closing(&toks, i + 2)
+        {
+            let q = qualifier_start(&toks, i);
+            let ptr_path = q.0 == i || (q.1 || (i >= 2 && txt(i - 2) == "ptr"));
+            if ptr_path && close > i + 3 {
+                let (open, cast) = if name == "addr_of" {
+                    ("(&(", ") as *const _)")
+                } else {
+                    ("(&mut (", ") as *mut _)")
+                };
+                edits.push((toks[q.0].start, toks[i + 2].end, open.into()));
+                edits.push((toks[close].start, toks[close].end, cast.into()));
+                i = i + 3;
+                continue;
+            }
         }
         // ---- `fmt::write(w, args)`: the prelude's `__fmt_write`, its `write_str` of the text.
         if name == "write"
@@ -1092,6 +1120,63 @@ fn tokens(file: &SourceFile, uses: &[TextRange]) -> Vec<Tok> {
             in_use: uses.iter().any(|u| u.contains_range(r)),
             string,
         });
+    }
+    out
+}
+
+/// `v.get_unchecked(i)` / `v.get_unchecked_mut(i)` as `(&v[i])` / `(&mut v[i])`: indexing is
+/// what they are in JS, checked (unless the file has its own `get_unchecked`).
+fn unchecked_gets(file: &SourceFile) -> Vec<(usize, usize, String)> {
+    let own = file.syntax().descendants().filter_map(ast::Fn::cast).any(|f| {
+        f.name()
+            .is_some_and(|n| matches!(n.text().as_ref(), "get_unchecked" | "get_unchecked_mut"))
+    });
+    if own {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for m in file.syntax().descendants().filter_map(ast::MethodCallExpr::cast) {
+        let Some(name) = m.name_ref() else { continue };
+        let mutable = match name.text().as_ref() {
+            "get_unchecked" => false,
+            "get_unchecked_mut" => true,
+            _ => continue,
+        };
+        let (Some(recv), Some(args)) = (m.receiver(), m.arg_list()) else {
+            continue;
+        };
+        let list: Vec<ast::Expr> = args.args().collect();
+        if list.len() != 1 {
+            continue;
+        }
+        let start = usize::from(m.syntax().text_range().start());
+        let recv_end = usize::from(recv.syntax().text_range().end());
+        let arg = list[0].syntax().text_range();
+        let end = usize::from(m.syntax().text_range().end());
+        out.push((start, start, if mutable { "(&mut " } else { "(&" }.into()));
+        out.push((recv_end, usize::from(arg.start()), "[".into()));
+        out.push((usize::from(arg.end()), end, "])".into()));
+    }
+    out
+}
+
+/// `&raw const place` / `&raw mut place` as `(&place as *const _)` / `(&mut place as *mut _)`: the
+/// checker knows raw pointers made by a cast.
+fn raw_refs(file: &SourceFile) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    for r in file.syntax().descendants().filter_map(ast::RefExpr::cast) {
+        let (Some(raw), Some(e)) = (r.raw_token(), r.expr()) else {
+            continue;
+        };
+        let m = r.mut_token().is_some();
+        let start = usize::from(r.syntax().text_range().start());
+        let kw_end = match r.mut_token().or_else(|| r.const_token()) {
+            Some(k) => usize::from(k.text_range().end()),
+            None => usize::from(raw.text_range().end()),
+        };
+        let end = usize::from(e.syntax().text_range().end());
+        out.push((start, kw_end, if m { "(&mut (" } else { "(&(" }.into()));
+        out.push((end, end, if m { ") as *mut _)" } else { ") as *const _)" }.into()));
     }
     out
 }

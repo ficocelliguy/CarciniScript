@@ -126,7 +126,7 @@ fn lint_group(lint: &str) -> Option<&'static str> {
         "non_snake_case" | "non_camel_case_types" | "non_upper_case_globals" => {
             Some("nonstandard_style")
         }
-        "while_true" | "inexact_64bit" | "deprecated" => None,
+        "while_true" | "inexact_64bit" | "deprecated" | "overflowing_literals" => None,
         _ => Some("unused"),
     }
 }
@@ -646,6 +646,41 @@ fn rules(msg: &str, s: &mut Shaped, d: &Diagnostic, src: &str) {
         {
             s.spans.push((a, b, "expected because of this".into()));
         }
+    } else if let Some(rest) = msg.strip_prefix("`if` may be missing an `else` clause: ") {
+        s.code = Some("E0317");
+        s.headline = Some("`if` may be missing an `else` clause".into());
+        s.label = Some(ty_words(rest));
+        // rustc marks the `if` branch's value too (the block ends the `if`).
+        if let Some(close) = end.checked_sub(1).filter(|&i| src.as_bytes().get(i) == Some(&b'}'))
+            && let Some(open) = open_brace(src, close)
+            && let Some((a, b)) = block_tail(src, open, close + 1)
+        {
+            s.spans.push((a, b, "found here".into()));
+        }
+        s.notes.push("`if` expressions without `else` evaluate to `()`".into());
+        // (rustc's help comes after the note.)
+        s.extra_note = Some(Child {
+            kind: "help".into(),
+            message: "consider adding an `else` block that evaluates to the expected type".into(),
+            ..Default::default()
+        });
+    } else if has("recursive type") && msg.contains(" infinite size") {
+        s.code = Some("E0072");
+        let uses: Vec<(usize, usize)> = d
+            .spans
+            .iter()
+            .filter(|x| x.label == "recursive without indirection")
+            .map(|x| (x.start, x.end))
+            .collect();
+        let mut edits = Vec::new();
+        for (a, b) in uses {
+            edits.push((a, a, "Box<".to_string()));
+            edits.push((b, b, ">".to_string()));
+        }
+        s.suggestion = Some((
+            "insert some indirection (e.g., a `Box`, `Rc`, or `&`) to break the cycle".into(),
+            edits,
+        ));
     } else if has("type annotations needed") {
         s.code = Some("E0282");
         if let Some(rest) = msg.strip_prefix("type annotations needed: ") {
@@ -880,6 +915,24 @@ fn rules(msg: &str, s: &mut Shaped, d: &Diagnostic, src: &str) {
         s.code = Some("E0277");
     } else if has("can't compare `") {
         s.code = Some("E0277");
+        // `x == 1` with `x: &i32`: rustc's caret on the operator, and a `*` on the reference.
+        if let (Some(a), Some(b)) = (t.first(), t.get(1))
+            && (a.starts_with('&') || b.starts_with('&'))
+        {
+            binop_focus(s, src, start, end);
+            if let Some((fs, fe)) = s.focus {
+                let op = src[fs..fe].to_string();
+                let tr = if op == "==" || op == "!=" { "PartialEq" } else { "PartialOrd" };
+                s.label = Some(format!("no implementation for `{a} {op} {b}`"));
+                s.helps.push(format!("the trait `{tr}<{b}>` is not implemented for `{a}`"));
+                let at = if a.starts_with('&') {
+                    start
+                } else {
+                    fe + (src[fe..end].len() - src[fe..end].trim_start().len())
+                };
+                s.suggestion = Some(("consider dereferencing here".into(), vec![(at, at, "*".into())]));
+            }
+        }
     } else if let Some(rest) = msg.strip_prefix("cannot ").filter(|_| {
         ["add `", "subtract `", "multiply `", "divide `", "calculate the remainder of `"]
             .iter()
@@ -924,6 +977,27 @@ fn rules(msg: &str, s: &mut Shaped, d: &Diagnostic, src: &str) {
         binop_focus(s, src, start, end);
     } else if has("binary assignment operation `") {
         s.code = Some("E0368");
+        // `x += 1` with `x: &mut i32`: rustc marks `x` and suggests `*x`.
+        if let (Some(op), Some(ty)) = (t.first(), t.get(1))
+            && let Some(inner) = ty.strip_prefix("&mut ").or_else(|| ty.strip_prefix('&'))
+            && let Some(lhs_len) = src.get(start..end).and_then(|x| x.find(op))
+        {
+            let lhs_end = start + src[start..start + lhs_len].trim_end().len();
+            s.spans.push((start, lhs_end, format!("cannot use `{op}` on type `{ty}`")));
+            s.suggestion = Some((
+                format!("`{op}` can be used on `{inner}` if you dereference the left-hand side"),
+                vec![(start, start, "*".into())],
+            ));
+        }
+    } else if let Some(ty) = msg
+        .strip_suffix("` is not an iterator")
+        .and_then(|m| m.strip_prefix('`'))
+        .filter(|t| matches!(*t, "String" | "&str" | "&String" | "&&str"))
+    {
+        s.code = Some("E0277");
+        s.label = Some(format!("`{ty}` is not an iterator; try calling `.chars()` or `.bytes()`"));
+        s.helps.push(format!("the trait `Iterator` is not implemented for `{ty}`"));
+        s.notes.push(format!("required for `{ty}` to implement `IntoIterator`"));
     } else if has("cannot apply unary operator `") {
         s.code = Some("E0600");
     } else if has("non-primitive cast: ") {

@@ -41,7 +41,7 @@ crates, and the JS-specific additions. Smaller gaps, each with a workaround, are
 | External crates other than the [bundled ones](#bundled-crates), including crates.io proc macros | Compile error. Proc macros you write yourself work (see below) |
 | Threads (`std::thread::spawn`) | Compile error. A script runs on one thread; see [Single-threaded](#single-threaded) for locks, atomics and channels |
 | Files, processes and sockets at run time | `std::fs`, `std::process::Command` and `std::net` sockets compile but return an `io::Error` (`NotFound` for reads, `Unsupported` otherwise). Use the host's APIs instead |
-| Memory layout: pointer ↔ integer casts, pointer arithmetic across allocations, `union`, layout-dependent `transmute`, `extern "C"` / FFI | Compile error. Raw pointers used like references work, as do pointer arithmetic inside one array, `transmute` between same-size numbers, `UnsafeCell`, `ManuallyDrop`, `MaybeUninit`, `mem::zeroed` / `forget`, `hint::unreachable_unchecked`, and `size_of` / `align_of` / `needs_drop` (rustc's 64-bit layouts) |
+| Memory layout: pointer ↔ integer casts, casts between unrelated pointee types (`*const u8` to `*const u16`), byte offsets, `union`, layout-dependent `transmute`, `extern "C"` / FFI | Compile error. The rest of [unsafe Rust](#unsafe-rust) works: raw pointers, `NonNull`, pointer arithmetic inside one buffer, `from_raw_parts`, `ptr::copy` and the rest |
 | `Rc::strong_count` / `weak_count` | Compile error: JS has no reference counts |
 | `super::` from a module *file* | Compile error: each file compiles on its own. `super::` inside inline `mod { }` blocks works |
 | `TypeId::of::<T>()` for a generic `T` | Compile error: types are erased. Concrete types work |
@@ -97,6 +97,32 @@ crates, and the JS-specific additions. Smaller gaps, each with a workaround, are
   any other variable is `None` / an error.
 - `#[cfg]` answers for the `wasm32-unknown-unknown` target, except that `target_pointer_width` is
   `"64"`. All Cargo features are off.
+
+### Unsafe Rust
+
+Raw pointers (`*const T`, `*mut T`) and `NonNull<T>` are their own types. A pointer is the
+place it points at (an element of a Vec, array or slice, a field, a whole value, or a local)
+rather than an address, so these work:
+
+- `&x as *const T`, `&raw const` / `&raw mut`, `ptr::addr_of!` / `addr_of_mut!`, `as_ptr()` /
+  `as_mut_ptr()` (including `String::as_ptr`, read-only), `Box::into_raw` / `from_raw`,
+  `ptr::null()` / `null_mut()`, `NonNull::new` / `new_unchecked` / `from` / `dangling` /
+  `as_ptr`.
+- `*p`, `p.read()` / `write()` / `replace()` / `swap()` and their `ptr::` functions,
+  `_volatile` and `_unaligned` forms, `as_ref()` / `as_mut()`, `is_null()`, `==`, `<`, hashing,
+  `{:p}`, and pointers as `HashMap` keys or in `Vec`s and struct fields.
+- `add` / `sub` / `offset` / `offset_from` inside one buffer, `get_unchecked(_mut)`,
+  `slice::from_raw_parts(_mut)`, `ptr::copy` / `copy_nonoverlapping` / `copy_to` /
+  `copy_from`, `write_bytes` (zeroing), `Vec::set_len` / `from_raw_parts`.
+- `cast()`, `cast_mut()` / `cast_const()` and `as` casts to the same pointee, to and from a
+  transparent wrapper (`MaybeUninit`, `ManuallyDrop`, `UnsafeCell`, `#[repr(transparent)]`), from
+  an array to its first element, and `cast::<[T; N]>()` to read `N` elements together.
+- `UnsafeCell`, `ManuallyDrop`, `MaybeUninit`, `mem::zeroed` / `forget`,
+  `hint::unreachable_unchecked`, `transmute` between same-size numbers, and `size_of` /
+  `align_of` / `needs_drop` (rustc's 64-bit layouts).
+
+Out-of-bounds and null reads panic instead of being undefined behavior, and a pointer outlives
+what it points at. Details are in [RUST_GAPS.md](RUST_GAPS.md#raw-pointers).
 
 ### Smaller differences
 

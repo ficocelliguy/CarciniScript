@@ -445,11 +445,67 @@ fn __rand_stirling(a: f64) -> f64 {
 /// The number types `Uniform` samples.
 pub trait RandSampleUniform: Copy + PartialOrd + std::fmt::Debug {
     fn __between<R: Rng + ?Sized>(lo: Self, hi: Self, incl: bool, rng: &mut R) -> Self;
+    /// rand's sampler for `lo..hi` / `lo..=hi`, as its `{:?}` shows it.
+    fn __sampler(lo: Self, hi: Self, incl: bool) -> __RandSamplerDbg;
+    fn __zero() -> Self;
+    fn __plus(self, other: Self) -> Self;
+}
+
+/// A value its `{:?}` shows as the text kept.
+struct __RandRaw(String);
+impl std::fmt::Debug for __RandRaw {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `UniformInt { low, range, z }` / `UniformFloat { low, scale }`, as rand 0.8 shows them.
+pub struct __RandSamplerDbg {
+    int: bool,
+    low: String,
+    b: String,
+    c: String,
+}
+impl std::fmt::Debug for __RandSamplerDbg {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.int {
+            f.debug_struct("UniformInt")
+                .field("low", &__RandRaw(self.low.clone()))
+                .field("range", &__RandRaw(self.b.clone()))
+                .field("z", &__RandRaw(self.c.clone()))
+                .finish()
+        } else {
+            f.debug_struct("UniformFloat")
+                .field("low", &__RandRaw(self.low.clone()))
+                .field("scale", &__RandRaw(self.b.clone()))
+                .finish()
+        }
+    }
+}
+
+/// rand 0.8's `UniformInt::new_inclusive(lo, hi)` fields: the range and the count of values a
+/// `large`-bit draw rejects, both shown as the `bits`-bit type.
+fn __rand_int_sampler(low: String, lo: i128, hi: i128, bits: u32, signed: bool, large: u32) -> __RandSamplerDbg {
+    let m: i128 = 1i128 << bits;
+    let range = (hi - lo + 1).rem_euclid(m);
+    let z = if range > 0 { ((1i128 << large) - range) % range } else { 0 };
+    let shown = |v: i128| if signed && v >= m / 2 { v - m } else { v };
+    __RandSamplerDbg { int: true, low, b: format!("{}", shown(range)), c: format!("{}", shown(z)) }
 }
 
 impl RandSampleUniform for i8 {
     fn __between<R: Rng + ?Sized>(lo: i8, hi: i8, incl: bool, rng: &mut R) -> i8 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
+    }
+    fn __sampler(lo: i8, hi: i8, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 8, true, 32)
+    }
+    fn __zero() -> i8 {
+        0
+    }
+    fn __plus(self, other: i8) -> i8 {
+        self + other
     }
 }
 
@@ -457,11 +513,31 @@ impl RandSampleUniform for i16 {
     fn __between<R: Rng + ?Sized>(lo: i16, hi: i16, incl: bool, rng: &mut R) -> i16 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
+    fn __sampler(lo: i16, hi: i16, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 16, true, 32)
+    }
+    fn __zero() -> i16 {
+        0
+    }
+    fn __plus(self, other: i16) -> i16 {
+        self + other
+    }
 }
 
 impl RandSampleUniform for i32 {
     fn __between<R: Rng + ?Sized>(lo: i32, hi: i32, incl: bool, rng: &mut R) -> i32 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
+    }
+    fn __sampler(lo: i32, hi: i32, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 32, true, 32)
+    }
+    fn __zero() -> i32 {
+        0
+    }
+    fn __plus(self, other: i32) -> i32 {
+        self + other
     }
 }
 
@@ -469,11 +545,31 @@ impl RandSampleUniform for i64 {
     fn __between<R: Rng + ?Sized>(lo: i64, hi: i64, incl: bool, rng: &mut R) -> i64 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
+    fn __sampler(lo: i64, hi: i64, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 64, true, 64)
+    }
+    fn __zero() -> i64 {
+        0
+    }
+    fn __plus(self, other: i64) -> i64 {
+        self + other
+    }
 }
 
 impl RandSampleUniform for isize {
     fn __between<R: Rng + ?Sized>(lo: isize, hi: isize, incl: bool, rng: &mut R) -> isize {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
+    }
+    fn __sampler(lo: isize, hi: isize, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 64, true, 64)
+    }
+    fn __zero() -> isize {
+        0
+    }
+    fn __plus(self, other: isize) -> isize {
+        self + other
     }
 }
 
@@ -481,11 +577,31 @@ impl RandSampleUniform for u8 {
     fn __between<R: Rng + ?Sized>(lo: u8, hi: u8, incl: bool, rng: &mut R) -> u8 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
+    fn __sampler(lo: u8, hi: u8, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 8, false, 32)
+    }
+    fn __zero() -> u8 {
+        0
+    }
+    fn __plus(self, other: u8) -> u8 {
+        self + other
+    }
 }
 
 impl RandSampleUniform for u16 {
     fn __between<R: Rng + ?Sized>(lo: u16, hi: u16, incl: bool, rng: &mut R) -> u16 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
+    }
+    fn __sampler(lo: u16, hi: u16, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 16, false, 32)
+    }
+    fn __zero() -> u16 {
+        0
+    }
+    fn __plus(self, other: u16) -> u16 {
+        self + other
     }
 }
 
@@ -493,11 +609,31 @@ impl RandSampleUniform for u32 {
     fn __between<R: Rng + ?Sized>(lo: u32, hi: u32, incl: bool, rng: &mut R) -> u32 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
+    fn __sampler(lo: u32, hi: u32, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 32, false, 32)
+    }
+    fn __zero() -> u32 {
+        0
+    }
+    fn __plus(self, other: u32) -> u32 {
+        self + other
+    }
 }
 
 impl RandSampleUniform for u64 {
     fn __between<R: Rng + ?Sized>(lo: u64, hi: u64, incl: bool, rng: &mut R) -> u64 {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
+    }
+    fn __sampler(lo: u64, hi: u64, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 64, false, 64)
+    }
+    fn __zero() -> u64 {
+        0
+    }
+    fn __plus(self, other: u64) -> u64 {
+        self + other
     }
 }
 
@@ -505,26 +641,110 @@ impl RandSampleUniform for usize {
     fn __between<R: Rng + ?Sized>(lo: usize, hi: usize, incl: bool, rng: &mut R) -> usize {
         rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
+    fn __sampler(lo: usize, hi: usize, incl: bool) -> __RandSamplerDbg {
+        let h = if incl { hi as i128 } else { hi as i128 - 1 };
+        __rand_int_sampler(format!("{:?}", lo), lo as i128, h, 64, false, 64)
+    }
+    fn __zero() -> usize {
+        0
+    }
+    fn __plus(self, other: usize) -> usize {
+        self + other
+    }
 }
 
 impl RandSampleUniform for f32 {
     fn __between<R: Rng + ?Sized>(lo: f32, hi: f32, incl: bool, rng: &mut R) -> f32 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_float(lo, __rand_scale_f32(lo, hi, incl))
+    }
+    fn __sampler(lo: f32, hi: f32, incl: bool) -> __RandSamplerDbg {
+        __RandSamplerDbg { int: false, low: format!("{:?}", lo), b: format!("{:?}", __rand_scale_f32(lo, hi, incl)), c: String::new() }
+    }
+    fn __zero() -> f32 {
+        0.0
+    }
+    fn __plus(self, other: f32) -> f32 {
+        self + other
+    }
+}
+
+/// rand 0.8's `UniformFloat` scale: `high - low` (over `1 - EPSILON` when inclusive), stepped
+/// down until the largest draw stays in range.
+fn __rand_scale_f32(lo: f32, hi: f32, incl: bool) -> f32 {
+    let max_rand: f32 = 1.0 - f32::EPSILON;
+    if incl {
+        let mut scale = (hi - lo) / max_rand;
+        if !scale.is_finite() {
+            panic!("Uniform::new_inclusive: range overflow");
+        }
+        while scale * max_rand + lo > hi {
+            scale = scale.next_down();
+        }
+        scale
+    } else {
+        let mut scale = hi - lo;
+        if !scale.is_finite() {
+            panic!("Uniform::new: range overflow");
+        }
+        while scale * max_rand + lo >= hi {
+            scale = scale.next_down();
+        }
+        scale
     }
 }
 
 impl RandSampleUniform for f64 {
     fn __between<R: Rng + ?Sized>(lo: f64, hi: f64, incl: bool, rng: &mut R) -> f64 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_float(lo, __rand_scale_f64(lo, hi, incl))
+    }
+    fn __sampler(lo: f64, hi: f64, incl: bool) -> __RandSamplerDbg {
+        __RandSamplerDbg { int: false, low: format!("{:?}", lo), b: format!("{:?}", __rand_scale_f64(lo, hi, incl)), c: String::new() }
+    }
+    fn __zero() -> f64 {
+        0.0
+    }
+    fn __plus(self, other: f64) -> f64 {
+        self + other
+    }
+}
+
+/// rand 0.8's `UniformFloat` scale: `high - low` (over `1 - EPSILON` when inclusive), stepped
+/// down until the largest draw stays in range.
+fn __rand_scale_f64(lo: f64, hi: f64, incl: bool) -> f64 {
+    let max_rand: f64 = 1.0 - f64::EPSILON;
+    if incl {
+        let mut scale = (hi - lo) / max_rand;
+        if !scale.is_finite() {
+            panic!("Uniform::new_inclusive: range overflow");
+        }
+        while scale * max_rand + lo > hi {
+            scale = scale.next_down();
+        }
+        scale
+    } else {
+        let mut scale = hi - lo;
+        if !scale.is_finite() {
+            panic!("Uniform::new: range overflow");
+        }
+        while scale * max_rand + lo >= hi {
+            scale = scale.next_down();
+        }
+        scale
     }
 }
 
 /// `rand::distributions::Uniform<T>` (rand 0.8: `new` panics on an empty range).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandUniform<X> {
     low: X,
     high: X,
     inclusive: bool,
+}
+
+impl<X: RandSampleUniform> std::fmt::Debug for RandUniform<X> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_tuple("Uniform").field(&X::__sampler(self.low, self.high, self.inclusive)).finish()
+    }
 }
 
 impl<X: RandSampleUniform + PartialOrd> RandUniform<X> {
@@ -532,12 +752,14 @@ impl<X: RandSampleUniform + PartialOrd> RandUniform<X> {
         if !(low < high) {
             panic!("Uniform::new called with `low >= high`");
         }
+        let _ = X::__sampler(low, high, false);
         RandUniform { low, high, inclusive: false }
     }
     pub fn new_inclusive(low: X, high: X) -> RandUniform<X> {
         if !(low <= high) {
             panic!("Uniform::new_inclusive called with `low > high`");
         }
+        let _ = X::__sampler(low, high, true);
         RandUniform { low, high, inclusive: true }
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> X {
@@ -618,118 +840,70 @@ impl std::fmt::Display for RandWeightedError {
 impl std::error::Error for RandWeightedError {}
 
 /// The weight types of a `WeightedIndex`.
-pub trait RandWeight: Copy + PartialOrd + std::fmt::Debug {
-    fn __w(self) -> f64;
-}
+pub trait RandWeight: RandSampleUniform {}
 
-impl RandWeight for i8 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
+impl RandWeight for i8 {}
+impl RandWeight for i16 {}
+impl RandWeight for i32 {}
+impl RandWeight for i64 {}
+impl RandWeight for isize {}
+impl RandWeight for u8 {}
+impl RandWeight for u16 {}
+impl RandWeight for u32 {}
+impl RandWeight for u64 {}
+impl RandWeight for usize {}
+impl RandWeight for f32 {}
+impl RandWeight for f64 {}
 
-impl RandWeight for i16 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for i32 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for i64 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for isize {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for u8 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for u16 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for u32 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for u64 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for usize {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for f32 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-impl RandWeight for f64 {
-    fn __w(self) -> f64 {
-        self as f64
-    }
-}
-
-/// `rand::distributions::WeightedIndex<X>`: an index picked with the weights' odds.
-#[derive(Clone, Debug, PartialEq)]
+/// `rand::distributions::WeightedIndex<X>` (rand 0.8): the running totals before each weight, and
+/// a uniform draw below the total.
+#[derive(Clone, PartialEq)]
 pub struct RandWeightedIndex<X> {
-    cumulative: Vec<f64>,
-    total: f64,
-    weights: Vec<X>,
+    cumulative_weights: Vec<X>,
+    total_weight: X,
+}
+
+impl<X: RandWeight> std::fmt::Debug for RandWeightedIndex<X> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("WeightedIndex")
+            .field("cumulative_weights", &self.cumulative_weights)
+            .field("total_weight", &self.total_weight)
+            .field("weight_distribution", &X::__sampler(X::__zero(), self.total_weight, false))
+            .finish()
+    }
 }
 
 impl<X: RandWeight + PartialOrd> RandWeightedIndex<X> {
     pub fn new<I: IntoIterator<Item = X>>(weights: I) -> Result<RandWeightedIndex<X>, RandWeightedError> {
-        let weights: Vec<X> = weights.into_iter().collect();
-        if weights.is_empty() {
-            return Err(RandWeightedError::NoItem);
+        let zero = X::__zero();
+        let mut iter = weights.into_iter();
+        let mut total_weight = match iter.next() {
+            Some(w) => w,
+            None => return Err(RandWeightedError::NoItem),
+        };
+        if !(total_weight >= zero) {
+            return Err(RandWeightedError::InvalidWeight);
         }
-        let mut cumulative = Vec::new();
-        let mut total = 0.0;
-        for w in &weights {
-            let x = w.__w();
-            if !(x >= 0.0) || x.is_infinite() {
+        let mut cumulative_weights = Vec::new();
+        for w in iter {
+            if !(w >= zero) {
                 return Err(RandWeightedError::InvalidWeight);
             }
-            total += x;
-            cumulative.push(total);
+            cumulative_weights.push(total_weight);
+            total_weight = total_weight.__plus(w);
         }
-        if total == 0.0 {
+        if total_weight == zero {
             return Err(RandWeightedError::AllWeightsZero);
         }
-        Ok(RandWeightedIndex { cumulative, total, weights })
+        let _ = X::__sampler(zero, total_weight, false);
+        Ok(RandWeightedIndex { cumulative_weights, total_weight })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> usize {
-        let x = rng.r#gen::<f64>() * self.total;
-        let last = self.cumulative.len() - 1;
-        let (mut lo, mut hi) = (0, last);
+        let chosen = X::__between(X::__zero(), self.total_weight, false, rng);
+        let (mut lo, mut hi) = (0, self.cumulative_weights.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if self.cumulative[mid] <= x {
+            if self.cumulative_weights[mid] <= chosen {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -757,9 +931,21 @@ impl std::fmt::Display for RandBernoulliError {
 impl std::error::Error for RandBernoulliError {}
 
 /// `rand::distributions::Bernoulli`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RandBernoulli {
     p: f64,
+}
+
+/// rand's `Bernoulli { p_int }`: `p` scaled to 2^64 (`u64::MAX` when certain).
+impl std::fmt::Debug for RandBernoulli {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let p_int: u128 = if self.p == 1.0 {
+            18446744073709551615u128
+        } else {
+            (self.p * 18446744073709551616.0) as u128
+        };
+        f.debug_struct("Bernoulli").field("p_int", &p_int).finish()
+    }
 }
 
 impl RandBernoulli {

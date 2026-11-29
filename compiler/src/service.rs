@@ -1412,6 +1412,8 @@ pub fn std_methods(t: &Ty) -> &'static [&'static str] {
             "max",
             "min",
             "mul_add",
+            "next_down",
+            "next_up",
             "partial_cmp",
             "powf",
             "powi",

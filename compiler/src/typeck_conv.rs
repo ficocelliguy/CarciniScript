@@ -230,6 +230,11 @@ impl Checker<'_> {
             return self.could_be(&a, y);
         }
         match (&a, &b) {
+            (Ty::Ptr { inner: x, .. }, Ty::Ptr { inner: y, .. }) => return self.could_be(x, y),
+            (Ty::Ptr { inner, .. }, o) | (o, Ty::Ptr { inner, .. }) => return self.could_be(inner, o),
+            _ => {}
+        }
+        match (&a, &b) {
             (Ty::Unknown, _) | (_, Ty::Unknown) | (Ty::Never, _) | (_, Ty::Never) => true,
             (Ty::Var(_), Ty::Var(_)) => true,
             (Ty::Var(_), t) | (t, Ty::Var(_)) => {
@@ -1133,7 +1138,11 @@ impl Checker<'_> {
                         .as_ref()
                         .and_then(|m| m.receiver())
                         .is_some_and(|r| self.certainly_owned(&r));
-                    let len = m.as_ref().and_then(super::arrays::try_into_array_len);
+                    let ext = |name: &str| {
+                        let sig = self.fns.get(name).or_else(|| self.fns.get(name.rsplit("::").next()?))?;
+                        sig.module.is_some().then(|| sig.written_params.clone())
+                    };
+                    let len = m.as_ref().and_then(|m| super::arrays::try_into_array_len(m, &ext));
                     if owned {
                         self.unify(&err, &Ty::Vec(x.clone()));
                     } else {

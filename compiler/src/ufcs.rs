@@ -115,7 +115,7 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
                 | "exp2" | "exp_m1" | "ln" | "ln_1p" | "log10" | "log2" | "sin" | "cos" | "tan"
                 | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh"
                 | "atanh" | "recip" | "to_radians" | "to_degrees" | "is_nan" | "is_finite"
-                | "is_infinite" | "is_sign_negative" | "is_sign_positive" | "to_bits" | "classify" => 0,
+                | "is_infinite" | "is_sign_negative" | "is_sign_positive" | "to_bits" | "classify" | "next_up" | "next_down" => 0,
                 "powi" | "powf" | "atan2" | "hypot" | "copysign" | "log" | "total_cmp" => 1,
                 "mul_add" => 2,
                 _ => return None,

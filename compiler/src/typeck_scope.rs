@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use ra_ap_syntax::{
     AstNode, TextRange, TextSize,
-    ast::{self, HasName},
+    ast::{self, HasName, HasVisibility},
 };
 
 use super::{Checker, Origin, RawDiag};
@@ -155,6 +155,82 @@ impl Checker<'_> {
                     c.recv,
                     import.join("::"),
                 ),
+                severity: "error",
+                help: None,
+                spans: Vec::new(),
+            });
+        }
+    }
+
+    /// rustc's E0616 for `p.x` outside the module that can see `x`: a field without `pub` is
+    /// visible in its struct's module and below, `pub(super)` from the parent, `pub(in a::b)`
+    /// from `a::b`.
+    pub(super) fn check_field_privacy(&mut self, file: &ast::SourceFile, origin: &Origin) {
+        if self.field_accesses.is_empty() {
+            return;
+        }
+        let accesses = std::mem::take(&mut self.field_accesses);
+        let Some(scopes) = crate::modflat::trait_scopes(&origin.src) else {
+            return;
+        };
+        let mut reported = HashSet::new();
+        for ((s, e), adt, field) in accesses {
+            if origin.generated(s) || !reported.insert((s, e)) {
+                continue;
+            }
+            let Some(st) = file
+                .syntax()
+                .descendants()
+                .filter_map(ast::Struct::cast)
+                .find(|x| x.name().is_some_and(|n| n.text() == adt.as_str()))
+            else {
+                continue;
+            };
+            let vis = match st.field_list() {
+                Some(ast::FieldList::RecordFieldList(l)) => l
+                    .fields()
+                    .find(|f| f.name().is_some_and(|n| n.text() == field.as_str()))
+                    .map(|f| f.visibility()),
+                Some(ast::FieldList::TupleFieldList(l)) => field
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| l.fields().nth(i))
+                    .map(|f| f.visibility()),
+                None => None,
+            };
+            let Some(vis) = vis else { continue };
+            let Some(home) = scopes.item_module(&adt) else { continue };
+            // The module the field is visible from (and below); `None`: everywhere.
+            let from: Option<Vec<String>> = match &vis {
+                None => Some(home.clone()),
+                Some(v) => match v.visibility_inner() {
+                    None => None,
+                    Some(inner) => match inner.path().map(|p| p.syntax().text().to_string()) {
+                        Some(p) if p == "crate" => None,
+                        Some(p) if p == "self" => Some(home.clone()),
+                        Some(p) if p == "super" => Some(home[..home.len().saturating_sub(1)].to_vec()),
+                        Some(p) => Some(
+                            p.split("::")
+                                .map(str::trim)
+                                .filter(|x| *x != "crate")
+                                .map(String::from)
+                                .collect(),
+                        ),
+                        None => None,
+                    },
+                },
+            };
+            let Some(from) = from else { continue };
+            let at = origin.map.as_ref().map_or(s, |m| m.orig(s, false));
+            let Some(here) = scopes.module_at(at) else { continue };
+            if here.starts_with(&from) {
+                continue;
+            }
+            let name = adt.rsplit("__").next().unwrap_or(&adt).to_string();
+            self.diags.push(RawDiag {
+                start: s,
+                end: e,
+                message: format!("field `{field}` of struct `{name}` is private"),
                 severity: "error",
                 help: None,
                 spans: Vec::new(),

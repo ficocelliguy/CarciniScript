@@ -545,9 +545,17 @@ pub(crate) fn trimmed(
             break;
         }
     }
-    let mut out = String::new();
+    let mut all = String::new();
     for (pi, p) in parsed.iter().enumerate() {
-        out.push('\n');
+        all.push('\n');
+        let mut out = String::new();
+        // (The `// (.. prelude)` line marks where the preludes start, for telling their code
+        // from the program's: kept even when the item it heads is dropped.)
+        let head = preludes[pi]
+            .lines()
+            .next()
+            .map(str::trim_end)
+            .filter(|l| l.starts_with("// (") && l.ends_with(" prelude)"));
         for part in &p.parts {
             let ii = match part {
                 Part::Text(t) => {
@@ -585,8 +593,15 @@ pub(crate) fn trimmed(
             }
             out.push_str(&item.text[at..]);
         }
+        if let Some(h) = head
+            && !out.contains(h)
+        {
+            all.push_str(h);
+            all.push('\n');
+        }
+        all.push_str(&out);
     }
-    out
+    all
 }
 
 #[cfg(test)]

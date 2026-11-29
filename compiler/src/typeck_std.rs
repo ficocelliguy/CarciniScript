@@ -457,6 +457,10 @@ impl Checker<'_> {
                 count(self, 0);
                 Ty::Int(if f32 { IntKind::U32 } else { IntKind::U64 })
             }
+            (Ty::Float { f32 }, "next_up" | "next_down") => {
+                count(self, 0);
+                Ty::Float { f32 }
+            }
             (
                 Ty::Float { f32 },
                 "hypot" | "rem_euclid" | "div_euclid" | "copysign" | "log" | "abs_sub",

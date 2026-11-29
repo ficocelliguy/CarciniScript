@@ -64,6 +64,13 @@ impl Checker<'_> {
             };
             if let Some(pat) = p.pat() {
                 self.pat(&pat, &t);
+                if p.ty().is_some_and(|t| crate::typeck::is_ptr_type(&t))
+                    && let ast::Pat::IdentPat(ip) = &pat
+                    && let Some(n) = ip.name()
+                {
+                    let r = self.range(n.syntax());
+                    self.ptrs.typed_locals.insert(r);
+                }
                 if let Some((_, shape)) = slot_params.iter().find(|(j, _)| *j == i) {
                     self.bind_slot_shape(&pat, shape);
                 }

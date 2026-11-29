@@ -518,6 +518,13 @@ impl Codegen<'_> {
             (Ty::Int(_), "ilog10") => helper("ilog", vec![Frag::text("10")]),
             (Ty::Int(_), "is_positive") => rf.clone().wrap("(", " > 0)"),
             (Ty::Int(_), "is_negative") => rf.clone().wrap("(", " < 0)"),
+            (Ty::Float { f32 }, m2 @ ("next_up" | "next_down")) => helper(
+                "floatStep",
+                vec![
+                    Frag::text(if m2 == "next_up" { "1" } else { "-1" }),
+                    Frag::text(if *f32 { "true" } else { "false" }),
+                ],
+            ),
             (Ty::Float { f32 }, "to_bits") => helper(
                 "transmute",
                 vec![Frag::text(if *f32 {
@@ -891,6 +898,54 @@ impl Codegen<'_> {
             ["mem", "zeroed"] | ["zeroed"] => self.emit_zeroed(c, &ty),
             ["mem", "__uninit"] => Frag::mapped(start, "undefined"),
             ["ptr", "null" | "null_mut"] => Frag::mapped(start, "null"),
+            // `NonNull::new(p)` is `p` (null is `None`); `NonNull::from(&mut x)` points at `x`.
+            ["NonNull", "new" | "new_unchecked"] => emit(self, 0),
+            ["NonNull", "from"] => {
+                let a = args.first()?;
+                let pty = match &ty {
+                    Ty::Option(t) => (**t).clone(),
+                    t => t.clone(),
+                };
+                self.ptr_of(a, &pty)
+            }
+            ["NonNull", "dangling"] => Frag::mapped(start, "κσ.$dangling"),
+            ["slice", "from_raw_parts" | "from_raw_parts_mut"]
+            | ["from_raw_parts" | "from_raw_parts_mut"] => {
+                let loc = self.location(c.syntax());
+                call("fromRawParts", vec![emit(self, 0), emit(self, 1), Frag::text(format!("{loc:?}")), Frag::text(tail.last().is_some_and(|t| t.ends_with("_mut")).to_string())])
+            }
+            ["ptr", "slice_from_raw_parts" | "slice_from_raw_parts_mut"] => {
+                let loc = self.location(c.syntax());
+                call("fromRawParts", vec![emit(self, 0), emit(self, 1), Frag::text(format!("{loc:?}"))])
+                    .wrap("new κσ.ObjPtr(", ")")
+            }
+            ["ptr", "copy" | "copy_nonoverlapping"] => {
+                let elem = args
+                    .first()
+                    .and_then(|a| self.ty_of(a.syntax()))
+                    .map(|t| t.pointee().clone())
+                    .unwrap_or(Ty::Unknown);
+                let clone = !crate::typeck::ptr_cellable(&elem) && self.copied_on_read(&elem);
+                let cell = crate::typeck::ptr_cellable(&elem);
+                call(
+                    "ptrCopy",
+                    vec![emit(self, 0), emit(self, 1), emit(self, 2), Frag::text(format!("{clone}, {cell}"))],
+                )
+            }
+            ["ptr", "write_bytes"] => {
+                let elem = args
+                    .first()
+                    .and_then(|a| self.ty_of(a.syntax()))
+                    .map(|t| t.pointee().clone())
+                    .unwrap_or(Ty::Unknown);
+                let zero = self.write_bytes_value(c.syntax(), &elem, args.get(1));
+                let cell = crate::typeck::ptr_cellable(&elem);
+                call("ptrFill", vec![emit(self, 0), emit(self, 2), zero, Frag::text(format!("{cell}"))])
+            }
+            ["Vec", "from_raw_parts"] => {
+                let loc = self.location(c.syntax());
+                call("vecFromRaw", vec![emit(self, 0), emit(self, 1), Frag::text(format!("{loc:?}"))])
+            }
             ["ptr", "eq" | "addr_eq"] => {
                 let a = self.emit_expr(args.first()?, None).0;
                 let b = self.emit_expr(args.get(1)?, None).0;
@@ -898,15 +953,80 @@ impl Codegen<'_> {
                 f.append(a).push(", ").append(b).push(")");
                 f
             }
-            ["ptr", "read"] => {
+            ["ptr", "read" | "read_volatile" | "read_unaligned"] => {
+                if let Some(inner) = args.first().and_then(crate::typeck::ref_of_value) {
+                    return Some((self.emit_expr(&inner, None).0, ty));
+                }
                 let (a, t) = self.emit_expr(args.first()?, None);
                 if crate::typeck::ptr_cellable(&t) {
                     a.wrap("(", ")[0]")
+                } else if matches!(t, Ty::Ptr { .. }) && !matches!(t.pointee(), Ty::Param(_) | Ty::Unknown) {
+                    a.wrap("κσ.$ptrRead(", ")")
                 } else {
                     a
                 }
             }
+            ["ptr", "write" | "write_volatile" | "write_unaligned"]
+                if args.first().and_then(|a| self.ty_of(a.syntax())).is_some_and(|t| {
+                    matches!(&t, Ty::Ptr { inner, .. } if !crate::typeck::ptr_cellable(inner) && !matches!(**inner, Ty::Param(_) | Ty::Unknown | Ty::Var(_)))
+                }) =>
+            {
+                let p = self.emit_expr(args.first()?, None).0;
+                let a = args.get(1)?;
+                let (v, t) = self.emit_expr(a, None);
+                let v = self.by_value(a, v, &t);
+                let mut f = p.wrap("κσ.$ptrWrite(", ", ");
+                f.append(v).push(")");
+                f
+            }
+            ["ptr", f @ ("swap" | "swap_nonoverlapping" | "replace")] => {
+                let cell = args
+                    .first()
+                    .and_then(|a| self.ty_of(a.syntax()))
+                    .is_some_and(|t| crate::typeck::ptr_cellable(&t));
+                let p = self.emit_expr(args.first()?, None).0;
+                let a = args.get(1)?;
+                let (v, t) = self.emit_expr(a, None);
+                let v = if *f == "replace" { self.by_value(a, v, &t) } else { v };
+                let head = match *f {
+                    "replace" => "κσ.$ptrReplace(",
+                    "swap" => "κσ.$ptrSwap(",
+                    _ => "κσ.$ptrSwapN(",
+                };
+                let mut out = p.wrap(head, ", ");
+                out.append(v);
+                // (`swap_nonoverlapping(a, b, n)`: `n` places from each.)
+                if let Some(n) = args.get(2) {
+                    let n = self.emit_expr(n, None).0;
+                    out.push(", ").append(n);
+                }
+                out.push(format!(", {cell})"));
+                out
+            }
+            ["ptr", "write" | "write_volatile" | "write_unaligned"] => {
+                let p = self.emit_expr(args.first()?, None).0;
+                let a = args.get(1)?;
+                let (v, t) = self.emit_expr(a, None);
+                let v = self.by_value(a, v, &t);
+                let mut f = p.wrap("((", ")[0] = ");
+                f.append(v).push(", undefined)");
+                f
+            }
             ["Box", "into_raw"] if crate::typeck::ptr_cellable(&ty) => emit(self, 0).wrap("[", "]"),
+            // (A whole object: a pointer that compares and hashes by identity.)
+            ["Box", "into_raw"]
+                if matches!(&ty, Ty::Ptr { inner, .. } if !matches!(**inner, Ty::Param(_) | Ty::Unknown | Ty::Var(_))) =>
+            {
+                emit(self, 0).wrap("new κσ.ObjPtr(", ")")
+            }
+            ["Box", "from_raw"]
+                if args.first().and_then(|a| self.ty_of(a.syntax())).is_some_and(|t| {
+                    matches!(&t, Ty::Ptr { inner, .. } if !crate::typeck::ptr_cellable(inner) && !matches!(**inner, Ty::Param(_) | Ty::Unknown | Ty::Var(_)))
+                }) =>
+            {
+                let loc = self.location(c.syntax());
+                emit(self, 0).wrap("κσ.$deref(", &format!(", {loc:?})"))
+            }
             ["Box", "into_raw" | "from_raw" | "leak"] => emit(self, 0),
             ["mem", "transmute"] => {
                 let a = args.first()?;
@@ -1239,7 +1359,7 @@ fn flip_sign(k: IntKind) -> IntKind {
 }
 
 /// Why `mem::zeroed()` of a type has no value: the type whose all-zeros bits aren't valid.
-struct NoZero(String);
+pub(super) struct NoZero(String);
 
 impl Codegen<'_> {
     /// `mem::zeroed()`: JS for the all-zeros value of the call's type (from its turbofish, the
@@ -1247,6 +1367,26 @@ impl Codegen<'_> {
     /// pointers, and tuples, arrays and structs of those (an enum: its fieldless variant whose
     /// discriminant is 0). References, boxes, `String` / `Vec` and function pointers are never
     /// all zeros (rustc's `invalid_value` lint).
+    /// The value `write_bytes(p, b, n)` fills with, as a function: an all-zero `T`, or the byte
+    /// itself for a `u8` / `i8` buffer.
+    pub(super) fn write_bytes_value(&mut self, node: &SyntaxNode, elem: &Ty, byte: Option<&ast::Expr>) -> Frag {
+        if matches!(elem, Ty::Int(IntKind::U8 | IntKind::I8))
+            && let Some(b) = byte
+        {
+            let (f, _) = self.emit_expr(b, None);
+            let f = if matches!(elem, Ty::Int(IntKind::I8)) { f.wrap("((", ") << 24 >> 24)") } else { f };
+            return f.wrap("(($b) => () => $b)(", ")");
+        }
+        let z = match self.zero_of_ty(elem, 0) {
+            Ok(js) => js,
+            Err(_) => {
+                self.error(node, format!("the type `{}` does not permit zero-initialization", elem.describe()));
+                "undefined".into()
+            }
+        };
+        Frag::text(format!("() => {z}"))
+    }
+
     pub(super) fn emit_zeroed(&mut self, c: &ast::CallExpr, ty: &Ty) -> Frag {
         let start = self.off(c.syntax());
         // (Else the checked type written out, so a struct's array fields keep their lengths.)
@@ -1392,7 +1532,7 @@ impl Codegen<'_> {
     }
 
     /// The zero of a checked type (with no array lengths: those come from the written type).
-    fn zero_of_ty(&mut self, t: &Ty, depth: usize) -> Result<String, NoZero> {
+    pub(super) fn zero_of_ty(&mut self, t: &Ty, depth: usize) -> Result<String, NoZero> {
         let no = || NoZero(t.describe());
         if depth > 16 {
             return Err(no());

@@ -41,6 +41,8 @@ mod js;
 mod jsval;
 #[path = "typeck_mod.rs"]
 mod modules;
+#[path = "typeck_infinite.rs"]
+mod infinite;
 #[path = "typeck_ptr.rs"]
 mod ptr;
 #[path = "typeck_quote.rs"]
@@ -70,7 +72,7 @@ pub use modules::{
     module_path, path_attr, path_attr_in, pub_use_renames, qualified_key, relative_path, use_leaves,
 };
 pub use generic::subst as subst_params;
-pub use ptr::{Ptrs, cellable as ptr_cellable, is_ptr_type, transmute_name};
+pub use ptr::{PtrCast, Ptrs, cellable as ptr_cellable, is_ptr_type, ptr_method_alias, ref_of_value, transmute_name};
 pub use quote::QuoteTok;
 pub use res::{ctor_name, is_std_error, result_ctor_call, result_variant};
 
@@ -356,6 +358,8 @@ pub struct FnSig {
     /// Type parameters bounded `SliceIndex<[T]>` (no `Output = ..`), with `T`: a call's
     /// `I::Output` is `T` for an index and `[T]` for a range.
     pub slice_outputs: Vec<(String, Ty)>,
+    /// Each parameter's type as written (for array lengths, which `params` erases).
+    pub written_params: Vec<Option<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -476,6 +480,8 @@ impl<'a> Checker<'a> {
             ref_vecs: Default::default(),
             move_sites: Default::default(),
             trait_calls: Vec::new(),
+            field_accesses: Vec::new(),
+            written_refs: std::collections::HashSet::new(),
             io_writes: Default::default(),
             slot_item_calls: Default::default(),
             lock_results: Default::default(),
@@ -513,6 +519,8 @@ impl<'a> Checker<'a> {
             ret_item_slots: Default::default(),
             ret_tuple_slots: Default::default(),
             ret_tuple_slot: None,
+            ret_vec_slots: Default::default(),
+            ret_vec_slot: None,
             ret_slot_param: false,
             shared_slot_ok: false,
             slot_param_ok: false,
@@ -716,6 +724,10 @@ impl<'a> Checker<'a> {
                     tuple_slot_params,
                     vec_slot_params,
                     slice_outputs,
+                    written_params: f
+                        .param_list()
+                        .map(|pl| pl.params().map(|p| p.ty().map(|t| t.syntax().text().to_string())).collect())
+                        .unwrap_or_default(),
                 };
                 if self
                     .fns
@@ -777,9 +789,11 @@ pub fn check(
             c.check_fn(f);
         }
     }
+    c.check_infinite_types(file);
     c.check_impls(file);
     c.check_trait_defaults(file);
     c.check_trait_scopes(file, origin);
+    c.check_field_privacy(file, origin);
     c.check_twin_paths();
     let map: HashMap<(usize, usize), Ty> = c.raw.iter().map(|(k, t)| (*k, c.zonk(t))).collect();
     let float_set = |t: &Ty| -> bool {
@@ -1154,6 +1168,13 @@ struct Checker<'a> {
     move_sites: std::collections::HashSet<(usize, usize)>,
     /// Method calls a user trait's impl may answer (see `traitscope`).
     trait_calls: Vec<scope::TraitCall>,
+    /// `p.x` on a struct of an inline module (a mangled name), by the field name's range: for
+    /// `check_field_privacy`.
+    field_accesses: Vec<((usize, usize), String, String)>,
+    /// Bindings certainly holding a reference, by name range: a parameter written `&T` / `&mut T`,
+    /// `x` in `for x in v.iter()` / `for x in &mut v`. (`Local::reference` also marks bindings
+    /// that only behave like one.)
+    written_refs: std::collections::HashSet<(usize, usize)>,
     /// `write!` destinations that are `io::Write`rs (by their start).
     io_writes: std::collections::HashSet<usize>,
     /// See `Types::any_strs` / `any_checks`.
@@ -1208,6 +1229,11 @@ struct Checker<'a> {
     ret_tuple_slots: HashMap<String, slots::SlotShape>,
     /// The same for the function being checked: what its returned tuples keep as slots.
     ret_tuple_slot: Option<slots::SlotShape>,
+    /// Functions and methods (keyed as `ret_item_slots`) declared `-> Vec<(u8, &mut i32)>`:
+    /// where the items of the Vec they return hold slots.
+    ret_vec_slots: HashMap<String, slots::SlotShape>,
+    /// The same for the function being checked: what its returned Vec's items keep as slots.
+    ret_vec_slot: Option<slots::SlotShape>,
     /// The function being checked is declared `-> &mut T` / `-> Option<&mut T>` with `T` a type
     /// parameter (`ret_slot` is set): it returns a slot on every path (`keep_generic_ret`).
     ret_slot_param: bool,
@@ -1410,7 +1436,6 @@ fn is_unmodeled_std_type(name: &str) -> bool {
         "UnsafeCell"
             | "ManuallyDrop"
             | "MaybeUninit"
-            | "NonNull"
             | "PhantomPinned"
             | "Condvar"
             | "Barrier"
@@ -1653,6 +1678,11 @@ impl<'a> Checker<'a> {
             Ty::Entry(k, v) => Ty::Entry(Box::new(self.zonk(&k)), Box::new(self.zonk(&v))),
             Ty::RefCell(t) => Ty::RefCell(Box::new(self.zonk(&t))),
             Ty::MutRef(t) => Ty::MutRef(Box::new(self.zonk(&t))),
+            Ty::Ptr { mutable, nonnull, inner } => Ty::Ptr {
+                mutable,
+                nonnull,
+                inner: Box::new(self.zonk(&inner)),
+            },
             Ty::Adt(n, args) => Ty::Adt(n, args.iter().map(|a| self.zonk(a)).collect()),
             Ty::Dyn(n, args) => Ty::Dyn(n, args.iter().map(|a| self.zonk(a)).collect()),
             Ty::Result(t, e) => Ty::Result(Box::new(self.zonk(&t)), Box::new(self.zonk(&e))),
@@ -1688,6 +1718,7 @@ impl<'a> Checker<'a> {
             Ty::Map(k, v) => format!("HashMap<{}, {}>", self.describe(&k), self.describe(&v)),
             Ty::Entry(k, v) => format!("Entry<'_, {}, {}>", self.describe(&k), self.describe(&v)),
             Ty::RefCell(t) => format!("RefCell<{}>", self.describe(&t)),
+            ref p @ Ty::Ptr { ref inner, .. } => crate::ty::ptr_describe(p, &self.describe(inner)),
             Ty::Adt(n, args) if !args.is_empty() => format!(
                 "{n}<{}>",
                 args.iter()
@@ -1732,6 +1763,13 @@ impl<'a> Checker<'a> {
         }
         if let Ty::MutRef(y) = &b {
             return self.unify(&a, y);
+        }
+        // (A reference to an integer or float variable coerces to a pointer to it.)
+        if let (Ty::Ptr { inner, .. }, v @ Ty::Var(_)) | (v @ Ty::Var(_), Ty::Ptr { inner, .. }) = (&a, &b)
+            && matches!(self.var_kind(v), Some(VarKind::Int | VarKind::Float))
+        {
+            let (x, y) = (inner.clone(), v.clone());
+            return self.unify(&x, &y);
         }
         // `B::Item` where `B: Array<Item = A::Item>`: compare as `A::Item`.
         let (a, b) = (self.normalize_proj(a), self.normalize_proj(b));
@@ -1803,6 +1841,17 @@ impl<'a> Checker<'a> {
                     self.vars[*v as usize] = VarState::Bound(t.clone());
                 }
                 ok
+            }
+            // (`*mut T` coerces to `*const T`; a reference, erased to its referent, coerces to a
+            // pointer, so `let p: *mut i32 = &mut x;` and `f(&mut x)` for a `*mut i32` parameter
+            // check as the pointee.)
+            (Ty::Ptr { inner: x, .. }, Ty::Ptr { inner: y, .. }) => {
+                let (x, y) = (x.clone(), y.clone());
+                self.unify(&x, &y)
+            }
+            (Ty::Ptr { inner, .. }, other) | (other, Ty::Ptr { inner, .. }) => {
+                let (x, y) = (inner.clone(), other.clone());
+                self.unify(&x, &y)
             }
             (Ty::Vec(x), Ty::Vec(y))
             | (Ty::Future(x), Ty::Future(y))
@@ -2102,7 +2151,10 @@ impl<'a> Checker<'a> {
     fn lower_type(&mut self, t: &ast::Type) -> Ty {
         match t {
             ast::Type::RefType(r) => r.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
-            ast::Type::PtrType(r) => r.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
+            ast::Type::PtrType(r) => Ty::ptr(
+                r.mut_token().is_some(),
+                r.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
+            ),
             ast::Type::ParenType(p) => p.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
             // `for<'a> fn(&'a [u8]) -> &'a u8`: lifetimes are erased, so the pointer type itself.
             ast::Type::ForType(f) => f.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown),
@@ -2472,6 +2524,25 @@ impl<'a> Checker<'a> {
                         _ => self.fresh(VarKind::General),
                     };
                     return Ty::Option(Box::new(inner));
+                }
+                // `NonNull<T>`: a raw pointer that isn't null, so `Option<NonNull<T>>` is null or the
+                // pointer.
+                if name == "NonNull" && !self.adts.defs.contains_key(&name) {
+                    let arg = seg
+                        .clone()
+                        .and_then(|s| s.generic_arg_list())
+                        .and_then(|l| l.generic_args().next());
+                    let inner = match arg {
+                        Some(ast::GenericArg::TypeArg(ta)) => {
+                            ta.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown)
+                        }
+                        _ => self.fresh(VarKind::General),
+                    };
+                    return Ty::Ptr {
+                        mutable: true,
+                        nonnull: true,
+                        inner: Box::new(inner),
+                    };
                 }
                 if matches!(name.as_str(), "Box" | "Rc" | "Arc")
                     || (name == "Pin" && !self.adts.defs.contains_key(&name))
@@ -3075,6 +3146,8 @@ impl<'a> Checker<'a> {
             Some(t @ ast::Type::TupleType(_)) => self.ret_tuple_slot_shape(&t),
             _ => None,
         };
+        // `-> Vec<(u8, &mut i32)>`: the returned Vec's items hold slots.
+        self.ret_vec_slot = f.ret_type().and_then(|r| r.ty()).and_then(|t| self.written_slot_shape(&t));
         self.ret_slot_param = self.ret_slot.is_some_and(|opt| {
             let r = match self.zonk(&ret) {
                 Ty::Option(i) if opt => *i,
@@ -3133,6 +3206,10 @@ impl<'a> Checker<'a> {
                     if p.ty().is_some_and(|t| is_ptr_type(&t)) {
                         let r = self.range(n.syntax());
                         self.ptrs.locals.insert(r);
+                    }
+                    if ip.ref_token().is_none() && matches!(p.ty(), Some(ast::Type::RefType(_))) {
+                        let r = self.range(n.syntax());
+                        self.written_refs.insert(r);
                     }
                     if self.copy_array(p.ty().as_ref(), None, &ty) {
                         let r = self.range(n.syntax());
@@ -3513,6 +3590,12 @@ impl<'a> Checker<'a> {
         {
             self.keep_ret_tuple(&tail, &shape);
         }
+        if let Some(shape) = self.ret_vec_slot.clone()
+            && b.syntax().parent().is_some_and(|p| ast::Fn::can_cast(p.kind()))
+            && let Some(tail) = list.tail_expr()
+        {
+            self.keep_ret_vec(&tail, &shape);
+        }
         self.scopes.pop();
         self.record(b.syntax(), ty)
     }
@@ -3724,6 +3807,15 @@ impl<'a> Checker<'a> {
             let Some(name) = ip.name() else { return };
             let deferred = l.initializer().is_none();
             self.note_slot_let(&name, l.initializer().as_ref());
+            // `let mut found: Option<(usize, &mut i32)> = None;`: `None` or a tuple of slots.
+            if let Some(t) = l.ty()
+                && let Some(s) = self.written_opt_tuple_shape(&t)
+            {
+                if let Some(i) = l.initializer().as_ref().and_then(slots::some_inner) {
+                    self.keep_slot_shape(&i, &s);
+                }
+                self.slot_options.insert(name.text().to_string(), s);
+            }
             if l.initializer().is_some_and(|i| self.lock_call(&i)) {
                 self.lock_results.insert(name.text().to_string());
             } else {
@@ -4075,6 +4167,10 @@ impl<'a> Checker<'a> {
 
     fn mut_ref_call(&self, e: &ast::Expr) -> bool {
         (match ptr::unsafe_tail(e) {
+            // `slice::from_raw_parts_mut(p, n)`: a `&mut [T]`.
+            ast::Expr::CallExpr(c) if c.expr().is_some_and(|f| {
+                f.syntax().text().to_string().ends_with("from_raw_parts_mut")
+            }) => true,
             ast::Expr::RefExpr(r) => r.mut_token().is_some(),
             ast::Expr::MethodCallExpr(m) => {
                 m.name_ref().is_some_and(|n| {
@@ -5543,6 +5639,23 @@ impl<'a> Checker<'a> {
     /// Infer `e` and require it to have type `expected`.
     fn check(&mut self, e: &ast::Expr, expected: &Ty) -> Ty {
         let t = self.infer(e, Some(expected));
+        // `v.push(&mut x)` into a `Vec<*mut i32>`, `(p, n)` of a `(*mut u8, usize)`: a pointer to a
+        // number, string, bool or Option made here is its cell.
+        if let Ty::Ptr { inner, .. } = self.shallow(expected)
+            && self.cellable(&inner)
+            && matches!(ptr::unsafe_tail(e), ast::Expr::RefExpr(_) | ast::Expr::CastExpr(_))
+            && e.syntax().parent().is_some_and(|p| {
+                ast::ArrayExpr::can_cast(p.kind())
+                    || ast::TupleExpr::can_cast(p.kind())
+                    || ast::ArgList::cast(p)
+                        .and_then(|l| l.syntax().parent())
+                        .is_some_and(|c| {
+                            ast::MethodCallExpr::can_cast(c.kind()) || ast::CallExpr::can_cast(c.kind())
+                        })
+            })
+        {
+            self.ptr_cell(e);
+        }
         // `&player` where a `&Person` is expected: an NS interface it extends.
         if self.iface_coerces(&t, expected) {
             return expected.clone();
@@ -5836,24 +5949,45 @@ impl<'a> Checker<'a> {
                         && local_ref != Some(true)
                         && (local_ref == Some(false)
                             || !matches!(self.shallow(&to), Ty::Int(_) | Ty::IntLit | Ty::Var(_)));
+                    // (`&place as *const T`, `r as *const T` of a reference `r`: the reference, erased to
+                    // its referent, so the referent is what the pointer points at.)
+                    let referent = matches!(ptr::unsafe_tail(&inner), ast::Expr::RefExpr(_))
+                        || (local_ref == Some(true) && !self.is_ptr(&inner));
+                    let to_cmp = if referent {
+                        self.shallow(&to).pointee().clone()
+                    } else {
+                        to.clone()
+                    };
                     if matches!(strip_parens(&inner), ast::Expr::Literal(_)) || int {
                         self.error(
                             c.syntax(),
                             "casting an integer to a raw pointer isn't supported: values have no memory addresses",
                         );
-                    } else if (!self.could_be(&t, &to)
-                        || matches!((self.shallow(&t), self.shallow(&to)), (Ty::Param(a), Ty::Param(b)) if a != b))
+                    } else if (!self.could_be(&t, &to_cmp)
+                        || matches!((self.shallow(&t), self.shallow(&to_cmp)), (Ty::Param(a), Ty::Param(b)) if a != b))
                         && !matches!(self.shallow(&to), Ty::Dyn(_, _))
+                        && !(!referent
+                            && matches!(self.shallow(&t), Ty::Ptr { .. })
+                            && {
+                                let (f, z) = (self.shallow(&t).pointee().clone(), self.shallow(&to).pointee().clone());
+                                let kind = self.ptr_cast(&f, &z);
+                                let ok = !matches!(kind, PtrCast::Layout | PtrCast::Same);
+                                if ok {
+                                    let r = self.range(c.syntax());
+                                    self.ptrs.casts.insert(r, kind);
+                                }
+                                ok
+                            })
                     {
                         // `s as *const str as *const Name`, `self as *const Self as *const u8`.
                         let msg = format!(
                             "casting a pointer to `{}` to a pointer to `{}` isn't supported: values have no memory layout to reinterpret",
-                            self.describe(&t),
-                            self.describe(&to)
+                            self.describe(self.shallow(&t).pointee()),
+                            self.describe(self.shallow(&to).pointee())
                         );
                         self.error(c.syntax(), msg);
-                    } else {
-                        self.expect(inner.syntax(), &t, &to);
+                    } else if !self.ptrs.casts.contains_key(&self.range(c.syntax())) {
+                        self.expect(inner.syntax(), &t, &to_cmp);
                     }
                 }
                 to
@@ -5889,9 +6023,8 @@ impl<'a> Checker<'a> {
             ast::Expr::CallExpr(c)
                 if result_ctor_call(c).is_some()
                     && !ctor_name(c).is_some_and(|n| {
-                        self.lookup(n).is_some()
-                            || (self.fns.contains_key(n)
-                                && crate::stdtime::user_ctor_fn_at(self.src, c.syntax()))
+                        (self.lookup(n).is_some() || self.fns.contains_key(n))
+                            && crate::stdtime::user_ctor_fn_at(self.src, c.syntax())
                     }) =>
             {
                 self.result_ctor(c, result_ctor_call(c).unwrap(), expected)
@@ -6016,6 +6149,12 @@ impl<'a> Checker<'a> {
                     Ty::Extern(name) => self.extern_field(f, &name),
                     Ty::Adt(name, targs) => {
                         let field = f.name_ref().map(|n| n.text().to_string());
+                        if name.contains("__")
+                            && let (Some(n), Some(field)) = (f.name_ref(), &field)
+                        {
+                            let r = self.range(n.syntax());
+                            self.field_accesses.push((r, name.clone(), field.clone()));
+                        }
                         if let Some(field) = field
                             && self.array_fields.contains(&(name.clone(), field))
                         {
@@ -6274,6 +6413,9 @@ impl<'a> Checker<'a> {
                         if let Some(shape) = self.ret_tuple_slot.clone() {
                             self.keep_ret_tuple(&v, &shape);
                         }
+                        if let Some(shape) = self.ret_vec_slot.clone() {
+                            self.keep_ret_vec(&v, &shape);
+                        }
                     }
                     None if !self.unify(&Ty::Unit, &ret) => {
                         let msg = format!(
@@ -6379,6 +6521,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `p`, a pointer local, is used as its place: `*p`, a method receiver (the pointer
+    /// methods take the cell), the target of `p = ..`, or `&p`.
+    fn ptr_place_use(&self, p: &ast::PathExpr) -> bool {
+        let mut node = p.syntax().clone();
+        while let Some(parent) = node.parent() {
+            if ast::ParenExpr::can_cast(parent.kind()) {
+                node = parent;
+                continue;
+            }
+            if let Some(pe) = ast::PrefixExpr::cast(parent.clone()) {
+                return pe.op_kind() == Some(UnaryOp::Deref);
+            }
+            if let Some(m) = ast::MethodCallExpr::cast(parent.clone()) {
+                return m.receiver().is_some_and(|r| r.syntax() == &node);
+            }
+            if let Some(b) = ast::BinExpr::cast(parent.clone()) {
+                return matches!(b.op_kind(), Some(BinaryOp::Assignment { .. }))
+                    && b.lhs().is_some_and(|l| l.syntax() == &node);
+            }
+            return ast::RefExpr::can_cast(parent.kind()) || ast::FieldExpr::can_cast(parent.kind());
+        }
+        false
+    }
+
     fn path(&mut self, p: &ast::PathExpr) -> Ty {
         let Some(path) = p.path() else {
             return Ty::Unknown;
@@ -6394,6 +6560,17 @@ impl<'a> Checker<'a> {
                 if local.reference == Some(true) && matches!(self.shallow(&local.ty), Ty::Vec(_)) {
                     let r = self.range(p.syntax());
                     self.slice_ref_muts.insert(r);
+                }
+                // A pointer to a number, string, bool or Option held in a local holds its cell, and a
+                // read of it is the place (`*p`); anywhere else (`Some(p)`, `NonNull::new(p)`,
+                // `v.push(p)`, `p == q`) it is the pointer: the cell itself.
+                if let Some(d) = local.decl
+                    && (self.ptrs.cells.contains(&d)
+                        || self.ptrs.locals.contains(&d) && self.cellable(&local.ty))
+                    && !self.ptr_place_use(p)
+                {
+                    let r = self.range(p.syntax());
+                    self.cell_args.insert(r);
                 }
                 return local.ty;
             }
@@ -6652,6 +6829,34 @@ impl<'a> Checker<'a> {
         };
         let t = self.infer(&inner, expected);
         let resolved = self.shallow(&t);
+        // `*p` of a raw pointer: the pointee (raw pointers never auto-deref).
+        if p.op_kind() == Some(UnaryOp::Deref)
+            && let Ty::Ptr { inner: pointee, .. } = &resolved
+        {
+            // (`*p` of a `p: &*mut i32` binding strips the reference: still the pointer.)
+            let ref_to_ptr = match strip_parens(&inner) {
+                ast::Expr::PathExpr(pe) => pe
+                    .path()
+                    .and_then(|x| x.as_single_name_ref())
+                    .and_then(|n| self.lookup(n.text().as_ref()))
+                    .is_some_and(|l| {
+                        l.reference.is_some()
+                            && !l.decl.is_some_and(|d| {
+                                self.ptrs.locals.contains(&d) || self.ptrs.typed_locals.contains(&d)
+                            })
+                    }),
+                _ => false,
+            };
+            if ref_to_ptr {
+                return t;
+            }
+            if self.cellable(pointee) && !self.is_ptr_syntax(&inner) {
+                let r = self.range(p.syntax());
+                self.ptrs.typed_derefs.insert(r);
+                self.ptr_cell(&inner);
+            }
+            return (**pointee).clone();
+        }
         if let (Ty::Adt(n, _), Some(op @ (UnaryOp::Neg | UnaryOp::Not))) = (&resolved, p.op_kind())
         {
             return self.unary_overload(p.syntax(), op == UnaryOp::Neg, n, &t);
@@ -6956,6 +7161,19 @@ impl<'a> Checker<'a> {
             && pe.op_kind() == Some(UnaryOp::Deref)
             && pe.expr().is_some_and(|x| self.is_ptr(&x))
         {
+            // (Not through a `*const`, unless `*q` is only read here.)
+            if let Some(x) = pe.expr()
+                && let Some(Ty::Ptr { mutable: false, .. }) =
+                    self.raw.get(&self.range(x.syntax())).map(|t| self.shallow(t))
+                && Self::assigned_place(e)
+            {
+                let place = strip_parens(e).syntax().text().to_string();
+                let base = x.syntax().text().to_string();
+                self.error(
+                    e.syntax(),
+                    format!("cannot assign to `{place}`, which is behind a `*const` pointer (`{base}` is a `*const` pointer, so it cannot be written to)"),
+                );
+            }
             return;
         }
         // `*w.n += 1` with `n: &mut i32`, `*s.at(i) = 0`: a write through the reference.
@@ -7075,6 +7293,33 @@ impl<'a> Checker<'a> {
                 let through = Self::place_root(&lhs).is_some_and(|(_, t)| t);
                 // (The place first: `*w.n += 1` is checked by what `w.n` is.)
                 let lt = self.infer(&lhs, None);
+                // `x += 1` with `x: &mut i32` (`for x in v.iter_mut()`): the reference itself
+                // has no `+=` (rustc's E0368; `*x += 1` is meant).
+                if op.is_some()
+                    && let ast::Expr::PathExpr(p) = strip_parens(&lhs)
+                    && let Some(n) = p.path().and_then(|p| p.as_single_name_ref())
+                    && let Some(m) = self
+                        .lookup(n.text().as_ref())
+                        .filter(|l| l.decl.is_some_and(|d| self.written_refs.contains(&d)))
+                        .and_then(|l| l.reference)
+                    && (self.is_integer(&lt)
+                        || matches!(self.shallow(&lt), Ty::Float { .. } | Ty::Str | Ty::Bool)
+                        || self.var_kind(&lt) == Some(VarKind::Float))
+                    && self.shallow(&lt) != Ty::Unknown
+                {
+                    self.infer(&rhs, None);
+                    let sym = b.op_token().map(|t| t.text().to_string()).unwrap_or_default();
+                    let ty = match self.shallow(&lt) {
+                        Ty::Str => "String".to_string(),
+                        _ => self.describe(&lt),
+                    };
+                    let r = if m { "&mut " } else { "&" };
+                    self.error(
+                        b.syntax(),
+                        format!("binary assignment operation `{sym}` cannot be applied to type `{r}{ty}` (dereference it: `*{} {sym} ..`)", n.text()),
+                    );
+                    return Ty::Unit;
+                }
                 self.check_mutable(
                     &lhs,
                     if through {
@@ -7111,6 +7356,16 @@ impl<'a> Checker<'a> {
                         {
                             self.keep_slot_shape(&rhs, &s);
                         }
+                        // `found = Some((i, r));` with `found: Option<(usize, &mut i32)>`
+                        // holding `None` or a tuple of slots: the tuple's `&mut`s are kept.
+                        if let ast::Expr::PathExpr(p) = strip_parens(&lhs)
+                            && let Some(n) = p.path().and_then(|p| p.as_single_name_ref())
+                            && let Some(s) =
+                                self.slot_options.get(&*n.text()).cloned()
+                            && let Some(inner) = slots::some_inner(&rhs)
+                        {
+                            self.keep_slot_shape(&inner, &s);
+                        }
                     }
                 }
                 // `r = &mut other;` / `r = s.at(1);` with `r` a `&mut i32` local: rebind its
@@ -7132,6 +7387,50 @@ impl<'a> Checker<'a> {
                 // `p == end` / `p < end` of raw pointers: where they point, not what.
                 if self.is_ptr(&lhs) && self.is_ptr(&rhs) {
                     self.ptr_cmp(b, &lhs, &rhs, &lt);
+                    return Ty::Bool;
+                }
+                // `x == 1` with `x: &i32` (`for x in v.iter()`): no `PartialEq<{integer}>` for a
+                // reference (rustc's E0277; `*x == 1` is meant).
+                let lit = |e: &ast::Expr| match strip_parens(e) {
+                    ast::Expr::Literal(l) => matches!(
+                        l.kind(),
+                        LiteralKind::IntNumber(_)
+                            | LiteralKind::FloatNumber(_)
+                            | LiteralKind::Char(_)
+                            | LiteralKind::Bool(_)
+                    ),
+                    ast::Expr::PrefixExpr(p) => {
+                        p.op_kind() == Some(UnaryOp::Neg)
+                            && matches!(p.expr().map(|x| strip_parens(&x)), Some(ast::Expr::Literal(_)))
+                    }
+                    _ => false,
+                };
+                let ref_local = |c: &Self, e: &ast::Expr| match strip_parens(e) {
+                    ast::Expr::PathExpr(p) => p
+                        .path()
+                        .and_then(|p| p.as_single_name_ref())
+                        .and_then(|n| c.lookup(n.text().as_ref()))
+                        .filter(|l| l.decl.is_some_and(|d| c.written_refs.contains(&d)))
+                        .and_then(|l| l.reference),
+                    _ => None,
+                };
+                let prim = |c: &Self, t: &Ty| {
+                    c.is_integer(t) && c.shallow(t) != Ty::Unknown
+                        || matches!(c.shallow(t), Ty::Float { .. } | Ty::Char | Ty::Bool)
+                        || c.var_kind(t) == Some(VarKind::Float)
+                };
+                let refs = (ref_local(self, &lhs), ref_local(self, &rhs));
+                if prim(self, &lt)
+                    && let Some((m, lhs_ref)) = match refs {
+                        (Some(m), None) if lit(&rhs) => Some((m, true)),
+                        (None, Some(m)) if lit(&lhs) => Some((m, false)),
+                        _ => None,
+                    }
+                {
+                    let r = if m { "&mut " } else { "&" };
+                    let (l, rr) = (self.describe(&lt), self.describe(&rt));
+                    let (l, rr) = if lhs_ref { (format!("{r}{l}"), rr) } else { (l, format!("{r}{rr}")) };
+                    self.error(b.syntax(), format!("can't compare `{l}` with `{rr}`"));
                     return Ty::Bool;
                 }
                 // `*"a" < b` / `b > *"a"` with `impl PartialOrd<Bytes> for str` / `impl PartialOrd<str>
@@ -7401,6 +7700,7 @@ impl<'a> Checker<'a> {
             }
             self.check(a, p);
         }
+        self.finish_slot_args(args, &[]);
     }
 
     fn call(&mut self, c: &ast::CallExpr, expected: Option<&Ty>) -> Ty {
@@ -8519,6 +8819,7 @@ impl<'a> Checker<'a> {
     /// Values JS can't point at: they need a cell to be shared through `&mut`.
     pub(super) fn cellable(&self, t: &Ty) -> bool {
         match self.zonk(t) {
+            Ty::Ptr { inner, .. } => self.cellable(&inner),
             Ty::Int(_)
             | Ty::IntLit
             | Ty::Float { .. }
@@ -8856,6 +9157,33 @@ impl<'a> Checker<'a> {
         {
             return t;
         }
+        // A method of a raw pointer held anywhere (a Vec element, an Option, a closure
+        // parameter): the pointer's own methods, never the pointee's.
+        if let Ty::Ptr { .. } = self.shallow(&rt) {
+            if let Some(t) = self.ptr_method_on(m, &recv, &method, &args, rt.clone()) {
+                return t;
+            }
+            match method.as_str() {
+                "clone" => return rt,
+                "eq" | "ne" => {
+                    for a in &args {
+                        self.check(a, &rt);
+                    }
+                    return Ty::Bool;
+                }
+                _ => {
+                    let msg = format!(
+                        "no method named `{method}` found for raw pointer `{}` in the current scope",
+                        self.describe(&rt)
+                    );
+                    self.error(m.syntax(), msg);
+                    for a in &args {
+                        self.infer(a, None);
+                    }
+                    return Ty::Unknown;
+                }
+            }
+        }
         // (`where Meters: Scale<R>`: the trait's method with the clause's arguments.)
         let shallow = self.shallow(&rt);
         if let Some(t) = self.where_self_method(m, &recv, &shallow, &method, &args) {
@@ -9022,6 +9350,7 @@ impl<'a> Checker<'a> {
                 }
                 self.check(a, p);
             }
+            self.finish_slot_args(&args, &[]);
             self.record_ext(m.syntax(), key);
             self.note_trait_call(m, key, &method, &rt);
             return if sig.is_async {
@@ -9473,6 +9802,19 @@ impl<'a> Checker<'a> {
                 "as_bytes" | "into_bytes" => {
                     sig(self, &[], Ty::Vec(Box::new(Ty::Int(IntKind::U8))))
                 }
+                // `s.as_ptr()`: a read-only pointer into the string's UTF-8 bytes.
+                "as_ptr" => {
+                    let r = self.range(m.syntax());
+                    self.ptrs.str_ptrs.insert(r);
+                    sig(self, &[], Ty::ptr(false, Ty::Int(IntKind::U8)))
+                }
+                "as_mut_ptr" => {
+                    self.error(
+                        m.syntax(),
+                        "`as_mut_ptr` on a string isn't supported: JS strings can't be changed in place (build a new `String`)",
+                    );
+                    Ty::Unknown
+                }
                 "push_str" => {
                     self.check_mutable(&recv, Mutation::Borrow);
                     let t = sig(self, &[Ty::Str], Ty::Unit);
@@ -9552,6 +9894,7 @@ impl<'a> Checker<'a> {
                         | "sort_unstable"
                         | "clear"
                         | "truncate"
+                        | "set_len"
                         | "extend_from_slice"
                         | "iter_mut"
                 );
@@ -9592,6 +9935,8 @@ impl<'a> Checker<'a> {
                     "remove" => sig(self, &[USIZE], elem),
                     "swap" => sig(self, &[USIZE, USIZE], Ty::Unit),
                     "truncate" => sig(self, &[USIZE], Ty::Unit),
+                    // (Unsafe: elements past the old length were written through a pointer.)
+                    "set_len" => sig(self, &[USIZE], Ty::Unit),
                     "reverse" | "clear" => sig(self, &[], Ty::Unit),
                     "sort" | "sort_unstable" => {
                         if self.zonk(&elem).contains_float()
@@ -10346,7 +10691,42 @@ impl<'a> Checker<'a> {
                 let t = self.infer(&ast::Expr::IfExpr(ei.clone()), Some(&then_ty));
                 (t, ei.syntax().clone())
             }
-            None => return Ty::Unit,
+            None => {
+                // `let x = if c { 1 };`: with no `else` the branch must be `()` (E0317;
+                // as a statement or a function's `()` tail, rustc's E0308 instead).
+                let t = self.shallow(&then_ty);
+                let valued = matches!(
+                    t,
+                    Ty::Int(_)
+                        | Ty::IntLit
+                        | Ty::Float { .. }
+                        | Ty::Bool
+                        | Ty::Char
+                        | Ty::Str
+                        | Ty::Vec(_)
+                        | Ty::Option(_)
+                        | Ty::Tuple(_)
+                        | Ty::Result(..)
+                        | Ty::Map(..)
+                        | Ty::Set(_)
+                ) || matches!(self.var_kind(&t), Some(VarKind::Int | VarKind::Float));
+                if valued {
+                    let found = self.describe(&then_ty);
+                    let at = i.then_branch().map_or(i.syntax().clone(), |b| b.syntax().clone());
+                    let stmt = i.syntax().parent().is_some_and(|p| ast::ExprStmt::can_cast(p.kind()));
+                    if stmt || expected.is_some_and(|e| self.shallow(e) == Ty::Unit) {
+                        self.error(&at, format!("mismatched types: expected `()`, found `{found}`"));
+                    } else {
+                        self.error(
+                            i.syntax(),
+                            format!("`if` may be missing an `else` clause: expected `{found}`, found `()`"),
+                        );
+                    }
+                    // (No second error for an enclosing `if`'s branches.)
+                    return Ty::Unknown;
+                }
+                return Ty::Unit;
+            }
         };
         if !self.unify(&then_ty, &else_ty) {
             let msg = format!(
@@ -10436,7 +10816,17 @@ impl<'a> Checker<'a> {
                         (self.iter_elem(&p).unwrap_or(Ty::Unknown), None)
                     }
                     other_ty => {
-                        let msg = format!("`{}` is not an iterator", self.describe(&other_ty));
+                        // (A string is `String` or `&str` as written: `for c in s` with `s = "ab"`.)
+                        let name = match other {
+                            _ if self.shallow(&other_ty) != Ty::Str => self.describe(&other_ty),
+                            ast::Expr::RefExpr(r) => match r.expr() {
+                                Some(x) if self.borrowed_str(&x) => "&&str".into(),
+                                _ => "&String".into(),
+                            },
+                            _ if self.borrowed_str(other) => "&str".into(),
+                            _ => self.describe(&other_ty),
+                        };
+                        let msg = format!("`{name}` is not an iterator");
                         self.error(iterable.syntax(), msg);
                         (Ty::Unknown, None)
                     }
@@ -10461,6 +10851,30 @@ impl<'a> Checker<'a> {
                 for local in scope.values_mut() {
                     local.reference = reference;
                 }
+            }
+            // (`x` of `for x in v.iter()` / `for x in &v` is certainly a reference; `&x` isn't.)
+            if reference.is_some()
+                && let ast::Pat::IdentPat(ip) = &pat
+                && ip.ref_token().is_none()
+                && ip.pat().is_none()
+                && let Some(n) = ip.name()
+                && let Some(coll) = match strip_parens(&iterable) {
+                    ast::Expr::RefExpr(r) => r.expr(),
+                    ast::Expr::MethodCallExpr(m)
+                        if m.name_ref()
+                            .is_some_and(|n| matches!(n.text().as_ref(), "iter" | "iter_mut")) =>
+                    {
+                        m.receiver()
+                    }
+                    _ => None,
+                }
+                // (Of a std collection: `&mut it` of your iterator yields its items.)
+                && self.raw.get(&self.range(coll.syntax())).is_some_and(|t| {
+                    matches!(self.zonk(t), Ty::Vec(_) | Ty::Set(_) | Ty::Map(..) | Ty::Coll(..))
+                })
+            {
+                let r = self.range(n.syntax());
+                self.written_refs.insert(r);
             }
             // `for (a, b) in xs.iter().zip(ys.iter_mut())` / `.zip(dst.chunks_mut(n))`: each side
             // of the pair is its own kind of reference.
@@ -12458,6 +12872,7 @@ impl Checker<'_> {
             }
             self.check(a, p);
         }
+        self.finish_slot_args(rest, &[]);
         if !receiver && anchor_ty.is_some() {
             self.note_ext_static_dicts(c, &self_ty, &method);
         }
@@ -13565,15 +13980,12 @@ fn const_int(e: &ast::Expr) -> Option<i128> {
 
 /// The first struct or enum in a type (`Vec<P>` → `P`).
 fn first_adt_of(t: &Ty) -> Option<String> {
-    let mut found = None;
-    t.walk(&mut |x| {
-        if let Ty::Adt(n, _) = x
-            && found.is_none()
-        {
-            found = Some(n.clone());
-        }
-    });
-    found
+    // (Not behind a raw pointer, which compares and hashes by address.)
+    match t {
+        Ty::Adt(n, _) => Some(n.clone()),
+        Ty::Ptr { .. } => None,
+        _ => t.inner_types().iter().find_map(first_adt_of),
+    }
 }
 
 impl Checker<'_> {

@@ -8,7 +8,7 @@
 //! The lowering errs toward silence: an expression whose borrows it can't follow produces an
 //! owned temporary holding no references, so no later check can fire on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ra_ap_syntax::{
     AstNode, SyntaxNode, T, ast,
@@ -97,6 +97,9 @@ pub struct Lower<'e, 'a> {
     depth: usize,
     /// The function is past the block budget: its check is skipped.
     too_big: bool,
+    /// Locals declared with a raw pointer type (`p: *mut i32`): `*p` is what it points at,
+    /// which `p` doesn't own (`&mut *p` can be returned).
+    ptr_locals: HashSet<Local>,
 }
 
 const MAX_BLOCKS: usize = 4000;
@@ -135,6 +138,7 @@ impl<'e, 'a> Lower<'e, 'a> {
             imported: HashMap::new(),
             depth: 0,
             too_big: false,
+            ptr_locals: HashSet::new(),
         }
     }
 
@@ -543,7 +547,10 @@ impl<'e, 'a> Lower<'e, 'a> {
                 match &pat {
                     ast::Pat::IdentPat(ip) if ip.at_token().is_none() => {
                         let name = ip.name().map(|n| n.text().to_string()).unwrap_or_default();
-                        lw.declare(&name, rty, span);
+                        let l = lw.declare(&name, rty, span);
+                        if p.ty().is_some_and(|t| crate::typeck::is_ptr_type(&t)) {
+                            lw.ptr_locals.insert(l);
+                        }
                     }
                     _ => {
                         let l = lw.declare("", rty.clone(), span);
@@ -690,6 +697,11 @@ impl<'e, 'a> Lower<'e, 'a> {
             let op = init.as_ref().map(|i| self.operand(i));
             let nspan = ip.name().map(|n| self.span(n.syntax())).unwrap_or(span);
             let local = self.declare(&name, rty, nspan);
+            if l.ty().is_some_and(|t| crate::typeck::is_ptr_type(&t))
+                || l.initializer().is_some_and(|e| raw_pointer_call(&e))
+            {
+                self.ptr_locals.insert(local);
+            }
             if let Some(op) = op {
                 self.emit(StmtKind::Assign(Place::local(local), Rvalue::Use(op)), span);
             }
@@ -1300,12 +1312,20 @@ impl<'e, 'a> Lower<'e, 'a> {
                     },
                     // `*cell.get()` / `*v.as_mut_ptr()`: what a fresh raw pointer points at, which
                     // the temporary pointer doesn't own (`&mut *cell.get()` can be returned).
-                    other if !ex.is_place && raw_pointer_call(&inner) => Ex {
+                    // `*p` with `p: *mut i32`: likewise.
+                    other
+                        if (!ex.is_place && raw_pointer_call(&inner))
+                            || (ex.is_place
+                                && ex.place.proj.is_empty()
+                                && self.ptr_locals.contains(&ex.place.local)) =>
+                    {
+                        Ex {
                         place: ex.place.deref(),
                         rty: other,
                         span,
                         is_place: true,
-                    },
+                    }
+                    }
                     // `*boxed`, `*wrapper` (a `Deref` impl), `*ptr`: the value itself.
                     other => Ex {
                         place: ex.place,

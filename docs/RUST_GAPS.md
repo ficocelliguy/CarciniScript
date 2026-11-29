@@ -124,11 +124,24 @@ Compile errors in code a script could plausibly contain:
 
 ## Silent differences in common code
 
+- **A non-`Copy` value duplicated through a raw pointer shares its insides.** `p.read()`,
+  `ptr::read`, `ptr::copy` and `copy_nonoverlapping` of a struct that holds a `Vec`, `String`,
+  `Box` or collection give the same object, or a shallow copy whose fields are the same objects,
+  so using the copy and the original independently (Rust: undefined behavior unless one is
+  forgotten) shows each one's changes through the other. See "Raw pointers".
 - **A tuple holding a `&mut` to a number, string or bool holds a slot only where it's built or
   received in sight**: a `let` of a tuple literal (`let t = (1, &mut x);`) or with a written
   tuple type, a parameter written `(usize, &mut i32)` / `&mut (usize, &mut i32)`, and what
   those are bound to or borrowed into (`let (i, r) = t;`, `let u = &t;`), and what your own
-  function or method declared `-> (u8, &mut i32)` returns. Items of a local
+  function or method declared `-> (u8, &mut i32)` returns. So do the items of the Vec your
+  function or method declared `-> Vec<(u8, &mut i32)>` returns (a literal's `&mut`s, or a Vec
+  of slots it built; any other Vec it returns is wrapped as copies), bound to a local, passed to
+  a `Vec<(u8, &mut i32)>` parameter or looped over. So do `let o = Some((1, &mut x));`, a
+  `let` of an `if` / `match` whose branches are such literals, what a generic function declared
+  `-> (u8, T)` builds from a `&mut x` given as its `T`, a local written `Option<(usize, &mut
+  i32)>` (or `Option<&mut i32>`) assigned `Some(..)` in a loop over `v.iter_mut()`, whose items
+  are then slots, and `v.iter_mut().map(|x| (k, x)).collect()` into a written `Vec<(K, &mut
+  i32)>`. Items of a local
   `Vec<(u8, &mut i32)>` (written so, or a `vec![(1, &mut x)]` literal) keep theirs too, indexed
   (`*v[0].1 += 1`), looped over, pushed or inserted, or taken out (`v.pop()`, `v.remove(i)`,
   `v.swap_remove(i)`, `v.into_iter().next()`), and so do those of a struct field written
@@ -144,31 +157,37 @@ Compile errors in code a script could plausibly contain:
   (`fn f(g: G<(u8, &mut i32)>)`) it's a compile error that asks for `mut`. A parameter of
   your function or method written `Vec<(u8, &mut i32)>`, `&mut Vec<&mut i32>`, `&[(u8, &mut
   i32)]`, `[&mut i32; 2]` or `Vec<&mut (u8, &mut i32)>` holds slots too (given a literal or a
-  Vec of slots; a plain Vec, such as one your function returns, is wrapped as copies). A trait
+  Vec of slots; any other Vec is wrapped as copies). A trait
   impl's method takes them where your trait's declaration writes the same type; an impl of a
   std or bundled trait's method holds copies, so writes through its items don't reach `x`.
 - **`v.try_into()` from a slice or `Vec` to an array checks the length only where the code
   around it writes one**: a `let` annotation (`let a: [u8; 4] = ..` / `Result<[u8; 4], _>`),
-  a parameter of one of the file's functions, the function's return type, a field of one of
-  the file's structs or enum variants (`S { a: v.try_into()? }`, `T(v.try_into()?)`,
-  `v.try_into().map(|a| S { a })`, `Ok(a) => S { a }`), or `u32::from_le_bytes(..)` and the
-  like, through `?`, `.unwrap()`, `.expect(..)`, `.ok()` and `.map_err(..)`, or the local it's
-  assigned to (`a = s.try_into()?`, or `Ok(b) => a = b` in a `match` / `if let` / `while let`,
-  with `let mut a: [u8; 4]`), with the length a literal or a `const` of the file. Elsewhere (a
-  field of a generic struct, a function from another file) array lengths aren't in the types,
-  and the conversion is `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)` always
-  checks.
+  a parameter of one of the file's functions or of a `mod` file's (`util::word(v.try_into()?)`),
+  the function's return type, a field of one of the file's structs or enum variants (`S { a:
+  v.try_into()? }`, `T(v.try_into()?)`, `v.try_into().map(|a| S { a })`, `Ok(a) => S { a }`),
+  a generic struct's field where the struct's type is written around it (`let g: G<[u8; 4]> =
+  G { g: v.try_into()? }`, a return type `Result<G<[u8; 4]>, E>`), or `u32::from_le_bytes(..)`
+  and the like, through `?`, `.unwrap()`, `.expect(..)`, `.ok()`, `.map_err(..)`, `Some(..)` /
+  `Ok(..)` and `if` / `match` branches, or the local it's bound to and where that goes (`let a =
+  s.try_into()?;` then `u32::from_le_bytes(a)`, `Some(a)` returned, `S { a }`) or assigned to
+  (`a = s.try_into()?`, or `Ok(b) => a = b` in a `match` / `if let` / `while let`, with `let
+  mut a: [u8; 4]`), with the length a literal or a `const` of the file. Elsewhere (a closure's
+  parameter, a generic function's `T`, an item pushed into a `Vec<[u8; 4]>`) array lengths aren't in the
+  types, and the conversion is `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)`
+  always checks.
 - **Seeded random numbers are rand 0.8's, except where a `u64` is involved.** `StdRng`
   (ChaCha12) and `SmallRng` (Xoshiro256++) seeded with `seed_from_u64` or `from_seed` give
   rand's sequence through `gen`, `gen_range`, `gen_bool`, `gen_ratio`, `fill`, `shuffle`,
-  `choose`, `choose_multiple`, `Uniform` and an iterator's `choose`. But a 64-bit value is a
-  JS number, so `gen::<u64>()` / `next_u64()` are rand's values rounded past 2^53, and a seed above
-  2^53 (`seed_from_u64(u64::MAX)`) isn't rand's seed. The bundled `rand_distr` distributions
-  give rand_distr 0.4's numbers, though one that goes through `powf` (`Pareto`, `Weibull`,
-  `Gamma` below a shape of 1) can be an ulp off, since JS's `Math.pow` rounds differently.
-  Their `{:?}` is rand's (`Normal { mean: 1.0, std_dev: 2.0 }`, `Gamma { repr: Large(..) }`),
-  except `Uniform`, `WeightedIndex` and `Bernoulli`, which show the bounds, weights and
-  probability they keep (`Bernoulli { p: 0.5 }`, where rand shows its `u64` threshold).
+  `choose`, `choose_multiple`, `Uniform`, `WeightedIndex`, `Bernoulli` and an iterator's
+  `choose`. But a 64-bit value is a JS number, so `gen::<u64>()` / `next_u64()` are rand's
+  values rounded past 2^53, and a seed above 2^53 (`seed_from_u64(u64::MAX)`) isn't rand's
+  seed. The bundled `rand_distr` distributions give rand_distr 0.4's numbers. One that goes
+  through `powf` (`Pareto`, `Weibull`, `Gamma` below a shape of 1) uses JS's `Math.pow`, which
+  can differ from rustc's in the last bit; rustc's `powf` is the platform's C `pow`, which
+  itself differs between platforms (Windows' disagrees with a correctly rounded `pow` more
+  often than `Math.pow` does), so no one result matches every rustc. Their `{:?}` is rand's
+  (`Normal { mean: 1.0, std_dev: 2.0 }`, `Gamma { repr: Large(..) }`, `Uniform(UniformInt {
+  low: 1, range: 10, z: 6 })`, `Bernoulli { p_int: 9223372036854775808 }`).
   `iter.choose` follows Rust's `size_hint`, which rand's pick depends on (through `flat_map` /
   `flatten` to arrays, where an array literal in the closure or the collection's `let` shows
   their length). `thread_rng()` and `from_entropy()` are unseeded and use a faster generator.
@@ -245,20 +264,35 @@ There is one JS thread, and scripts share it with the game.
 
 ## Raw pointers
 
-- **Pointers have no addresses.** A raw pointer is the object it points at (or a cell for a
-  number, string, bool or Option), so there are no casts between pointers and integers or
-  between pointee types, and `transmute` only reinterprets same-size numbers, `char` and `bool`.
-  All of these are errors. Pointer arithmetic works only inside one buffer: a pointer from
-  `as_ptr()` / `as_mut_ptr()` or `&mut v[i]` of a Vec, array or slice of numbers, strings or
-  bools is (buffer, index), so `add` / `sub` / `offset` / `offset_from` and `==` / `<` work on
-  it; arithmetic on any other pointer is an error (a struct pointee) or a panic (a pointer to a
-  local). Reading or writing past the buffer's end panics where Rust's is undefined behavior, and
-  a pointer stays valid after the Vec grows.
+- **Pointers have no addresses.** A raw pointer is (buffer, index) for an element, (object,
+  field) for a field, the object itself (or an identity wrapper) for a whole struct, and a cell
+  for a number, string, bool or Option local; it carries no address. So casts between pointers
+  and integers, `byte_add` / `addr`, and casts between unrelated pointee types (`*const u8` to
+  `*const u16`, `*const A` to `*const B`, `cast::<U>()` likewise) are errors, and `transmute`
+  only reinterprets same-size numbers, `char` and `bool`. The casts that keep a meaning work: to
+  and from a transparent wrapper's field (`MaybeUninit<T>`, `ManuallyDrop<T>`, `UnsafeCell<T>`,
+  a `#[repr(transparent)]` struct), an array to its first element, and `cast::<[T; N]>()` to
+  read or write `N` elements at once. A cast from a pointer to a plain value into a wrapper of it
+  panics unless the pointer came from that wrapper. `from_raw_parts_mut` through such a cast
+  panics too; `from_raw_parts` gives a copy.
+- **Pointer arithmetic works only inside one buffer.** `add` / `sub` / `offset` /
+  `offset_from` and `<` work on a pointer into a Vec, array or slice (`as_ptr()`, `&mut v[i]`,
+  `slice::from_raw_parts`); on any other pointer they panic. Reading past the buffer's end
+  panics where Rust's is undefined behavior; writing past it goes into the Vec's spare capacity,
+  which `set_len` takes in. A pointer stays valid after the Vec grows.
+- **Values read or copied through a pointer are clones.** `p.read()`, `ptr::read`, `ptr::copy`
+  and `copy_nonoverlapping` of a struct give a separate value, as a bitwise copy shares nothing,
+  but for a non-`Copy` struct that holds a `Vec`, `String` or `Box` the copy and the original
+  share those (a shallow copy). Rust makes using both undefined behavior; here a change through
+  one shows through the other.
 - **Dangling pointers don't dangle.** A pointer outlives what it points at: reading through it
   after the value is dropped (or after `Box::from_raw` freed it) still sees the last value
-  instead of being undefined behavior. A null pointer read throws a JS `TypeError`, not a
-  segfault.
-- **`*const` writes aren't rejected.** Writing through a `*const T` is accepted.
+  instead of being undefined behavior. A null pointer read panics ("null pointer dereference"),
+  and so does a read through `NonNull::dangling()`, not a segfault.
+- **`write_bytes` only zeroes,** except into a `u8` / `i8` buffer, which takes any byte: other
+  bytes need a memory layout to fill. `String::as_ptr` is a read-only pointer to a copy of the
+  string's UTF-8 bytes, so a write through it doesn't change the string; `as_mut_ptr` on a string
+  is an error.
 - **`UnsafeCell`, `ManuallyDrop`, `MaybeUninit` and `mem::zeroed` have no bytes behind them.**
   `UnsafeCell::get()` is a pointer to the value (a cell over it for a number, string, bool or
   Option) that works through `*`, `&mut *` and the pointer methods above; `UnsafeCell::get(&c)`
@@ -273,7 +307,9 @@ There is one JS thread, and scripts share it with the game.
   (a type parameter, `HashMap`, a trait object) is an error.
 - **`{:p}` prints a made-up address** (`0x10000` and up): the same for one object each time,
   but a number or string gets a new one each time it's formatted, and two references to one
-  number variable don't print the same address. A function pointer's `{:?}` (a derived `Debug`
+  number variable don't print the same address. A pointer into a buffer prints the buffer's
+  address plus the index times the element's size for numbers, `bool` and `char` (8 for
+  anything else). A function pointer's `{:?}` (a derived `Debug`
   with an `fn(..)` field) is one of these too.
 - **`panic::catch_unwind` gives `Err` of the panic's message**, a string, where rustc's payload is
   a `Box<dyn Any>` holding a `&str` or `String` (`downcast_ref::<&str>()` finds it either way

@@ -23,6 +23,201 @@
     }
   }
 
+  // A raw pointer into a container: the place is `b[i]` (an element of a Vec, array or slice, a
+  // field `"f"` of a struct, a cell's `0`). `[0]` / `[1]` read and write the place, as a cell or
+  // slot does, so every path that takes a cell takes a pointer. Access to an element is
+  // bounds-checked where Rust's would be undefined behavior (`loc`: where the pointer was made);
+  // pointer arithmetic itself isn't, so one-past-the-end pointers and `p < end` loops work.
+  const bufIds = new WeakMap();
+  let nextBufId = 1;
+  function bufId(o) {
+    if (o === null || (typeof o !== "object" && typeof o !== "function")) return String(o);
+    let id = bufIds.get(o);
+    if (id === undefined) {
+      id = nextBufId++;
+      bufIds.set(o, id);
+    }
+    return id;
+  }
+  const SPARE = Symbol("spare");
+  class Ptr {
+    // `proj`: the fields of the element the pointer reaches into, after a cast from a pointer to
+    // a transparent wrapper (`MaybeUninit<u8>`) to what it wraps.
+    constructor(b, i, loc, proj) {
+      this.b = b;
+      this.i = i;
+      this.loc = loc;
+      if (proj !== undefined) this.proj = proj;
+    }
+    $k() {
+      const a = this.b;
+      const i = this.i;
+      if (typeof i === "number" && Array.isArray(a) && !(i >= 0 && i < a.length)) {
+        throw new CarciniPanic(`pointer access out of bounds: the buffer's len is ${a.length} but the offset is ${i}`, this.loc);
+      }
+      return i;
+    }
+    get 0() {
+      return this.$r();
+    }
+    set 0(v) {
+      this.$s(v);
+    }
+    get 1() {
+      return this.$r();
+    }
+    set 1(v) {
+      this.$s(v);
+    }
+    // (A Vec's spare capacity, past its length, is kept aside until `set_len` takes it in, so
+    // writes there don't change `len()`.)
+    $r() {
+      const v = this.$raw();
+      if (this.proj === undefined) return v;
+      let o = v;
+      for (const k of this.proj) o = o[k];
+      return o;
+    }
+    $raw() {
+      const a = this.b;
+      const i = this.i;
+      if (typeof i === "number" && Array.isArray(a) && i >= a.length && a[SPARE]?.has(i)) return a[SPARE].get(i);
+      return a[this.$k()];
+    }
+    $s(v) {
+      if (this.proj !== undefined) {
+        let o = this.$raw();
+        for (let j = 0; j < this.proj.length - 1; j++) o = o[this.proj[j]];
+        o[this.proj[this.proj.length - 1]] = v;
+        return;
+      }
+      const a = this.b;
+      const i = this.$w();
+      if (typeof i === "number" && Array.isArray(a) && i >= a.length) {
+        (a[SPARE] ??= new Map()).set(i, v);
+        return;
+      }
+      a[i] = v;
+    }
+    // (A write may go past the end, into what Rust would have reserved: the array grows.)
+    $w() {
+      const i = this.i;
+      if (typeof i === "number" && Array.isArray(this.b) && !(i >= 0)) return this.$k();
+      return i;
+    }
+    // (Raw pointers are `Copy`, compared and hashed by where they point.)
+    $clone() {
+      return this;
+    }
+    $eq(o) {
+      return ptrEq(this, o);
+    }
+    $cmp(o) {
+      return ptrCmp(this, o);
+    }
+    toJSON() {
+      return `$ptr${bufId(this.b)}:${this.i}`;
+    }
+  }
+  // A pointer to a value no container holds (a struct local, a `Box`): `[0]` is the object, and
+  // a write replaces its contents in place, so every holder sees it.
+  class ObjPtr extends Ptr {
+    constructor(o) {
+      super([o], 0, "<unknown>");
+    }
+    get 0() {
+      return this.b[0];
+    }
+    set 0(v) {
+      $replace(this.b[0], v);
+    }
+    get 1() {
+      return this.b[0];
+    }
+    set 1(v) {
+      $replace(this.b[0], v);
+    }
+    toJSON() {
+      return `$ptr${bufId(this.b[0])}`;
+    }
+  }
+  // `p.cast::<[T; N]>()` of a `*const T`: reads and writes `N` elements from `p` on as an array.
+  class GatherPtr extends Ptr {
+    constructor(b, i, loc, n, proj) {
+      super(b, i, loc, proj);
+      this.n = n;
+    }
+    $at(j) {
+      return new Ptr(this.b, this.i + j, this.loc, this.proj);
+    }
+    $r() {
+      const out = [];
+      for (let j = 0; j < this.n; j++) out.push(this.$at(j).$r());
+      return out;
+    }
+    $s(v) {
+      for (let j = 0; j < this.n; j++) this.$at(j).$s(v[j]);
+    }
+  }
+  // `NonNull::dangling()`: a pointer that may be compared but not read or written through.
+  class DanglingPtr extends Ptr {
+    constructor() {
+      super([], 0, "<unknown>");
+    }
+    get 0() {
+      throw new CarciniPanic("dangling pointer dereferenced (`NonNull::dangling()` points at nothing)", "<unknown>");
+    }
+    set 0(v) {
+      throw new CarciniPanic("dangling pointer dereferenced (`NonNull::dangling()` points at nothing)", "<unknown>");
+    }
+    get 1() {
+      return this[0];
+    }
+    set 1(v) {
+      this[0] = v;
+    }
+  }
+  const DANGLING = new DanglingPtr();
+  // What a pointer points at, for comparing: an `ObjPtr`'s object is the object itself.
+  function ptrTarget(p) {
+    return p instanceof ObjPtr ? p.b[0] : p;
+  }
+  function ptrEq(a, b) {
+    a = ptrTarget(a);
+    b = ptrTarget(b);
+    if (a instanceof Ptr || b instanceof Ptr) {
+      return a instanceof Ptr && b instanceof Ptr && a.b === b.b && a.i === b.i;
+    }
+    return a === b || (a != null && b != null && (a.$base ?? a) === (b.$base ?? b));
+  }
+  function ptrCmp(a, b) {
+    if (a instanceof Ptr && b instanceof Ptr && a.b === b.b && typeof a.i === "number") {
+      return Math.sign(a.i - b.i);
+    }
+    return ptrEq(a, b) ? 0 : 1;
+  }
+  // `*r = v` for a struct, enum or collection place: the object keeps its identity.
+  function $replace(target, value) {
+    if (target === value) return;
+    if (Array.isArray(target)) {
+      // (A view of part of a `Vec`, `*arr = [..]` through a `&mut [T; N]`: same length.)
+      if (target[VIEW]) {
+        for (let i = 0; i < target.length; i++) target[i] = value[i];
+        return;
+      }
+      const items = Array.from(value);
+      target.length = 0;
+      for (const x of items) target.push(x);
+      return;
+    }
+    for (const k of Object.keys(target)) delete target[k];
+    Object.assign(target, value);
+    // (An enum whose variants are classes of their own: the new variant's.)
+    if (value !== null && typeof value === "object" && Object.getPrototypeOf(target) !== Object.getPrototypeOf(value)) {
+      Object.setPrototypeOf(target, Object.getPrototypeOf(value));
+    }
+  }
+
   // `fn main() -> Result<..>` returned `Err(e)`: rustc's `Error: {e:?}`, shown like a panic.
   class CarciniError extends Error {
     constructor(report) {
@@ -2737,6 +2932,21 @@
       for (let v = typeof x === "bigint" ? x : Math.trunc(x); v >= base; v = typeof v === "bigint" ? v / BigInt(base) : Math.floor(v / base)) n++;
       return n;
     },
+    // `x.next_up()` (`dir` 1) / `x.next_down()` (-1), at `f32`'s or `f64`'s precision.
+    $floatStep(x, dir, f32) {
+      if (Number.isNaN(x) || x === dir * Infinity) return x;
+      if (x === 0) return dir * (f32 ? 2 ** -149 : Number.MIN_VALUE);
+      const dv = new DataView(new ArrayBuffer(8));
+      const away = (x > 0) === (dir > 0);
+      if (f32) {
+        dv.setFloat32(0, x);
+        dv.setUint32(0, dv.getUint32(0) + (away ? 1 : -1));
+        return dv.getFloat32(0);
+      }
+      dv.setFloat64(0, x);
+      dv.setBigUint64(0, dv.getBigUint64(0) + (away ? 1n : -1n));
+      return dv.getFloat64(0);
+    },
     $isqrt(x) {
       if (x < 0) throw new CarciniPanic("argument of integer square root cannot be negative", "<std>");
       let r = Math.floor(Math.sqrt(x));
@@ -2853,6 +3063,9 @@
     $eq: eq,
     HashSet,
     Deque,
+    Ptr,
+    $dangling: DANGLING,
+    ObjPtr,
     HashMap,
     BTreeSet,
     BTreeMap,
@@ -3838,7 +4051,7 @@
     // `[1]` reads and writes it too.
     $cellSlot(c) {
       // (A pointer into a buffer reads `[1]` already, and must stay movable.)
-      if (c.$buf !== undefined) return c;
+      if (c instanceof Ptr) return c;
       return {
         // (The box itself, for `ptr::eq`.)
         $base: c.$base ?? c,
@@ -4487,7 +4700,12 @@
     },
     // `{:p}`: JS has no addresses, so a made-up one (`0x10000` up, 16 apart), the same each time
     // for one object.
-    $fmtPtr(x) {
+    $fmtPtr(x, size) {
+      // (A pointer into a buffer: the buffer's address, stepped by the element size.)
+      if (x instanceof Ptr && !(x instanceof ObjPtr) && typeof x.i === "number") {
+        return "0x" + (BigInt(rt.$fmtPtr(x.b).slice(2), 16) + BigInt(x.i * (size ?? 8))).toString(16);
+      }
+      if (x instanceof ObjPtr) x = x.b[0];
       const obj = (x !== null && typeof x === "object") || typeof x === "function";
       let n = obj ? PTRS.get(x) : undefined;
       if (n === undefined) {
@@ -4614,21 +4832,157 @@
     },
     // `*r = v` for a `&mut` struct or enum (or a `Vec` or other collection): the object keeps
     // its identity, its contents change.
-    $replace(target, value) {
-      if (target === value) return;
-      if (Array.isArray(target)) {
-        // (A view of part of a `Vec`, `*arr = [..]` through a `&mut [T; N]`: same length.)
-        if (target[VIEW]) {
-          for (let i = 0; i < target.length; i++) target[i] = value[i];
-          return;
-        }
-        const items = Array.from(value);
-        target.length = 0;
-        for (const x of items) target.push(x);
+    $replace,
+    // `*p` of a raw pointer to a struct, enum or collection: the object a whole-object pointer is,
+    // or the place a pointer into a container reads.
+    $deref(p, loc) {
+      if (p instanceof Ptr) return p[0];
+      if (p == null) throw new CarciniPanic("null pointer dereference", loc ?? "<unknown>");
+      return p;
+    },
+    // `*p = v` / `p.write(v)` of the same: a container's slot takes `v`; a whole object takes
+    // its contents (in place, as `*r = v` through a `&mut`).
+    $ptrWrite(p, v) {
+      if (p instanceof Ptr) p[0] = v;
+      else $replace(p, v);
+    },
+    // `p.read()` / `ptr::read(p)` of the same: the value, as a shallow copy of a whole object
+    // (a later write through the pointer replaces its contents, which the copy must survive).
+    $ptrRead(p) {
+      if (p instanceof Ptr && !(p instanceof ObjPtr)) return p[0];
+      const o = p instanceof ObjPtr ? p[0] : p;
+      if (o === null || typeof o !== "object") return o;
+      if (Array.isArray(o)) return o.slice();
+      if (o instanceof HashSet || o instanceof HashMap || o instanceof Deque) return o;
+      return Object.assign(Object.create(Object.getPrototypeOf(o)), o);
+    },
+    // `p.replace(v)` / `ptr::replace(p, v)`: the old value, and `v` in its place (`cell`: a
+    // pointer to a number, string, bool or Option, whose `[0]` is the place).
+    $ptrReplace(p, v, cell) {
+      if (cell) {
+        const old = p[0];
+        p[0] = v;
+        return old;
+      }
+      const old = rt.$ptrRead(p);
+      rt.$ptrWrite(p, v);
+      return old;
+    },
+    // `p.swap(q)` / `ptr::swap(p, q)`: the two places exchange values.
+    $ptrSwap(p, q, cell) {
+      if (cell || (p instanceof Ptr && !(p instanceof ObjPtr) && q instanceof Ptr && !(q instanceof ObjPtr))) {
+        const t = p[0];
+        p[0] = q[0];
+        q[0] = t;
         return;
       }
-      for (const k of Object.keys(target)) delete target[k];
-      Object.assign(target, value);
+      const a = rt.$ptrRead(p);
+      const b = rt.$ptrRead(q);
+      rt.$ptrWrite(p, b);
+      rt.$ptrWrite(q, a);
+    },
+    // `ptr::swap_nonoverlapping(p, q, n)`: `n` places from each exchange values.
+    $ptrSwapN(p, q, n, cell) {
+      for (let i = 0; i < n; i++) rt.$ptrSwap(rt.$ptrAdd(p, i), rt.$ptrAdd(q, i), cell);
+    },
+    // `slice::from_raw_parts(p, n)`: the `n` elements from `p` on, as a view of `p`'s buffer (the
+    // buffer itself when that's all of it).
+    $fromRawParts(p, n, loc, mut) {
+      n = Number(n);
+      if (n === 0) return [];
+      // (Through a wrapper's field: a copy of those fields, read-only.)
+      if (p instanceof Ptr && p.proj !== undefined) {
+        if (mut) throw new CarciniPanic("`from_raw_parts_mut` through a cast from a wrapper type (`MaybeUninit<T>`) isn't supported: cast the slice's elements instead", loc);
+        const out = [];
+        for (let j = 0; j < n; j++) out.push(new Ptr(p.b, p.i + j, loc, p.proj).$r());
+        return out;
+      }
+      if (Array.isArray(p) && !(p instanceof Ptr)) {
+        if (n !== 1) throw new CarciniPanic("`from_raw_parts` of more than one element needs a pointer into a Vec, array or slice", loc);
+        return sliceView(p, 0, 1);
+      }
+      if (!(p instanceof Ptr) || p instanceof ObjPtr || typeof p.i !== "number") {
+        throw new CarciniPanic("`from_raw_parts` needs a pointer into a Vec, array or slice (`as_ptr()`)", loc);
+      }
+      if (p.i < 0 || p.i + n > p.b.length) {
+        throw new CarciniPanic(`\`from_raw_parts\` out of bounds: the buffer's len is ${p.b.length} but the slice is ${p.i}..${p.i + n}`, loc);
+      }
+      if (p.i === 0 && n === p.b.length) return p.b;
+      return sliceView(p.b, p.i, n);
+    },
+    // `p.cast::<T>()` of a pointer to a transparent wrapper of `T`: the pointer into its field `k`.
+    $ptrProj(p, k) {
+      if (p instanceof Ptr) return new Ptr(p.b, p.i, p.loc, [...(p.proj ?? []), k]);
+      return new Ptr([p], 0, "<unknown>", [k]);
+    },
+    // The reverse cast, back to the wrapper: only of a pointer that came from one.
+    $ptrUnproj(p, k, loc) {
+      if (p instanceof Ptr && p.proj !== undefined && p.proj[p.proj.length - 1] === k) {
+        const rest = p.proj.slice(0, -1);
+        return new Ptr(p.b, p.i, p.loc, rest.length ? rest : undefined);
+      }
+      throw new CarciniPanic("casting a pointer to a value to a pointer to its wrapper isn't supported unless the pointer came from that wrapper: the value isn't stored inside one", loc);
+    },
+    // `*const [T; N]` to `*const T`: a pointer at the array's first element.
+    $ptrDecay(p, loc) {
+      const a = p instanceof Ptr ? p[0] : p;
+      if (!Array.isArray(a)) throw new CarciniPanic("null pointer dereference", loc);
+      return rt.$bufPtr(a, 0, loc);
+    },
+    // `*const T` to `*const [T; N]`: `N` elements read and written together.
+    $ptrGather(p, n, loc) {
+      if (!(p instanceof Ptr) || p instanceof ObjPtr || typeof p.i !== "number") {
+        throw new CarciniPanic("a cast to a pointer to an array is only supported on pointers into a Vec, array or slice", loc);
+      }
+      return new GatherPtr(p.b, p.i, loc, Number(n), p.proj);
+    },
+    // `ptr::copy(src, dst, n)` / `copy_nonoverlapping`: every value is read before any is written
+    // (memmove), and copies of structs are clones, as a bitwise copy shares nothing.
+    $ptrCopy(src, dst, n, cloned, cell) {
+      n = Number(n);
+      const at = (p, i) => (i === 0 ? p : rt.$ptrAdd(p, i, p.loc));
+      const vals = [];
+      for (let i = 0; i < n; i++) {
+        const v = cell ? at(src, i)[0] : rt.$ptrRead(at(src, i));
+        vals.push(cloned ? clone(v) : v);
+      }
+      for (let i = 0; i < n; i++) {
+        if (cell) at(dst, i)[0] = vals[i];
+        else rt.$ptrWrite(at(dst, i), vals[i]);
+      }
+    },
+    // `ptr::write_bytes(p, b, n)`: `n` values from `p` on set to `mk()` (zero, or the byte).
+    $ptrFill(p, n, mk, cell) {
+      n = Number(n);
+      for (let i = 0; i < n; i++) {
+        const q = i === 0 ? p : rt.$ptrAdd(p, i, p.loc);
+        if (cell) q[0] = mk();
+        else rt.$ptrWrite(q, mk());
+      }
+    },
+    // `Vec::from_raw_parts(p, len, cap)`: the Vec `p` points at the start of, with length `len`.
+    $vecFromRaw(p, len, loc) {
+      len = Number(len);
+      if (!(p instanceof Ptr) || p instanceof ObjPtr || typeof p.i !== "number") {
+        throw new CarciniPanic("`Vec::from_raw_parts` needs a pointer from a Vec's `as_mut_ptr()`", loc);
+      }
+      if (p.i === 0) {
+        rt.$vecSetLen(p.b, len);
+        return p.b;
+      }
+      return p.b.slice(p.i, p.i + len);
+    },
+    // `v.set_len(n)`: elements past the old length were written through a pointer already.
+    $vecSetLen(v, n) {
+      n = Number(n);
+      const s = (v[SPARE] ??= new Map());
+      for (let i = n; i < v.length; i++) s.set(i, v[i]);
+      for (let i = v.length; i < n; i++) v[i] = s.get(i);
+      v.length = n;
+    },
+    // `p.as_ref()` / `p.as_mut()` of the same: `None` for a null pointer, else the value.
+    $ptrAsRef(p) {
+      return p == null ? null : p instanceof Ptr ? p[0] : p;
     },
     // `p.as_ref()` on a raw pointer to a cell: the value, or `None` for a null pointer.
     $ptrGet(cell) {
@@ -4686,55 +5040,35 @@
         a[k] = $v;
       });
     },
-    // `ptr::eq(a, b)`: the same object, or slots over the same box.
-    $ptrEq(a, b) {
-      if (a?.$buf !== undefined) return a.$buf === b?.$buf && a.$at === b.$at;
-      return a === b || (a != null && b != null && (a.$base ?? a) === (b.$base ?? b));
-    },
+    // `ptr::eq(a, b)`: the same place: the same object, slots over the same box, pointers at the
+    // same element.
+    $ptrEq: ptrEq,
     // `v.as_ptr()` / `p.add(n)` of numbers, strings or bools: a pointer at element `i` of the Vec,
     // array or slice `a`. `[0]` / `[1]` read and write the element, bounds-checked where Rust's
     // access would be undefined behavior (`loc`: where the pointer was made).
     $bufPtr(a, i, loc) {
-      const at = () => {
-        if (i >= 0 && i < a.length) return i;
-        throw new CarciniPanic(`pointer access out of bounds: the buffer's len is ${a.length} but the offset is ${i}`, loc);
-      };
-      return {
-        $buf: a,
-        $at: i,
-        get 0() {
-          return a[at()];
-        },
-        set 0(v) {
-          a[at()] = v;
-        },
-        get 1() {
-          return a[at()];
-        },
-        set 1(v) {
-          a[at()] = v;
-        },
-      };
+      // (A view of part of a Vec: a pointer into the Vec itself.)
+      const t = Array.isArray(a) ? a[VIEW] : undefined;
+      if (t) return new Ptr(t.v, t.lo + i, loc);
+      return new Ptr(a, i, loc);
     },
     // `p.add(n)` / `sub` / `offset`: the pointer `n` elements on in the same buffer.
     $ptrAdd(p, n, loc) {
-      if (p?.$buf === undefined) {
+      if (!(p instanceof Ptr) || p instanceof ObjPtr || typeof p.i !== "number") {
         throw new CarciniPanic("pointer arithmetic is only supported on pointers into a Vec, array or slice (`as_ptr()`)", loc);
       }
-      return rt.$bufPtr(p.$buf, p.$at + Number(n), loc);
+      if (p instanceof GatherPtr) return new GatherPtr(p.b, p.i + Number(n) * p.n, p.loc, p.n, p.proj);
+      return new Ptr(p.b, p.i + Number(n), p.loc, p.proj);
     },
     // `p == q` / `p < end` of raw pointers: their order in one buffer, else 0 for the same place
     // and 1 for different ones.
-    $ptrCmp(a, b) {
-      if (a?.$buf !== undefined && a.$buf === b?.$buf) return Math.sign(a.$at - b.$at);
-      return rt.$ptrEq(a, b) ? 0 : 1;
-    },
+    $ptrCmp: ptrCmp,
     // `p.offset_from(q)`: how many elements `q` is before `p` in their buffer.
     $ptrDiff(p, q, loc) {
-      if (p?.$buf === undefined || p.$buf !== q?.$buf) {
+      if (!(p instanceof Ptr) || !(q instanceof Ptr) || p.b !== q.b || typeof p.i !== "number") {
         throw new CarciniPanic("`offset_from` needs two pointers into the same Vec, array or slice", loc);
       }
-      return p.$at - q.$at;
+      return p.i - q.i;
     },
     // `p.as_mut()` of a pointer to a number, string or bool: null, or a slot (`[1]` too) over
     // the place its cell or slot reads and writes.
@@ -7333,6 +7667,12 @@
     },
     uniformInt(rng, lo, hi, T) {
       return intUniform(rng, lo, hi, T?.kind === undefined ? rt.$numT("i32") : T);
+    },
+    // The bundled `UniformFloat { low, scale }.sample(rng)`: `value0_1 * scale + low`.
+    uniformFloat(rng, low, scale, T) {
+      const f32 = T?.kind === "f32";
+      const r = f32 ? Math.fround : (x) => x;
+      return r(r(unitFloat(rng, f32) * scale) + low);
     },
     // `rng.fill(&mut buf)`: `fill_bytes` over the buffer's bytes, little-endian per element.
     fill(rng, buf, T) {

@@ -216,6 +216,9 @@ pub(crate) fn with_prelude(
         || text.contains("io::Read")
         || (text.contains("io::{") && (has_word(text, "Read") || has_word(text, "Write")))
         || text.contains("io::prelude")
+        // (`fmt::write(w, args)` of the program, which is the io prelude's `__fmt_write`; a
+        // prelude's own `write!` doesn't ask for it.)
+        || text[..prelude_start(text)].contains("__fmt_write")
         // (serde_json's `to_writer` / `from_reader` take an `io::Write` / `io::Read`.)
         || (text.contains("serde_json") && (text.contains("to_writer") || text.contains("from_reader"))))
         && !text.contains("// (io prelude)")
@@ -541,3 +544,4 @@ pub(crate) fn prelude_start(text: &str) -> usize {
 pub(crate) fn user_ctor_fn_at(text: &str, node: &ra_ap_syntax::SyntaxNode) -> bool {
     usize::from(node.text_range().start()) < prelude_start(text)
 }
+

@@ -930,7 +930,7 @@ pub fn trait_scopes(text: &str) -> Option<TraitScopes> {
 
 impl TraitScopes {
     /// The module path of the code at `at`.
-    fn module_at(&self, at: usize) -> Option<Vec<String>> {
+    pub fn module_at(&self, at: usize) -> Option<Vec<String>> {
         let tok = self
             .file
             .syntax()
@@ -970,6 +970,16 @@ impl TraitScopes {
         for g in &m.globs {
             self.visible(g, out, depth + 1);
         }
+    }
+
+    /// The module path of the item whose mangled name is `mangled` (`a__P`: `["a"]`).
+    pub fn item_module(&self, mangled: &str) -> Option<Vec<String>> {
+        self.f.modules.iter().find_map(|(p, m)| {
+            m.items
+                .iter()
+                .any(|t| mangle(p, t) == mangled)
+                .then(|| p.clone())
+        })
     }
 
     /// The trait whose mangled name is `mangled`: its module path and name.

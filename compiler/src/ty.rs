@@ -276,6 +276,14 @@ pub enum Ty {
     /// (`F: FnMut(&mut String)`, `|n: &mut i32|`): the closure takes a cell, and a call passes
     /// one (`f(&mut n)`). Anywhere else it's `T`.
     MutRef(Box<Ty>),
+    /// `*const T` / `*mut T` / `NonNull<T>`: a raw pointer to a `T`. At run time it is what the
+    /// pointer machinery in `typeck_ptr` makes (the object, a cell, or a buffer pointer); the
+    /// checks that ask whether the pointee lives in a cell see through it.
+    Ptr {
+        mutable: bool,
+        nonnull: bool,
+        inner: Box<Ty>,
+    },
     /// A closure or function value: `impl Fn(A, B) -> R`. A JS function.
     Closure {
         params: Vec<Ty>,
@@ -345,6 +353,11 @@ impl Ty {
             Ty::Future(e) => Ty::Future(b(e)),
             Ty::RefCell(e) => Ty::RefCell(b(e)),
             Ty::Map(k, v) => Ty::Map(b(k), b(v)),
+            Ty::Ptr { mutable, nonnull, inner } => Ty::Ptr {
+                mutable: *mutable,
+                nonnull: *nonnull,
+                inner: b(inner),
+            },
             Ty::Entry(k, v) => Ty::Entry(b(k), b(v)),
             Ty::Result(k, v) => Ty::Result(b(k), b(v)),
             Ty::Tuple(es) => Ty::Tuple(es.iter().map(Ty::view).collect()),
@@ -474,6 +487,7 @@ impl Ty {
             | Ty::IntoIter(e) => {
                 vec![(**e).clone()]
             }
+            Ty::Ptr { inner, .. } => vec![(**inner).clone()],
             Ty::Iter { elem, .. } | Ty::Range(elem, _) => vec![(**elem).clone()],
             Ty::Tuple(es) => es.clone(),
             Ty::Map(k, v) | Ty::Entry(k, v) | Ty::Result(k, v) => {
@@ -603,8 +617,37 @@ impl Ty {
             Ty::Range(_, RangeKind::Full) => "RangeFull".into(),
             Ty::Range(e, k) => format!("{}<{}>", k.name(), e.describe()),
             Ty::MutRef(t) => format!("&mut {}", t.describe()),
+            Ty::Ptr { inner, .. } => ptr_describe(self, &inner.describe()),
             Ty::Var(_) => "_".into(),
             Ty::Unknown => "{unknown}".into(),
+        }
+    }
+}
+
+/// `*const T` / `*mut T` / `NonNull<T>` for a pointer type `p` and its pointee, described.
+pub fn ptr_describe(p: &Ty, inner: &str) -> String {
+    match p {
+        Ty::Ptr { nonnull: true, .. } => format!("NonNull<{inner}>"),
+        Ty::Ptr { mutable: true, .. } => format!("*mut {inner}"),
+        _ => format!("*const {inner}"),
+    }
+}
+
+impl Ty {
+    /// A raw pointer to `inner`.
+    pub fn ptr(mutable: bool, inner: Ty) -> Ty {
+        Ty::Ptr {
+            mutable,
+            nonnull: false,
+            inner: Box::new(inner),
+        }
+    }
+
+    /// What a raw pointer points at; any other type is itself.
+    pub fn pointee(&self) -> &Ty {
+        match self {
+            Ty::Ptr { inner, .. } => inner,
+            t => t,
         }
     }
 }

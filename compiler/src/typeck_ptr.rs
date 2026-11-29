@@ -47,6 +47,18 @@ pub struct Ptrs {
     /// `c.get()` of the unsafe-cell prelude's `UnsafeCell<T>`, by the call's range: a pointer to
     /// its value, which is a cell over the field when `T` is a number, string, bool or Option.
     pub cell_gets: HashMap<(usize, usize), bool>,
+    /// `*e` of a pointer to a number, string, bool or Option that only its type shows (`*v[0]` of a
+    /// `Vec<*mut i32>`, `*p` of a `for &p in ..` binding), by the deref's range: the cell's `[0]`.
+    pub typed_derefs: HashSet<(usize, usize)>,
+    /// Closure parameters declared with a raw pointer type (`|p: *mut i64|`), by declaration
+    /// range: a pointer by its type, not a reference to one.
+    pub typed_locals: HashSet<(usize, usize)>,
+    /// Pointer casts (`p.cast::<U>()`, `p as *const U`) that change what the pointer points at,
+    /// by the cast's range: into a wrapper's field, out to the wrapper, an array to its first
+    /// element, or elements gathered into an array.
+    pub casts: HashMap<(usize, usize), PtrCast>,
+    /// `s.as_ptr()` of a string, by range: a pointer into its UTF-8 bytes.
+    pub str_ptrs: HashSet<(usize, usize)>,
 }
 
 /// Whether a type is a raw pointer (`*const T` / `*mut T`).
@@ -78,7 +90,7 @@ pub fn unsafe_tail(e: &ast::Expr) -> ast::Expr {
 /// Values JS can't point at (they need a cell), once the type is known.
 pub fn cellable(t: &Ty) -> bool {
     matches!(
-        t,
+        t.pointee(),
         Ty::Int(_) | Ty::IntLit | Ty::Float { .. } | Ty::Bool | Ty::Char | Ty::Str | Ty::Option(_)
     )
 }
@@ -103,6 +115,61 @@ fn ptr_fn(c: &ast::CallExpr) -> Option<String> {
         ["ptr", f @ ("null" | "null_mut")] | [f @ ("null" | "null_mut")] => Some(f.to_string()),
         ["Box", "into_raw"] => Some("into_raw".into()),
         _ => None,
+    }
+}
+
+/// What a pointer cast between pointees `from` and `to` (both resolved) means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PtrCast {
+    /// The same pointee (`cast_mut`, `cast::<T>()` to its own type): the pointer itself.
+    Same,
+    /// From a transparent wrapper (`MaybeUninit<T>`, `ManuallyDrop<T>`, `UnsafeCell<T>`, a
+    /// `#[repr(transparent)]` struct) to what it wraps: the pointer reads and writes that field
+    /// (its JS name), and still steps by whole wrappers.
+    Project(String),
+    /// Back from the wrapped value to its wrapper: the pointer without that field.
+    Unproject(String),
+    /// `*const [T; N]` to `*const T`: a pointer at the array's first element.
+    Decay,
+    /// `*const T` to `*const [T; N]`: `N` elements from the pointer on, read as an array.
+    Gather,
+    /// Anything else needs a memory layout to reinterpret (`*const u8` to `*const u16`).
+    Layout,
+}
+
+/// The cast from a pointer to `from` to a pointer to `to`.
+pub fn cast_kind(from: &Ty, to: &Ty) -> PtrCast {
+    let same = match (from, to) {
+        (Ty::Var(_) | Ty::Unknown, _) | (_, Ty::Var(_) | Ty::Unknown) => true,
+        (Ty::IntLit, Ty::Int(_)) | (Ty::Int(_), Ty::IntLit) => true,
+        _ => from == to,
+    };
+    if same { PtrCast::Same } else { PtrCast::Layout }
+}
+
+/// `read_volatile` / `read_unaligned` are `read`, and `write_volatile` / `write_unaligned` are
+/// `write`: JS has no caches or alignment to bypass.
+pub fn ptr_method_alias(method: &str) -> &str {
+    match method {
+        "read_volatile" | "read_unaligned" => "read",
+        "write_volatile" | "write_unaligned" => "write",
+        m => m,
+    }
+}
+
+/// `&e` / `&mut e` where `e` is not a place (`ptr::read_volatile(&(x + 1.0))`): `e`, whose value
+/// a read of the pointer gives.
+pub fn ref_of_value(a: &ast::Expr) -> Option<ast::Expr> {
+    let ast::Expr::RefExpr(r) = unsafe_tail(a) else {
+        return None;
+    };
+    let inner = r.expr()?;
+    match strip_parens(&inner) {
+        ast::Expr::PathExpr(_)
+        | ast::Expr::FieldExpr(_)
+        | ast::Expr::IndexExpr(_)
+        | ast::Expr::PrefixExpr(_) => None,
+        _ => Some(inner),
     }
 }
 
@@ -151,6 +218,20 @@ impl Checker<'_> {
     /// Whether `e` is a raw pointer: a pointer local or field, a cast to a pointer type,
     /// `ptr::null()`, `Box::into_raw(..)`.
     pub(super) fn is_ptr(&self, e: &ast::Expr) -> bool {
+        self.is_ptr_syntax(e) || self.typed_ptr(e)
+    }
+
+    /// Whether `e`, already checked, has a raw pointer type (`v[0]` of a `Vec<*mut i32>`, `pair.0`
+    /// of a `(*mut u8, usize)`).
+    pub(super) fn typed_ptr(&self, e: &ast::Expr) -> bool {
+        let e = unsafe_tail(e);
+        self.raw
+            .get(&self.range(e.syntax()))
+            .is_some_and(|t| matches!(self.shallow(t), Ty::Ptr { .. }))
+    }
+
+    /// `is_ptr` by the expression's shape.
+    pub(super) fn is_ptr_syntax(&self, e: &ast::Expr) -> bool {
         match unsafe_tail(e) {
             ast::Expr::PathExpr(p) => p
                 .path()
@@ -166,6 +247,9 @@ impl Checker<'_> {
             ast::Expr::MethodCallExpr(m) => {
                 self.ptr_made(&m)
                     || self.ptrs.cell_gets.contains_key(&self.range(m.syntax()))
+                    || (m.name_ref().is_some_and(|n| {
+                        matches!(n.text().as_ref(), "cast" | "cast_mut" | "cast_const")
+                    }) && self.ptrs.methods.contains_key(&self.range(m.syntax())))
                     || m.name_ref()
                         .is_some_and(|n| self.ptrs.ret_fns.contains(n.text().to_string().as_str()))
             }
@@ -183,23 +267,18 @@ impl Checker<'_> {
         m.name_ref().is_some_and(|n| {
             matches!(
                 n.text().to_string().as_str(),
-                "add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset"
+                "add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset" | "cast"
+                    | "cast_mut" | "cast_const"
             )
-        }) && self.ptrs.methods.get(&r) == Some(&true)
+        }) && self.ptrs.methods.contains_key(&r)
     }
 
     /// `v.as_ptr()` / `v.as_mut_ptr()` of a Vec, array or slice: a pointer at its first element, `e`.
     pub(super) fn buf_ptr(&mut self, m: &ast::MethodCallExpr, e: Ty) -> Option<Ty> {
-        if !self.cellable(&e) {
-            self.error(
-                m.syntax(),
-                "`as_ptr()` of a Vec or slice of structs or collections isn't supported (only numbers, strings and bools); use indices",
-            );
-            return Some(Ty::Unknown);
-        }
         let r = self.range(m.syntax());
         self.ptrs.bufs.insert(r);
-        Some(e)
+        let mutable = m.name_ref().is_some_and(|n| n.text() == "as_mut_ptr");
+        Some(Ty::ptr(mutable, e))
     }
 
     /// `c.get()` of an `UnsafeCell<T>`: a pointer to the value (a cell for a number, string, bool
@@ -208,7 +287,7 @@ impl Checker<'_> {
         let r = self.range(m.syntax());
         let in_cell = self.cellable(&t);
         self.ptrs.cell_gets.insert(r, in_cell);
-        t
+        Ty::ptr(true, t)
     }
 
     /// The value of a raw pointer field holding a number, string or bool (`Counter { p: &mut x
@@ -248,6 +327,14 @@ impl Checker<'_> {
     /// `e`, a pointer to a number, string, bool or Option, is passed around as its cell: mark
     /// what it points at to live in one.
     pub(super) fn ptr_cell(&mut self, e: &ast::Expr) {
+        // A pointer only its type shows (`v[0]` of a `Vec<*mut i32>`, `*p` of a `&*mut i32`): it
+        // holds the cell already.
+        if !matches!(strip_parens(e), ast::Expr::RefExpr(_) | ast::Expr::CastExpr(_))
+            && !self.is_ptr_syntax(e)
+            && self.typed_ptr(e)
+        {
+            return;
+        }
         match strip_parens(e) {
             ast::Expr::RefExpr(r) => {
                 let Some(inner) = r.expr() else { return };
@@ -277,8 +364,12 @@ impl Checker<'_> {
                         }
                     }
                     // `&mut v[i] as *mut i32`: a getter/setter cell over the slot.
+                    // (`addr_of_mut!((*p.add(2)).id)`: a field behind any pointer.)
                     other @ (ast::Expr::FieldExpr(_) | ast::Expr::IndexExpr(_))
-                        if simple_place(&other) =>
+                        if simple_place(&other)
+                            || matches!(&other, ast::Expr::FieldExpr(f) if f.expr().is_some_and(|x| {
+                                matches!(strip_parens(&x), ast::Expr::PrefixExpr(pe) if pe.op_kind() == Some(ast::UnaryOp::Deref))
+                            })) =>
                     {
                         let rr = self.range(r.syntax());
                         self.slot_args.insert(rr);
@@ -321,7 +412,11 @@ impl Checker<'_> {
             ast::Expr::CallExpr(_) | ast::Expr::MethodCallExpr(_) | ast::Expr::FieldExpr(_)
                 if self.is_ptr(e) =>
             {
-                self.keep_slot(e);
+                // (A pointer field holds its slot: passed on, not read through `[1]`.)
+                if !self.keep_slot(e) && matches!(strip_parens(e), ast::Expr::FieldExpr(_)) {
+                    let r = self.range(strip_parens(e).syntax());
+                    self.slot_keeps.insert(r);
+                }
             }
             // `unsafe { &mut *q }`
             ast::Expr::BlockExpr(b) => {
@@ -341,6 +436,24 @@ impl Checker<'_> {
     pub(super) fn ptr_let(&mut self, l: &ast::LetStmt, name: &ast::Name, ty: &Ty) -> bool {
         let declared = l.ty().is_some_and(|t| is_ptr_type(&t));
         let init = l.initializer();
+        // `let p: *mut i32 = &x;`: a shared reference doesn't coerce to a `*mut`.
+        if let Some(ast::Type::PtrType(pt)) = l.ty()
+            && pt.mut_token().is_some()
+            && let Some(ast::Expr::RefExpr(r)) = init.as_ref().map(strip_parens)
+            && r.mut_token().is_none()
+            && r.raw_token().is_none()
+        {
+            let found = r
+                .expr()
+                .and_then(|x| self.raw.get(&self.range(x.syntax())).cloned())
+                .unwrap_or(Ty::Unknown);
+            let msg = format!(
+                "mismatched types: expected raw pointer `{}`, found reference `&{}` (types differ in mutability)",
+                self.describe(ty),
+                self.describe(&found)
+            );
+            self.error(r.syntax(), msg);
+        }
         // `let r = unsafe { &mut *p };`: `r` holds p's cell too.
         let reborrow = init.as_ref().is_some_and(|i| match unsafe_tail(i) {
             ast::Expr::RefExpr(r) => match r.expr().map(|e| strip_parens(&e)) {
@@ -440,6 +553,13 @@ impl Checker<'_> {
         args: &[ast::Expr],
         t: Ty,
     ) -> Option<Ty> {
+        let method = ptr_method_alias(method);
+        // (The pointer's type, and what it points at.)
+        let ptr_t = match self.shallow(&t) {
+            p @ Ty::Ptr { .. } => p,
+            other => Ty::ptr(true, other),
+        };
+        let t = ptr_t.pointee().clone();
         let in_cell = self.cellable(&t);
         let out = match method {
             "is_null" => Ty::Bool,
@@ -456,25 +576,27 @@ impl Checker<'_> {
                     let r = self.range(m.syntax());
                     self.slot_calls.insert(r);
                 }
-                Ty::Option(Box::new(t))
+                // (A `NonNull`'s are never `None`: `&T` itself.)
+                if matches!(ptr_t, Ty::Ptr { nonnull: true, .. }) {
+                    t.clone()
+                } else {
+                    Ty::Option(Box::new(t.clone()))
+                }
+            }
+            // `nn.as_ptr()`: the `*mut T` it holds.
+            "as_ptr" if matches!(ptr_t, Ty::Ptr { nonnull: true, .. }) => {
+                self.arg_count(m.syntax(), "method", 0, args.len());
+                Ty::ptr(true, t.clone())
             }
             "read" => t,
             "write" => {
                 if let Some(a) = args.first() {
                     self.check(a, &t);
                 }
-                if !in_cell {
-                    self.error(
-                        m.syntax(),
-                        "`write()` through a pointer to a struct or collection isn't supported yet; assign `*p = ..`",
-                    );
-                }
                 Ty::Unit
             }
             // Within one buffer (`v.as_ptr()`): the slot at another index, or the distance.
-            "add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset"
-                if in_cell =>
-            {
+            "add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset" =>             {
                 let n = if matches!(method, "offset" | "wrapping_offset") {
                     Ty::Int(IntKind::Isize)
                 } else {
@@ -484,30 +606,119 @@ impl Checker<'_> {
                 if let Some(a) = args.first() {
                     self.check(a, &n);
                 }
-                t
+                ptr_t.clone()
             }
-            "offset_from" if in_cell => {
+            "offset_from" => {
                 self.arg_count(m.syntax(), "method", 1, args.len());
                 if let Some(a) = args.first() {
-                    self.check(a, &t);
-                    self.ptr_cell(a);
+                    self.check(a, &ptr_t);
+                    if in_cell {
+                        self.ptr_cell(a);
+                    }
                 }
                 Ty::Int(IntKind::Isize)
             }
-            "add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset"
-            | "offset_from" => {
-                self.error(
-                    m.syntax(),
-                    format!(
-                        "`{method}()` on a raw pointer to a struct or collection isn't supported (only pointers to numbers, strings or bools in a Vec, array or slice move)"
-                    ),
-                );
-                for a in args {
-                    self.infer(a, None);
+            // `p.replace(v)`: the old value, `v` in its place; `p.swap(q)`: the two places
+            // exchange values.
+            // `src.copy_to(dst, n)` / `dst.copy_from(src, n)` (and `_nonoverlapping`).
+            "copy_to" | "copy_to_nonoverlapping" | "copy_from" | "copy_from_nonoverlapping" => {
+                self.arg_count(m.syntax(), "method", 2, args.len());
+                if let Some(a) = args.first() {
+                    self.check(a, &ptr_t);
+                    if in_cell {
+                        self.ptr_cell(a);
+                    }
                 }
-                return Some(Ty::Unknown);
+                if let Some(n) = args.get(1) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                Ty::Unit
             }
-            "byte_add" | "byte_sub" | "addr" | "cast" | "cast_mut" | "cast_const" => {
+            "write_bytes" => {
+                self.arg_count(m.syntax(), "method", 2, args.len());
+                if let Some(b) = args.first() {
+                    self.check(b, &Ty::Int(IntKind::U8));
+                }
+                if let Some(n) = args.get(1) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                self.check_write_bytes(m.syntax(), &ptr_t, args.first());
+                Ty::Unit
+            }
+            "len" if matches!(t, Ty::Vec(_)) => {
+                self.arg_count(m.syntax(), "method", 0, args.len());
+                Ty::Int(IntKind::Usize)
+            }
+            "replace" => {
+                self.arg_count(m.syntax(), "method", 1, args.len());
+                if let Some(a) = args.first() {
+                    self.check(a, &t);
+                }
+                t.clone()
+            }
+            "swap" => {
+                self.arg_count(m.syntax(), "method", 1, args.len());
+                if let Some(a) = args.first() {
+                    self.check(a, &ptr_t);
+                    if in_cell {
+                        self.ptr_cell(a);
+                    }
+                }
+                Ty::Unit
+            }
+            "cast_mut" | "cast_const" => {
+                self.arg_count(m.syntax(), "method", 0, args.len());
+                match &ptr_t {
+                    Ty::Ptr { nonnull, inner, .. } => Ty::Ptr {
+                        mutable: method == "cast_mut",
+                        nonnull: *nonnull,
+                        inner: inner.clone(),
+                    },
+                    p => p.clone(),
+                }
+            }
+            "cast" => {
+                self.arg_count(m.syntax(), "method", 0, args.len());
+                let to = m
+                    .generic_arg_list()
+                    .and_then(|l| l.generic_args().next())
+                    .and_then(|g| match g {
+                        ast::GenericArg::TypeArg(ta) => ta.ty(),
+                        _ => None,
+                    })
+                    .map(|ty| self.lower_type(&ty));
+                if let Some(to) = to {
+                    let (f, z) = (self.zonk(&t), self.zonk(&to));
+                    let kind = self.ptr_cast(&f, &z);
+                    if kind != PtrCast::Same {
+                        let r = self.range(m.syntax());
+                        self.ptrs.casts.insert(r, kind.clone());
+                    }
+                    if kind == PtrCast::Layout {
+                        let msg = format!(
+                            "`cast()` from a pointer to `{}` to a pointer to `{}` isn't supported: values have no memory layout to reinterpret",
+                            self.describe(&f),
+                            self.describe(&z)
+                        );
+                        self.error(m.syntax(), msg);
+                        return Some(Ty::Unknown);
+                    }
+                    if kind == PtrCast::Same {
+                        self.unify(&f, &z);
+                    }
+                    match &ptr_t {
+                        Ty::Ptr { mutable, nonnull, .. } => Ty::Ptr {
+                            mutable: *mutable,
+                            nonnull: *nonnull,
+                            inner: Box::new(z),
+                        },
+                        p => p.clone(),
+                    }
+                } else {
+                    ptr_t.clone()
+                }
+            }
+            "byte_add" | "byte_sub" | "addr" => {
                 let msg = format!(
                     "`{method}()` on a raw pointer isn't supported: values have no memory layout to point into (use indices into the Vec)"
                 );
@@ -525,6 +736,81 @@ impl Checker<'_> {
         let r = self.range(m.syntax());
         self.ptrs.methods.insert(r, in_cell);
         Some(out)
+    }
+
+    /// The field a transparent wrapper type wraps (its JS name) and that field's type:
+    /// `MaybeUninit<T>`, `ManuallyDrop<T>`, `UnsafeCell<T>` (their preludes' `value`), or a
+    /// `#[repr(transparent)]` struct of the file.
+    pub(super) fn transparent_field(&mut self, t: &Ty) -> Option<(String, Ty)> {
+        let Ty::Adt(name, targs) = self.shallow(t) else {
+            return None;
+        };
+        let field = if matches!(name.as_str(), "MaybeUninit" | "ManuallyDrop" | "UnsafeCell") {
+            "value".to_string()
+        } else {
+            let src = self.src;
+            let root = self
+                .file_root
+                .get_or_init(|| ast::SourceFile::parse(src, crate::macros::EDITION).tree().syntax().clone())
+                .clone();
+            crate::layout::is_transparent_wrapper(&name, &root)?
+        };
+        if !self.adts.defs.get(&name).is_some_and(|d| !d.is_enum) {
+            return None;
+        }
+        let v = self.variant_inst(&name, 0, &targs);
+        let (_, f) = v.field(&field)?;
+        Some((f.js.clone(), f.ty.clone()))
+    }
+
+    /// What a cast from a pointer to `from` to a pointer to `to` does (see `PtrCast`), unifying
+    /// the pointees it relates.
+    pub(super) fn ptr_cast(&mut self, from: &Ty, to: &Ty) -> PtrCast {
+        let (from, to) = (self.zonk(from), self.zonk(to));
+        if cast_kind(&from, &to) == PtrCast::Same {
+            return PtrCast::Same;
+        }
+        if let Some((f, inner)) = self.transparent_field(&from)
+            && cast_kind(&self.zonk(&inner), &to) == PtrCast::Same
+        {
+            self.unify(&inner, &to);
+            return PtrCast::Project(f);
+        }
+        if let Some((f, inner)) = self.transparent_field(&to)
+            && cast_kind(&from, &self.zonk(&inner)) == PtrCast::Same
+        {
+            self.unify(&from, &inner);
+            return PtrCast::Unproject(f);
+        }
+        if let Ty::Vec(e) = &from
+            && cast_kind(e, &to) == PtrCast::Same
+        {
+            self.unify(e, &to);
+            return PtrCast::Decay;
+        }
+        if let Ty::Vec(e) = &to
+            && cast_kind(&from, e) == PtrCast::Same
+        {
+            self.unify(&from, e);
+            return PtrCast::Gather;
+        }
+        PtrCast::Layout
+    }
+
+    /// `write_bytes(p, b, n)` on a `*mut T`: zeroing works for any `T`; another byte only for a
+    /// `u8` / `i8` buffer (anything else needs a memory layout).
+    fn check_write_bytes(&mut self, n: &ra_ap_syntax::SyntaxNode, p: &Ty, byte: Option<&ast::Expr>) {
+        let zero = byte.is_some_and(|b| {
+            matches!(strip_parens(b), ast::Expr::Literal(l) if l.syntax().text().to_string().trim_end_matches("u8") == "0")
+        });
+        let elem = self.zonk(self.shallow(p).pointee());
+        if !zero && !matches!(elem, Ty::Int(IntKind::U8 | IntKind::I8) | Ty::Unknown) {
+            let msg = format!(
+                "`write_bytes` of a non-zero byte into `{}` values isn't supported: values have no memory layout to fill (only zeroing, or `u8` / `i8` buffers)",
+                self.describe(&elem)
+            );
+            self.error(n, msg);
+        }
     }
 
     /// `ptr::null()`, `ptr::eq(a, b)`, `Box::into_raw(b)`, `Box::from_raw(p)`,
@@ -564,15 +850,168 @@ impl Checker<'_> {
                     (None, None) => self.fresh(VarKind::General),
                 }
             }
-            ["ptr", "null" | "null_mut"] => {
+            ["ptr", f @ ("null" | "null_mut")] => {
                 count(self, 0);
+                let mutable = *f == "null_mut";
                 match turbofish.first() {
-                    Some(t) => self.lower_type(t),
+                    Some(t) => {
+                        let t = self.lower_type(t);
+                        Ty::ptr(mutable, t)
+                    }
                     None => match expected {
                         Some(t) => t.clone(),
-                        None => self.fresh(VarKind::General),
+                        None => {
+                            let v = self.fresh(VarKind::General);
+                            Ty::ptr(mutable, v)
+                        }
                     },
                 }
+            }
+            // `NonNull::new(p)`: `p`, which is `None` when null; `new_unchecked(p)`: `p`.
+            ["NonNull", f @ ("new" | "new_unchecked")] => {
+                count(self, 1);
+                let t = match (args.first(), turbofish.first()) {
+                    (Some(a), Some(t)) => {
+                        let t = self.lower_type(t);
+                        let p = Ty::ptr(true, t);
+                        self.check(a, &p)
+                    }
+                    (Some(a), None) => self.infer(a, None),
+                    (None, _) => Ty::Unknown,
+                };
+                let nn = Ty::Ptr {
+                    mutable: true,
+                    nonnull: true,
+                    inner: Box::new(self.shallow(&t).pointee().clone()),
+                };
+                if let Some(a) = args.first()
+                    && self.cellable(&t)
+                {
+                    self.ptr_cell(a);
+                }
+                if *f == "new" { Ty::Option(Box::new(nn)) } else { nn }
+            }
+            // `NonNull::from(&mut x)`: a pointer to `x`, as `&mut x as *mut T` is.
+            ["NonNull", "from"] => {
+                count(self, 1);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if let Some(a) = args.first()
+                    && self.cellable(&t)
+                {
+                    self.ptr_cell(a);
+                }
+                Ty::Ptr {
+                    mutable: true,
+                    nonnull: true,
+                    inner: Box::new(t),
+                }
+            }
+            // `NonNull::dangling()`: a pointer nothing may be read through.
+            ["NonNull", "dangling"] => {
+                count(self, 0);
+                let inner = match (turbofish.first(), expected.map(|e| self.shallow(e))) {
+                    (Some(t), _) => self.lower_type(t),
+                    (None, Some(Ty::Ptr { inner, .. })) => *inner,
+                    _ => self.fresh(VarKind::General),
+                };
+                Ty::Ptr {
+                    mutable: true,
+                    nonnull: true,
+                    inner: Box::new(inner),
+                }
+            }
+            // `slice::from_raw_parts(p, n)`: the `n` elements from `p` on, a view of the buffer.
+            ["slice", "from_raw_parts" | "from_raw_parts_mut"]
+            | ["from_raw_parts" | "from_raw_parts_mut"] => {
+                count(self, 2);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if let Some(n) = args.get(1) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                let elem = self.shallow(&t).pointee().clone();
+                if let Some(a) = args.first()
+                    && self.cellable(&elem)
+                {
+                    self.ptr_cell(a);
+                }
+                Ty::Vec(Box::new(elem))
+            }
+            // `ptr::slice_from_raw_parts(p, n)`: a pointer to that slice.
+            ["ptr", f @ ("slice_from_raw_parts" | "slice_from_raw_parts_mut")] => {
+                count(self, 2);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if let Some(n) = args.get(1) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                let elem = self.shallow(&t).pointee().clone();
+                if let Some(a) = args.first()
+                    && self.cellable(&elem)
+                {
+                    self.ptr_cell(a);
+                }
+                Ty::ptr(f.ends_with("_mut"), Ty::Vec(Box::new(elem)))
+            }
+            // `ptr::copy(src, dst, n)` (memmove) / `copy_nonoverlapping`.
+            ["ptr", "copy" | "copy_nonoverlapping"] => {
+                count(self, 3);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if let Some(d) = args.get(1) {
+                    self.check(d, &t);
+                }
+                if let Some(n) = args.get(2) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                if self.cellable(&t) {
+                    for a in args.iter().take(2) {
+                        self.ptr_cell(a);
+                    }
+                }
+                Ty::Unit
+            }
+            // `ptr::write_bytes(p, 0, n)`: `n` all-zero values.
+            ["ptr", "write_bytes"] => {
+                count(self, 3);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if let Some(b) = args.get(1) {
+                    self.check(b, &Ty::Int(IntKind::U8));
+                }
+                if let Some(n) = args.get(2) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                self.check_write_bytes(c.syntax(), &t, args.get(1));
+                if let Some(a) = args.first()
+                    && self.cellable(&t)
+                {
+                    self.ptr_cell(a);
+                }
+                Ty::Unit
+            }
+            // `Vec::from_raw_parts(p, len, cap)`: the Vec `p` points into the start of.
+            ["Vec", "from_raw_parts"] => {
+                count(self, 3);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                for n in args.iter().skip(1).take(2) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                Ty::Vec(Box::new(self.shallow(&t).pointee().clone()))
             }
             ["ptr", "eq" | "addr_eq"] => {
                 count(self, 2);
@@ -587,8 +1026,12 @@ impl Checker<'_> {
                 }
                 Ty::Bool
             }
-            ["ptr", "read"] => {
+            ["ptr", "read" | "read_volatile" | "read_unaligned"] => {
                 count(self, 1);
+                // `ptr::read_volatile(&e)` (libm's `force_eval!`): the value of `e`.
+                if let Some(inner) = args.first().and_then(ref_of_value) {
+                    return Some(self.infer(&inner, None));
+                }
                 let t = match args.first() {
                     Some(a) => self.infer(a, None),
                     None => Ty::Unknown,
@@ -598,21 +1041,77 @@ impl Checker<'_> {
                 {
                     self.ptr_cell(a);
                 }
-                t
+                let t = self.shallow(&t);
+                t.pointee().clone()
             }
-            ["Box", "into_raw" | "leak"] => {
-                count(self, 1);
-                match args.first() {
+            ["ptr", "write" | "write_volatile" | "write_unaligned"] => {
+                count(self, 2);
+                let t = match args.first() {
                     Some(a) => self.infer(a, None),
                     None => Ty::Unknown,
+                };
+                let t = self.shallow(&t).pointee().clone();
+                if let Some(v) = args.get(1) {
+                    self.check(v, &t);
                 }
+                if let Some(a) = args.first()
+                    && self.cellable(&t)
+                {
+                    self.ptr_cell(a);
+                }
+                Ty::Unit
+            }
+            ["ptr", "swap" | "swap_nonoverlapping"] => {
+                count(self, 2 + usize::from(tail[1] == "swap_nonoverlapping"));
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if let Some(b) = args.get(1) {
+                    self.check(b, &t);
+                }
+                if let Some(n) = args.get(2) {
+                    self.check(n, &Ty::Int(IntKind::Usize));
+                }
+                if self.cellable(&t) {
+                    for a in args.iter().take(2) {
+                        self.ptr_cell(a);
+                    }
+                }
+                Ty::Unit
+            }
+            ["ptr", "replace"] => {
+                count(self, 2);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                let t = self.shallow(&t).pointee().clone();
+                if let Some(v) = args.get(1) {
+                    self.check(v, &t);
+                }
+                if let Some(a) = args.first()
+                    && self.cellable(&t)
+                {
+                    self.ptr_cell(a);
+                }
+                t
+            }
+            ["Box", f @ ("into_raw" | "leak")] => {
+                count(self, 1);
+                let t = match args.first() {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                if *f == "into_raw" { Ty::ptr(true, t) } else { t }
             }
             ["Box", "from_raw"] => {
                 count(self, 1);
-                match args.first() {
+                let t = match args.first() {
                     Some(a) => self.infer(a, None),
                     None => Ty::Unknown,
-                }
+                };
+                self.shallow(&t).pointee().clone()
             }
             ["mem", "transmute"] => {
                 count(self, 1);
@@ -662,5 +1161,37 @@ impl Checker<'_> {
             }
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cast_kind_same_pointee_only() {
+        let u8t = Ty::Int(IntKind::U8);
+        assert_eq!(cast_kind(&u8t, &u8t), PtrCast::Same);
+        assert_eq!(cast_kind(&Ty::IntLit, &u8t), PtrCast::Same);
+        assert_eq!(cast_kind(&u8t, &Ty::Unknown), PtrCast::Same);
+        assert_eq!(cast_kind(&u8t, &Ty::Int(IntKind::U16)), PtrCast::Layout);
+        assert_eq!(cast_kind(&Ty::Adt("A".into(), vec![]), &Ty::Adt("B".into(), vec![])), PtrCast::Layout);
+        assert_eq!(cast_kind(&Ty::Float { f32: false }, &Ty::Int(IntKind::U64)), PtrCast::Layout);
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use crate::ty::{IntKind, Ty};
+
+    #[test]
+    fn pointer_types_display_like_rustc() {
+        let i = Ty::Int(IntKind::I32);
+        assert_eq!(Ty::ptr(true, i.clone()).describe(), "*mut i32");
+        assert_eq!(Ty::ptr(false, i.clone()).describe(), "*const i32");
+        let nn = Ty::Ptr { mutable: true, nonnull: true, inner: Box::new(Ty::Adt("Node".into(), vec![])) };
+        assert_eq!(nn.describe(), "NonNull<Node>");
+        assert_eq!(Ty::Vec(Box::new(Ty::ptr(true, i.clone()))).describe(), "Vec<*mut i32>");
+        assert_eq!(Ty::ptr(true, i.clone()).pointee(), &i);
     }
 }

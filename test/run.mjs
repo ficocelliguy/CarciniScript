@@ -119,6 +119,62 @@ async function nativeResult(run) {
   };
 }
 
+// Pointer arithmetic is only for pointers into a Vec, array or slice: on a pointer to a whole
+// value it panics at run time (natively it is undefined behavior, so this has no rustc twin).
+if (wanted("panics: pointer arithmetic on a pointer to a local struct")) {
+  const name = "panics: pointer arithmetic on a pointer to a local struct";
+  try {
+    const file = path.join(outDir, "ptr_add_local.rs");
+    fs.writeFileSync(
+      file,
+      "struct P {\n    x: i32,\n}\nfn main() {\n    let p = P { x: 1 };\n    let q = &p as *const P;\n    let r = unsafe { q.add(1) };\n    println!(\"{}\", unsafe { (*r).x });\n}\n",
+    );
+    const { jsPath } = compileFixture(file);
+    const js = await runJs(jsPath);
+    const want = "pointer arithmetic is only supported on pointers into a Vec, array or slice";
+    if (js.code === 101 && js.panic.includes(want)) pass(name);
+    else fail(name, `want a panic with "${want}", got exit ${js.code}: ${js.panic}`);
+  } catch (e) {
+    fail(name, e.message);
+  }
+}
+
+if (wanted("panics: a cast into `MaybeUninit` of a plain buffer")) {
+  const name = "panics: a cast into `MaybeUninit` of a plain buffer";
+  try {
+    const file = path.join(outDir, "ptr_unproject_plain.rs");
+    fs.writeFileSync(
+      file,
+      "use std::mem::MaybeUninit;\nfn main() {\n    let v = vec![1u8, 2];\n    let p = v.as_ptr().cast::<MaybeUninit<u8>>();\n    println!(\"{}\", unsafe { (*p).assume_init() });\n}\n",
+    );
+    const { jsPath } = compileFixture(file);
+    const js = await runJs(jsPath);
+    const want = "casting a pointer to a value to a pointer to its wrapper isn't supported";
+    if (js.code === 101 && js.panic.includes(want)) pass(name);
+    else fail(name, `want a panic with "${want}", got exit ${js.code}: ${js.panic}`);
+  } catch (e) {
+    fail(name, e.message);
+  }
+}
+
+if (wanted("prints: `{:p}` of pointers into a buffer step by the element size")) {
+  const name = "prints: `{:p}` of pointers into a buffer step by the element size";
+  try {
+    const file = path.join(outDir, "ptr_fmt_p.rs");
+    fs.writeFileSync(
+      file,
+      "fn main() {\n    let v = vec![1u32, 2, 3];\n    let p = v.as_ptr();\n    let q = unsafe { p.add(2) };\n    let w = vec![1u64; 2];\n    println!(\"{:p} {:p} {:p} {:p}\", p, q, p, w.as_ptr());\n}\n",
+    );
+    const { jsPath } = compileFixture(file);
+    const js = await runJs(jsPath);
+    const [a, b, c, d] = (js.stdout ?? js.lines?.join("\n") ?? "").trim().split(" ").map((x) => parseInt(x, 16));
+    if (js.code === 0 && b - a === 8 && a === c && d !== a) pass(name);
+    else fail(name, `got exit ${js.code}: ${JSON.stringify(js)}`);
+  } catch (e) {
+    fail(name, e.message);
+  }
+}
+
 // --- differential fixtures (built natively in the background, in order)
 const fixtures = fs
   .readdirSync(path.join(here, "fixtures"))
@@ -1245,7 +1301,6 @@ const rejected = [
   ["a missing item named inside a macro", "}\nmod geo {\n    pub const UNIT: &str = \"m\";\n}\nfn f() {\n    println!(\"{}\", geo::UNITS);", "7:20 cannot find `UNITS` in module `geo`"],
   ["reaching into a private nested module", "}\nmod a {\n    mod b {\n        pub fn f() {}\n    }\n}\nfn g() {\n    a::b::f();", "9:5 module `b` is private"],
   ["a `super::` path to a missing item", "}\nmod a {\n    pub mod b {\n        pub fn f() -> i32 {\n            super::missing()\n        }\n    }\n}\nfn g() {", "6:13 cannot find `missing` in module `a`"],
-  ["pointer arithmetic on a struct pointer", "let v = vec![String::new()];\n    let p: *const Vec<String> = &v;\n    let _q = unsafe { p.add(1) };", "4:23 `add()` on a raw pointer to a struct or collection isn't supported"],
   ["JSON of a closure", "let f = |x: i32| x + 1;\n    let s = js::JSON::stringify(&f);", "3:33 the trait bound `impl Fn(i32) -> i32: Serialize` is not satisfied"],
   ["JSON::parse without a target type", "let v = js::JSON::parse(\"1\");", "2:13 type annotations needed (say what to parse into, e.g. `JSON::parse::<Config>(..)`)"],
   ["a misspelled Date method", "let d = js::Date::new();\n    let h = d.get_hour();", "3:15 no method named `get_hour` found for struct `Date` in the current scope (a similar name exists: `get_hours`)"],
@@ -1280,6 +1335,14 @@ const rejected = [
   ["an integer cast to a pointer", "let p = 0x1000 as *const i32;", "2:13 casting an integer to a raw pointer isn't supported"],
   ["an integer variable cast to a pointer", "let n: usize = 8;\n    let p = n as *const i32;", "3:13 casting an integer to a raw pointer isn't supported"],
   ["a pointer cast to another pointee type", "let x = 1u32;\n    let p = &x as *const u32 as *const u8;", "3:13 casting a pointer to `u32` to a pointer to `u8` isn't supported: values have no memory layout to reinterpret"],
+  ["a shared reference into a `*mut` pointer", "let x = 1;\n    let p: *mut i32 = &x;", "3:23 mismatched types: expected raw pointer `*mut i32`, found reference `&i32`"],
+  ["a write through a `*const` pointer", "let x = 1;\n    let q = &x as *const i32;\n    unsafe { *q = 2; }", "4:14 cannot assign to `*q`, which is behind a `*const` pointer"],
+  ["a pointee's method on a raw pointer", "let s = String::from(\"a\");\n    let p = &s as *const String;\n    let _n = p.len();", "4:16 no method named `len` found for raw pointer `*const String`"],
+  ["a pointer `cast()` to another pointee type", "let v = vec![1u8, 2];\n    let p = v.as_ptr();\n    let _q = p.cast::<u16>();", "4:14 `cast()` from a pointer to `u8` to a pointer to `u16` isn't supported: values have no memory layout to reinterpret"],
+  ["byte offsets on a pointer", "let v = vec![1u8, 2];\n    let p = v.as_ptr();\n    let _q = unsafe { p.byte_add(1) };", "4:23 `byte_add()` on a raw pointer isn't supported: values have no memory layout to point into"],
+  ["a pointer `cast()` between unrelated structs", "let a = A { n: 1 };\n    let p = &a as *const A;\n    let _q = p.cast::<B>();\n}\nstruct A {\n    n: u32,\n}\nstruct B {\n    n: u32,", "4:14 `cast()` from a pointer to `A` to a pointer to `B` isn't supported"],
+  ["`as_mut_ptr` on a string", "let mut s = String::from(\"a\");\n    let _p = s.as_mut_ptr();", "3:14 `as_mut_ptr` on a string isn't supported"],
+  ["a non-zero `write_bytes` into `u32`s", "let mut v = vec![0u32; 4];\n    unsafe { std::ptr::write_bytes(v.as_mut_ptr(), 1, 4); }", "3:14 `write_bytes` of a non-zero byte into `u32` values isn't supported"],
   ["a reference cast to a pointer to another struct", "}\nstruct A {\n    n: u32,\n}\nstruct B {\n    n: u32,\n}\nfn g(a: &A) -> &B {\n    unsafe { &*(a as *const A as *const B) }", "10:17 casting a pointer to `A` to a pointer to `B` isn't supported"],
   ["transmute between sizes", "let x: u64 = unsafe { std::mem::transmute(1u32) };", "2:27 cannot transmute between types of different sizes"],
   ["transmute of a Vec", "let x: u64 = unsafe { std::mem::transmute(vec![1u8]) };", "2:27 `transmute` from `Vec<u8>` to `u64` isn't supported"],
@@ -1983,6 +2046,26 @@ for (const f of fs.readdirSync(path.join(here, "rendered")).filter((f) => f.ends
   const want = r.stderr.replace(/\r\n/g, "\n");
   if (out.rendered !== want) fail(name, `--- rustc\n${want}--- ours\n${out.rendered}`);
   else if (formatDiagnostics(src, f, out.diagnostics) !== out.rendered) fail(name, "formatDiagnostics differs from rendered");
+  else pass(name);
+}
+
+// Pointer casts that need a memory layout are this compiler's errors (rustc accepts them), so
+// rustc can't render them; they must still come out in rustc's shape.
+if (wanted("rendered ptr_layout_errors")) {
+  const name = "rendered ptr_layout_errors";
+  const src =
+    "fn main() {\n    let v = vec![1u8, 2];\n    let p = v.as_ptr();\n    let _q = p.cast::<u16>();\n    let _r = unsafe { p.byte_add(1) };\n}\n";
+  const out = compile(src, "ptr_layout_errors.rs");
+  const want =
+    "error: `cast()` from a pointer to `u8` to a pointer to `u16` isn't supported: values have no memory layout to reinterpret\n" +
+    " --> ptr_layout_errors.rs:4:14\n" +
+    "  |\n" +
+    "4 |     let _q = p.cast::<u16>();\n" +
+    "  |              ^^^^^^^^^^^^^^^\n";
+  if (out.code !== null || !out.rendered.startsWith(want) || !out.rendered.includes(" --> ptr_layout_errors.rs:5:23\n"))
+    fail(name, `--- want (start)\n${want}--- ours\n${out.rendered}`);
+  else if (formatDiagnostics(src, "ptr_layout_errors.rs", out.diagnostics) !== out.rendered)
+    fail(name, "formatDiagnostics differs from rendered");
   else pass(name);
 }
 

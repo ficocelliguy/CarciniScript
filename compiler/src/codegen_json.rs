@@ -23,6 +23,11 @@ fn subst(t: &Ty, m: &HashMap<String, Ty>) -> Ty {
         Ty::Option(e) => Ty::Option(b(e)),
         Ty::Set(e) => Ty::Set(b(e)),
         Ty::RefCell(e) => Ty::RefCell(b(e)),
+        Ty::Ptr { mutable, nonnull, inner } => Ty::Ptr {
+            mutable: *mutable,
+            nonnull: *nonnull,
+            inner: b(inner),
+        },
         Ty::Coll(k, v) => Ty::Coll(*k, b(v)),
         Ty::Map(k, v) => Ty::Map(b(k), b(v)),
         Ty::Result(a, e) => Ty::Result(b(a), b(e)),

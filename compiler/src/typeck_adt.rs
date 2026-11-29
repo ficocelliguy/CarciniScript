@@ -1495,6 +1495,11 @@ impl Checker<'_> {
                 Some(def) => def.implements(t),
                 None => true,
             },
+            // A raw pointer is `Copy`, compares and hashes by address, and `{:?}` prints it.
+            Ty::Ptr { .. } => matches!(
+                t,
+                "Copy" | "Clone" | "PartialEq" | "Eq" | "Hash" | "PartialOrd" | "Ord" | "Debug" | "Pointer"
+            ),
             Ty::Float { .. } => !matches!(t, "Eq" | "Ord" | "Hash"),
             Ty::Str | Ty::Vec(_) => {
                 t != "Copy" && ty.inner_types().iter().all(|i| self.implements(i, t))
@@ -3322,6 +3327,7 @@ impl Checker<'_> {
                         }
                     }
                 }
+                self.finish_slot_args(args, &[]);
                 // (`S::take(vec![(1, &mut x)])`: see `FnSig::vec_slot_params`.)
                 let skip = usize::from(method.receiver.is_some());
                 for (a, s) in args.iter().skip(skip).zip(method.vec_slot_params.clone()) {
@@ -4267,15 +4273,12 @@ fn fn_ptr_type(t: &ast::Type) -> bool {
 }
 
 fn first_adt(t: &Ty) -> Option<String> {
-    let mut found = None;
-    t.walk(&mut |x| {
-        if let Ty::Adt(n, _) = x
-            && found.is_none()
-        {
-            found = Some(n.clone());
-        }
-    });
-    found
+    // (Not behind a raw pointer, which compares and hashes by address.)
+    match t {
+        Ty::Adt(n, _) => Some(n.clone()),
+        Ty::Ptr { .. } => None,
+        _ => t.inner_types().iter().find_map(first_adt),
+    }
 }
 
 /// The segment names of a path (`Shape::Circle` → `["Shape", "Circle"]`).

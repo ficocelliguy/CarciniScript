@@ -158,7 +158,7 @@ pub fn for_message(message: &str, severity: &str) -> Option<String> {
         COLLECT_WRAPPED
     } else if has("cannot apply unary operator `-` to type `u") {
         UNSIGNED_NEG
-    } else if m == "`String` is not an iterator" || m == "`&str` is not an iterator" {
+    } else if matches!(m, "`String` is not an iterator" | "`&str` is not an iterator" | "`&String` is not an iterator" | "`&&str` is not an iterator") {
         STR_ITER
     } else if m.contains("on ambiguous numeric type") {
         AMBIGUOUS_NUM

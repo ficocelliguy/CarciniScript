@@ -264,13 +264,39 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) {
                     .filter_map(|e| e.into_token())
                     .filter(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
                     .collect();
+                // The tokens inside a turbofish's `<..>` (`Vec::<Pt>::new()`, `size_of::<Pt>()`),
+                // where an alias is a type.
+                let mut in_ty = vec![false; toks.len()];
+                let mut depth = 0i32;
+                for j in 0..toks.len() {
+                    let x = toks[j].text();
+                    let prev = |k: usize| (j >= k).then(|| toks[j - k].text());
+                    if depth > 0 {
+                        in_ty[j] = true;
+                        match x {
+                            "<" => depth += 1,
+                            // (`->` in a `fn() -> T` isn't a closing `>`.)
+                            ">" if prev(1) == Some("-") => {}
+                            ">" | ">>" => depth -= x.len() as i32,
+                            _ => {}
+                        }
+                        depth = depth.max(0);
+                    } else if x == "<"
+                        && (prev(1) == Some("::") || (prev(1) == Some(":") && prev(2) == Some(":")))
+                    {
+                        depth = 1;
+                    }
+                }
                 for (i, t) in toks.iter().enumerate() {
                     let at = |j: usize| toks.get(j).map(|t| t.text().to_string());
                     let path_next = at(i + 1).as_deref() == Some("::")
                         || (at(i + 1).as_deref() == Some(":") && at(i + 2).as_deref() == Some(":"));
                     let path_before = i > 0
                         && matches!(at(i - 1).as_deref(), Some("::" | ":" | "$" | "." | "'"));
-                    if t.kind() != SyntaxKind::IDENT || !path_next || path_before {
+                    // An alias as a type: in a turbofish, or after `as`.
+                    let as_type = !path_next
+                        && (in_ty[i] || (i > 0 && at(i - 1).as_deref() == Some("as")));
+                    if t.kind() != SyntaxKind::IDENT || !(path_next || as_type) || path_before {
                         continue;
                     }
                     let Some(a) = find(&table, t.text(), &n) else {
@@ -282,11 +308,20 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) {
                     // A generic alias takes its arguments by turbofish: `C::<i32>::MIN`.
                     let mut end = t.text_range().end();
                     let mut args = Vec::new();
-                    if !a.params.is_empty() {
-                        let lt = if at(i + 1).as_deref() == Some("::") { i + 2 } else { i + 3 };
-                        if at(lt).as_deref() != Some("<") {
-                            continue;
-                        }
+                    // (A type takes them without the turbofish: `Vec::<C<i32>>`, and may leave
+                    // them to the defaults.)
+                    let lt = if as_type {
+                        i + 1
+                    } else if at(i + 1).as_deref() == Some("::") {
+                        i + 2
+                    } else {
+                        i + 3
+                    };
+                    let has_args = at(lt).as_deref() == Some("<");
+                    if !a.params.is_empty() && !has_args && !as_type {
+                        continue;
+                    }
+                    if !a.params.is_empty() && has_args {
                         // (`>>` closes two.)
                         let (mut depth, mut arg_start, mut close) = (0i32, lt + 1, None);
                         for (j, x) in toks.iter().enumerate().skip(lt) {
@@ -319,8 +354,13 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) {
                         n.text().to_string()[r].to_string()
                     };
                     let args: Vec<String> = args.into_iter().map(text_of).collect();
-                    let Some(new) = turbofish(&instantiate(a, &args)) else {
-                        continue;
+                    let new = if as_type {
+                        instantiate(a, &args)
+                    } else {
+                        let Some(new) = turbofish(&instantiate(a, &args)) else {
+                            continue;
+                        };
+                        new
                     };
                     edits.push((t.text_range().start().into(), end.into(), new));
                 }

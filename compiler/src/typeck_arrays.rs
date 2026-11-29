@@ -25,17 +25,36 @@ pub fn array_try_from_len(path: &ast::Path) -> Option<usize> {
 /// Result<[u8; 4], _> = s.try_into();`), one of the file's functions' parameters or its return
 /// type, a struct or variant field it fills (`S { a: s.try_into()? }`, `T(..)`,
 /// `.map(|a| S { a })`), or `u32::from_le_bytes(..)` and the like, through `?`, `.unwrap()`,
-/// `.expect(..)`, `.unwrap_or(..)`, `.ok()` and `.map_err(..)`.
-pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
+/// `.expect(..)`, `.unwrap_or(..)`, `.ok()` and `.map_err(..)`, `Some(..)` / `Ok(..)`, and the
+/// local it's bound to (`let a = s.try_into()?;`, then where `a` goes). A generic struct's field
+/// (`G { g: s.try_into()? }` with `g: T`) takes the length from the struct's own written type
+/// (`let x: G<[u8; 4]> = ..`, a return type `Result<G<[u8; 4]>, E>`).
+/// `ext` gives the written parameter types of another file's function, by the name it's called by.
+pub fn try_into_array_len(m: &ast::MethodCallExpr, ext: ExtParams) -> Option<usize> {
+    slot_len(m.syntax().clone(), vec![0], 0, ext)
+}
+
+/// The written parameter types of another file's function (`util::parse` / an imported `parse`).
+pub type ExtParams<'a> = &'a dyn Fn(&str) -> Option<Vec<Option<String>>>;
+
+/// The length of the array reached from the type the code around `n` writes for it, by taking in
+/// turn the generic arguments `path` numbers, outermost first: `[0]` for the `Result` of a
+/// `try_into()` (`Result<[u8; 4], _>`), `[]` once it's unwrapped, `[0, 0]` inside `Ok(G { .. })`.
+fn slot_len(
+    mut n: ra_ap_syntax::SyntaxNode,
+    mut path: Vec<usize>,
+    depth: u32,
+    ext: ExtParams,
+) -> Option<usize> {
     use ra_ap_syntax::{SyntaxKind, ast::HasLoopBody};
-    let mut n = m.syntax().clone();
-    // Whether the `Result` (or the `Option` of `.ok()`) has been unwrapped.
-    let mut unwrapped = false;
+    if depth > 6 {
+        return None;
+    }
     loop {
         let p = n.parent()?;
         match p.kind() {
             SyntaxKind::PAREN_EXPR => {}
-            SyntaxKind::TRY_EXPR => unwrapped = true,
+            SyntaxKind::TRY_EXPR => unwrap_step(&mut path)?,
             SyntaxKind::METHOD_CALL_EXPR => {
                 let mc = ast::MethodCallExpr::cast(p.clone())?;
                 if mc.receiver()?.syntax() != &n {
@@ -43,16 +62,18 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                 }
                 match &*mc.name_ref()?.text() {
                     "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" => {
-                        unwrapped = true
+                        unwrap_step(&mut path)?
                     }
-                    "ok" | "map_err" | "or_else" if !unwrapped => {}
-                    // `.map(|a| S { a })`: the struct field the closure's parameter fills.
-                    "map" if !unwrapped => {
+                    "ok" | "map_err" | "or_else" if path.first() == Some(&0) => {}
+                    // `.map(|a| S { a })`: where the closure's parameter goes.
+                    "map" if path.first() == Some(&0) => {
                         let Some(ast::Expr::ClosureExpr(c)) = mc.arg_list()?.args().next() else {
                             return None;
                         };
                         let name = single_param_name(&c)?;
-                        return binding_field_len(c.body()?.syntax(), &name);
+                        let body = c.body()?;
+                        return name_uses(body.syntax(), &name, None)
+                            .find_map(|u| slot_len(u, path[1..].to_vec(), depth + 1, ext));
                     }
                     _ => return None,
                 }
@@ -62,51 +83,99 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                 if l.initializer()?.syntax() != &n {
                     return None;
                 }
-                let t = l.ty()?;
-                return if unwrapped {
-                    type_len(&t)
-                } else {
-                    type_len(&first_type_arg(&t)?)
-                };
+                if let Some(t) = l.ty() {
+                    return len_at(&t, &path);
+                }
+                // `let a = s.try_into()?;`: where `a` goes after it.
+                let ast::Pat::IdentPat(ip) = l.pat()? else { return None };
+                let name = ra_ap_syntax::ast::HasName::name(&ip)?.text().to_string();
+                let scope = l.syntax().parent()?;
+                return name_uses(&scope, &name, Some(&l))
+                    .find_map(|u| slot_len(u, path.clone(), depth + 1, ext));
             }
-            SyntaxKind::ARG_LIST if unwrapped => {
+            SyntaxKind::ARG_LIST => {
                 let i = p.children().position(|c| c == n)?;
                 let call = p.parent()?;
                 let (name, i) = if let Some(c) = ast::CallExpr::cast(call.clone()) {
                     let ast::Expr::PathExpr(f) = c.expr()? else {
                         return None;
                     };
-                    let path = f.path()?;
-                    let name = path.segment()?.name_ref()?.text().to_string();
+                    let fpath = f.path()?;
+                    let name = fpath.segment()?.name_ref()?.text().to_string();
                     // `u32::from_le_bytes(..)`: the integer's size in bytes.
                     if matches!(name.as_str(), "from_le_bytes" | "from_be_bytes" | "from_ne_bytes") {
-                        let ty = path.qualifier()?.segment()?.name_ref()?.text().to_string();
+                        if !path.is_empty() {
+                            return None;
+                        }
+                        let ty = fpath.qualifier()?.segment()?.name_ref()?.text().to_string();
                         return int_bytes(&ty);
+                    }
+                    // `Some(a)` / `Ok(a)` / `Err(a)`: the slot of the whole call, one level in.
+                    if fpath.qualifier().is_none() && matches!(name.as_str(), "Some" | "Ok" | "Err") {
+                        path.insert(0, usize::from(name == "Err"));
+                        n = call;
+                        continue;
                     }
                     (name, i)
                 } else {
-                    let mc = ast::MethodCallExpr::cast(call)?;
+                    let mc = ast::MethodCallExpr::cast(call.clone())?;
                     (mc.name_ref()?.text().to_string(), i + 1)
                 };
+                // Another file's function: its parameter as written there.
+                if file_fn(&p, &name).is_none()
+                    && let Some(c) = ast::CallExpr::cast(call.clone())
+                    && let Some(ast::Expr::PathExpr(pe)) = c.expr()
+                    && let Some(written) = pe.path().and_then(|fp| ext(&fp.syntax().text().to_string()))
+                {
+                    let t = parse_type(written.get(i)?.as_deref()?)?;
+                    return len_at(&t, &path);
+                }
                 let Some(f) = file_fn(&p, &name) else {
                     // `T(s.try_into()?)`: a tuple struct or variant's field.
-                    let c = ast::CallExpr::cast(p.parent()?)?;
+                    let c = ast::CallExpr::cast(call)?;
                     let ast::Expr::PathExpr(pe) = c.expr()? else { return None };
-                    return type_len(&tuple_field_type(&pe.path()?, i)?);
+                    let item = item_of(&pe.path()?)?;
+                    let ast::FieldList::TupleFieldList(l) = &item.0 else { return None };
+                    let t = l.fields().nth(i)?.ty()?;
+                    match generic_param_index(&item.1, &t) {
+                        Some(j) => {
+                            path.insert(0, j);
+                            n = c.syntax().clone();
+                            continue;
+                        }
+                        None => return len_at(&t, &path),
+                    }
                 };
                 let mut params: Vec<Option<ast::Type>> = Vec::new();
                 let pl = f.param_list()?;
                 if pl.self_param().is_some() {
                     params.push(None);
-                } else if i > 0 && ast::MethodCallExpr::can_cast(p.parent()?.kind()) {
+                } else if i > 0 && ast::MethodCallExpr::can_cast(call.kind()) {
                     return None;
                 }
                 params.extend(pl.params().map(|p| p.ty()));
-                return type_len(params.get(i)?.as_ref()?);
+                return len_at(params.get(i)?.as_ref()?, &path);
             }
-            // `S { a: s.try_into().unwrap() }`: the field's written type.
-            SyntaxKind::RECORD_EXPR_FIELD if unwrapped => {
-                return record_field_len(&ast::RecordExprField::cast(p)?);
+            // `S { a: s.try_into().unwrap() }`: the field's written type; for a generic struct's
+            // `g: T`, the struct's own slot, `T` in.
+            SyntaxKind::RECORD_EXPR_FIELD => {
+                let f = ast::RecordExprField::cast(p)?;
+                let field = f.field_name()?.text().to_string();
+                let rec = f.syntax().ancestors().find_map(ast::RecordExpr::cast)?;
+                let item = item_of(&rec.path()?)?;
+                let ast::FieldList::RecordFieldList(l) = &item.0 else { return None };
+                let t = l
+                    .fields()
+                    .find(|x| ra_ap_syntax::ast::HasName::name(x).is_some_and(|n| n.text() == field))?
+                    .ty()?;
+                match generic_param_index(&item.1, &t) {
+                    Some(j) => {
+                        path.insert(0, j);
+                        n = rec.syntax().clone();
+                        continue;
+                    }
+                    None => return len_at(&t, &path),
+                }
             }
             // `a = s.try_into().unwrap();` with `let mut a: [u8; 4]`.
             SyntaxKind::BIN_EXPR => {
@@ -116,16 +185,11 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                 {
                     return None;
                 }
-                let t = place_written_type(&b.lhs()?)?;
-                return if unwrapped {
-                    type_len(&t)
-                } else {
-                    type_len(&first_type_arg(&t)?)
-                };
+                return len_at(&place_written_type(&b.lhs()?)?, &path);
             }
             // `match s.try_into() { Ok(b) => a = b, .. }` / `if let Ok(b) = s.try_into() { a = b }`
             // with `let mut a: [u8; 4]`: what the `Ok` binding is assigned to.
-            SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR if !unwrapped => {
+            SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR if path == [0] => {
                 let pats: Vec<(ast::Pat, ra_ap_syntax::SyntaxNode)> =
                     if let Some(me) = ast::MatchExpr::cast(p.clone()) {
                         if me.expr()?.syntax() != &n {
@@ -157,12 +221,7 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
             }
             SyntaxKind::RETURN_EXPR => {
                 let f = p.ancestors().find_map(ast::Fn::cast)?;
-                let t = f.ret_type()?.ty()?;
-                return if unwrapped {
-                    type_len(&t)
-                } else {
-                    type_len(&first_type_arg(&t)?)
-                };
+                return len_at(&f.ret_type()?.ty()?, &path);
             }
             SyntaxKind::STMT_LIST => {
                 let sl = ast::StmtList::cast(p.clone())?;
@@ -171,20 +230,125 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                 }
                 let block = p.parent()?;
                 if let Some(f) = block.parent().and_then(ast::Fn::cast) {
-                    let t = f.ret_type()?.ty()?;
-                    return if unwrapped {
-                        type_len(&t)
-                    } else {
-                        type_len(&first_type_arg(&t)?)
-                    };
+                    return len_at(&f.ret_type()?.ty()?, &path);
                 }
                 n = block;
+                continue;
+            }
+            // A branch of an `if` or a `match` arm: the slot of the whole `if` / `match`.
+            SyntaxKind::IF_EXPR => {
+                let i = ast::IfExpr::cast(p.clone())?;
+                if i.condition().is_some_and(|c| c.syntax() == &n) {
+                    return None;
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                let arm = ast::MatchArm::cast(p.clone())?;
+                if arm.expr()?.syntax() != &n {
+                    return None;
+                }
+                n = p.ancestors().find(|a| a.kind() == SyntaxKind::MATCH_EXPR)?;
+                continue;
+            }
+            // `.map(|a| G { g: a })`'s closure body: the `map` call's slot, one level in.
+            SyntaxKind::CLOSURE_EXPR => {
+                let c = ast::ClosureExpr::cast(p.clone())?;
+                if c.body()?.syntax() != &n {
+                    return None;
+                }
+                let args = p.parent().filter(|a| a.kind() == SyntaxKind::ARG_LIST)?;
+                let mc = ast::MethodCallExpr::cast(args.parent()?)?;
+                if &*mc.name_ref()?.text() != "map" {
+                    return None;
+                }
+                path.insert(0, 0);
+                n = mc.syntax().clone();
                 continue;
             }
             _ => return None,
         }
         n = p;
     }
+}
+
+/// A type parsed from its text.
+fn parse_type(text: &str) -> Option<ast::Type> {
+    let file = ast::SourceFile::parse(&format!("type X = {text};"), crate::macros::EDITION).tree();
+    file.syntax().descendants().find_map(ast::TypeAlias::cast)?.ty()
+}
+
+/// `?` / `.unwrap()` on the `Result` or `Option` the path is in: one level out.
+fn unwrap_step(path: &mut Vec<usize>) -> Option<()> {
+    if path.first() != Some(&0) {
+        return None;
+    }
+    path.remove(0);
+    Some(())
+}
+
+/// The length of the array that `path`'s generic arguments reach in `t`.
+fn len_at(t: &ast::Type, path: &[usize]) -> Option<usize> {
+    use ra_ap_syntax::ast::HasGenericArgs;
+    let mut t = t.clone();
+    for &i in path {
+        loop {
+            t = match t {
+                ast::Type::RefType(r) => r.ty()?,
+                ast::Type::ParenType(p) => p.ty()?,
+                _ => break,
+            };
+        }
+        let ast::Type::PathType(p) = &t else { return None };
+        let seg = p.path()?.segment()?;
+        let arg = seg
+            .generic_arg_list()?
+            .generic_args()
+            .filter_map(|a| match a {
+                ast::GenericArg::TypeArg(a) => a.ty(),
+                _ => None,
+            })
+            .nth(i)?;
+        t = arg;
+    }
+    type_len(&t)
+}
+
+/// The uses of the local `name` (as a whole expression) in `scope`, after `after` when given,
+/// up to the next `let` that binds the name again.
+fn name_uses<'a>(
+    scope: &ra_ap_syntax::SyntaxNode,
+    name: &'a str,
+    after: Option<&ast::LetStmt>,
+) -> impl Iterator<Item = ra_ap_syntax::SyntaxNode> + 'a {
+    use ra_ap_syntax::ast::HasName;
+    let start = after.map_or(scope.text_range().start(), |l| l.syntax().text_range().end());
+    let shadow = scope
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|l| l.syntax().text_range().start() >= start)
+        .find(|l| matches!(l.pat(), Some(ast::Pat::IdentPat(ip)) if ip.name().is_some_and(|n| n.text() == name)))
+        .map_or(scope.text_range().end(), |l| l.syntax().text_range().end());
+    scope.descendants().filter(move |d| {
+        let r = d.text_range();
+        r.start() >= start
+            && r.end() <= shadow
+            && ast::PathExpr::cast(d.clone()).is_some_and(|p| {
+                p.path().and_then(|p| p.as_single_name_ref()).is_some_and(|n| n.text() == name)
+            })
+    })
+}
+
+/// Which of `generics`' type parameters the field type `t` is, when it is one (`T` of
+/// `struct G<T> { g: T }`).
+fn generic_param_index(generics: &Option<ast::GenericParamList>, t: &ast::Type) -> Option<usize> {
+    use ra_ap_syntax::ast::HasName;
+    let ast::Type::PathType(p) = t else { return None };
+    let name = p.path()?.as_single_name_ref()?.text().to_string();
+    generics.as_ref()?.type_or_const_params().filter_map(|tp| match tp {
+        ast::TypeOrConstParam::Type(tp) => Some(tp),
+        _ => None,
+    })
+    .position(|tp| tp.name().is_some_and(|n| n.text() == name))
 }
 
 /// `Ok(b)` (or `Some(b)`, after `.ok()`) matched against a `try_into()`, with `body` where `b`
@@ -262,23 +426,29 @@ fn tuple_field_type(path: &ast::Path, i: usize) -> Option<ast::Type> {
 
 /// The fields of the one struct (or enum variant, for `E::V`) of the file that `path` names.
 fn item_fields(path: &ast::Path) -> Option<ast::FieldList> {
-    use ra_ap_syntax::ast::HasName;
+    item_of(path).map(|(f, _)| f)
+}
+
+/// The fields of the one struct (or enum variant) of the file that `path` names, with the
+/// struct's (or enum's) generic parameters.
+fn item_of(path: &ast::Path) -> Option<(ast::FieldList, Option<ast::GenericParamList>)> {
+    use ra_ap_syntax::ast::{HasGenericParams, HasName};
     let name = path.segment()?.name_ref()?.text().to_string();
     let root = path.syntax().ancestors().last()?;
     let named = |n: Option<ast::Name>| n.is_some_and(|n| n.text() == name);
-    let mut found: Vec<ast::FieldList> = Vec::new();
+    let mut found: Vec<(ast::FieldList, Option<ast::GenericParamList>)> = Vec::new();
     if let Some(q) = path.qualifier() {
         let en = q.segment()?.name_ref()?.text().to_string();
         for e in root.descendants().filter_map(ast::Enum::cast) {
             if e.name().is_some_and(|n| n.text() == en) {
                 for v in e.variant_list()?.variants().filter(|v| named(v.name())) {
-                    found.extend(v.field_list());
+                    found.extend(v.field_list().map(|f| (f, e.generic_param_list())));
                 }
             }
         }
     } else {
         for s in root.descendants().filter_map(ast::Struct::cast).filter(|s| named(s.name())) {
-            found.extend(s.field_list());
+            found.extend(s.field_list().map(|f| (f, s.generic_param_list())));
         }
     }
     (found.len() == 1).then(|| found.pop())?
@@ -324,17 +494,6 @@ fn type_len(t: &ast::Type) -> Option<usize> {
         ast::Type::RefType(r) => type_len(&r.ty()?),
         ast::Type::ParenType(p) => type_len(&p.ty()?),
         _ => array_type_dims(t).first().copied(),
-    }
-}
-
-/// `Result<T, E>` / `Option<T>`: `T`.
-fn first_type_arg(t: &ast::Type) -> Option<ast::Type> {
-    use ra_ap_syntax::ast::HasGenericArgs;
-    let ast::Type::PathType(p) = t else { return None };
-    let seg = p.path()?.segment()?;
-    match seg.generic_arg_list()?.generic_args().next()? {
-        ast::GenericArg::TypeArg(a) => a.ty(),
-        _ => None,
     }
 }
 

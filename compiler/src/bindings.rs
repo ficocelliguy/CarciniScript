@@ -342,7 +342,10 @@ fn doc(item: &impl HasAttrs) -> String {
 fn lower(t: &ast::Type, structs: &HashSet<String>) -> Ty {
     match t {
         ast::Type::RefType(r) => r.ty().map(|t| lower(&t, structs)).unwrap_or(Ty::Unknown),
-        ast::Type::PtrType(r) => r.ty().map(|t| lower(&t, structs)).unwrap_or(Ty::Unknown),
+        ast::Type::PtrType(r) => Ty::ptr(
+            r.mut_token().is_some(),
+            r.ty().map(|t| lower(&t, structs)).unwrap_or(Ty::Unknown),
+        ),
         ast::Type::ParenType(p) => p.ty().map(|t| lower(&t, structs)).unwrap_or(Ty::Unknown),
         ast::Type::SliceType(s) => Ty::Vec(Box::new(
             s.ty().map(|t| lower(&t, structs)).unwrap_or(Ty::Unknown),

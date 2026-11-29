@@ -65,6 +65,44 @@ pub fn type_layout(t: &ast::Type, root: &SyntaxNode) -> Option<Layout> {
     layout_in(t, root, &Subst::new(), 0)
 }
 
+/// The field a `#[repr(transparent)]` struct `name` of the file wraps (the one field that isn't a
+/// `PhantomData`): a pointer to the struct may be cast to a pointer to that field, and back.
+/// Tuple structs' field is `0`.
+pub fn is_transparent_wrapper(name: &str, root: &SyntaxNode) -> Option<String> {
+    let s = root
+        .descendants()
+        .filter_map(ast::Struct::cast)
+        .find(|s| s.name().is_some_and(|n| n.text() == name))?;
+    if !repr_of(&s).transparent {
+        return None;
+    }
+    let phantom = |t: Option<ast::Type>| t.is_some_and(|t| t.syntax().text().to_string().contains("PhantomData"));
+    let mut found = None;
+    match s.field_list()? {
+        ast::FieldList::RecordFieldList(l) => {
+            for f in l.fields() {
+                if !phantom(f.ty()) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(f.name()?.text().to_string());
+                }
+            }
+        }
+        ast::FieldList::TupleFieldList(l) => {
+            for (i, f) in l.fields().enumerate() {
+                if !phantom(f.ty()) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(i.to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The layout of the file's struct or enum `name` (not generic).
 pub fn named_layout(name: &str, root: &SyntaxNode) -> Option<Layout> {
     adt_layout(name, &[], root, 0)
@@ -613,6 +651,23 @@ mod tests {
         let file = ra_ap_syntax::SourceFile::parse(src, ra_ap_syntax::Edition::CURRENT).tree();
         let t = parse_type(ty)?;
         type_layout(&t, file.syntax()).map(|l| (l.size, l.align))
+    }
+
+    #[test]
+    fn transparent_wrappers_name_their_field() {
+        let src = "#[repr(transparent)] struct W(u32);
+#[repr(transparent)] #[derive(Debug)] struct M { v: f64, _p: PhantomData<u8> }
+#[repr(C)] struct C(u32);
+struct P(u32);
+#[repr(transparent)] struct Z { _p: PhantomData<u8> }";
+        let file = ra_ap_syntax::SourceFile::parse(src, ra_ap_syntax::Edition::CURRENT).tree();
+        let w = |n: &str| is_transparent_wrapper(n, file.syntax());
+        assert_eq!(w("W").as_deref(), Some("0"));
+        assert_eq!(w("M").as_deref(), Some("v"));
+        assert_eq!(w("C"), None);
+        assert_eq!(w("P"), None);
+        assert_eq!(w("Z"), None);
+        assert_eq!(w("Missing"), None);
     }
 
     #[test]
