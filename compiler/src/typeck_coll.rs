@@ -658,7 +658,7 @@ impl Checker<'_> {
                             "no method named `{method}` found for `{}` (you might have meant to use {alias})",
                             self.describe(&this)
                         );
-                        self.error_help(m.syntax(), msg, crate::diag_help::JS_NAMES);
+                        self.error_help(m.syntax(), msg, crate::diag_help::STD_NAMES);
                     }
                     None => {
                         let msg = format!(

@@ -309,6 +309,14 @@ impl Checker<'_> {
         builder
     }
 
+    /// `flat_map` / `flatten` of fixed-size arrays: their length, for `size_hint` (`flat_sizes`).
+    fn note_flat_size(&mut self, m: &ast::MethodCallExpr) {
+        if let Some(n) = self.flat_fixed_len(m) {
+            let r = self.range(m.syntax());
+            self.flat_sizes.insert(r, n);
+        }
+    }
+
     /// The element type of something a `for` loop / `zip` / `extend` / `flat_map` accepts.
     pub(super) fn iter_elem(&self, t: &Ty) -> Option<Ty> {
         match self.shallow(t) {
@@ -317,7 +325,7 @@ impl Checker<'_> {
                 Some(super::generic::subst(&self.adts.iter_items[&n], &map))
             }
             Ty::Coll(_, view) => self.iter_elem(&view),
-            Ty::Vec(e) | Ty::Set(e) | Ty::Option(e) => Some(*e),
+            Ty::Vec(e) | Ty::Set(e) | Ty::Option(e) | Ty::Result(e, _) => Some(*e),
             Ty::Iter { elem, .. } | Ty::IntoIter(elem) | Ty::Range(elem, _) => Some(*elem),
             Ty::Map(k, v) => Some(Ty::Tuple(vec![*k, *v])),
             Ty::Unknown => Some(Ty::Unknown),
@@ -703,6 +711,15 @@ impl Checker<'_> {
                                 let tr = self.range(tail.syntax());
                                 self.slot_wraps.insert(tr, false);
                             }
+                            // (Of a local holding `m.get_mut(k)` or a parameter, which codegen
+                            // doesn't see as a slot call: the result is the slot.)
+                            if self.option_slot_shape(recv) == Some(super::slots::SlotShape::Slot)
+                                && !matches!(super::strip_parens(recv), ast::Expr::MethodCallExpr(x)
+                                if self.slot_calls.contains(&self.range(x.syntax())))
+                            {
+                                let mr = self.range(m.syntax());
+                                self.slot_values.insert(mr);
+                            }
                         }
                         r
                     }
@@ -1034,6 +1051,7 @@ impl Checker<'_> {
             }
             "flat_map" => {
                 count(self, 1);
+                self.note_flat_size(m);
                 let r = fresh(self);
                 let produced = self.closure_arg(a0, vec![e], r);
                 match self.iter_elem(&produced) {
@@ -1050,6 +1068,7 @@ impl Checker<'_> {
             }
             "flatten" => {
                 count(self, 0);
+                self.note_flat_size(m);
                 // (`Result`s: their `Ok` values.)
                 let ok = match self.shallow(&e) {
                     Ty::Result(ok, _) => Some(*ok),

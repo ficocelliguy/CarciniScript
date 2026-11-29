@@ -114,29 +114,13 @@ The gaps fall into three parts:
 Compile errors in code a script could plausibly contain:
 
 - **A whole item of a `Vec<(usize, &mut T)>` collected from `iter_mut()`** over numbers,
-  strings or bools, wrapped other than as an argument (`let o = Some(&mut rs[1]);`). (Passed
-  to your function's or method's `&mut (usize, &mut i32)` parameter, `f(&mut rs[1])`, or its
-  `Option<&mut (usize, &mut i32)>` one, `f(Some(&mut rs[1]))`, it works.) Bind it
-  (`let t = &mut rs[1];`, `let (i, r) = &mut rs[1];`), write through its fields
-  (`*rs[1].1 = 9`), or pass `&rs[1]` (a copy with the values read, which is all a
-  `&(usize, &mut T)` can see). (A `Vec<&mut T>` indexes: `*rs[1] = 9`.)
-- **A `get_mut` / `peek_mut` result turned into a `Result` kept in a local and then used other
-  than matched, `?`-ed or unwrapped.** Of a number, string or bool, `HashMap::get_mut`,
-  `Vec::get_mut` and `Peekable::peek_mut` are a slot over the entry, element or buffered item:
-  matched (`if let Some(v) = m.get_mut(k)`), unwrapped (`*m.get_mut(k).unwrap() += 1`,
-  `.unwrap_or(&mut 0)`, `.unwrap_or_else(|| &mut spare)`, `m.get_mut(k).unwrap().push('!')`),
-  kept in a local, returned from your own `-> Option<&mut f64>`, passed to an `Option<&mut i32>`
-  parameter (to a bare type parameter, `fn show<T: Debug>(t: T)`, its value is passed), given
-  to `map` / `and_then` / `map_or` / `map_or_else` / `is_some_and` / `is_none_or` / `inspect`
-  (`m.get_mut(k).map(|v| *v += 1)`), or turned into a `Result`
-  (`*m.get_mut(k).ok_or(e)? += 1`; `let r = m.get_mut(k).ok_or(e);` then `r?`, `r.unwrap()`,
-  `r.is_ok()`, `match r { Ok(v) => .. }` / `if let Ok(v) = r`, `println!("{:?}", r)`,
-  `r.map(|v| *v += 5)` / `and_then` / `is_ok_and` / `inspect` (through `map_err` /
-  `inspect_err` too), or `r` passed to your own `Result<&mut i32, E>` parameter; returned from your own
-  `-> Result<&mut i32, E>`, as `m.get_mut(k).ok_or(e)` or `.ok_or_else(..)`); `copied()`,
-  `cloned()`, `is_some()`, `== None` and `&m.get_mut(k)` (a `&Option<&mut i32>`) read a copy.
-  `m.get_mut(k).ok_or(e)` passed straight to a function (keep it in a local first), and a kept
-  `Result` given to other methods (`r.ok()`, `r.unwrap_or(..)`), are a compile error.
+  strings or bools, pushed or passed on inside a new value (`v.push(&mut rs[1])`,
+  `f(vec![&mut rs[1]])`). (Bound, in a `let` of a `Some(..)`, `vec![..]`, array or tuple
+  literal (`let t = (&mut rs[1], 2);`), in your struct's `&'a mut (usize, &'b mut i32)` field,
+  as an argument to your `&mut (usize, &mut i32)` / `Option<&mut (usize, &mut i32)>`
+  parameter, or through `rs.get_mut(i)` / `first_mut()` / `last_mut()`, it works.) Build the
+  Vec in a `let` (`let mut v = vec![&mut rs[1]];`), or pass `&rs[1]` (a copy with the values
+  read, which is all a `&(usize, &mut T)` can see).
 
 ## Silent differences in common code
 
@@ -158,10 +142,11 @@ Compile errors in code a script could plausibly contain:
   of an `impl<T> G<T>`, `drop(g)`), which sees the same copy: assigning a new value to its `g`
   there doesn't reach the caller's. Given to a function written over the concrete type
   (`fn f(g: G<(u8, &mut i32)>)`) it's a compile error that asks for `mut`. A parameter of
-  your function or inherent method written `Vec<(u8, &mut i32)>`, `&mut Vec<&mut i32>` or `&[(u8,
-  &mut i32)]` holds slots too (given a literal or a Vec of slots; a plain Vec, such as one
-  your function returns, is wrapped as copies), but a trait method's parameter written so holds
-  copies, so writes through its items don't reach `x`.
+  your function or method written `Vec<(u8, &mut i32)>`, `&mut Vec<&mut i32>`, `&[(u8, &mut
+  i32)]`, `[&mut i32; 2]` or `Vec<&mut (u8, &mut i32)>` holds slots too (given a literal or a
+  Vec of slots; a plain Vec, such as one your function returns, is wrapped as copies). A trait
+  impl's method takes them where your trait's declaration writes the same type; an impl of a
+  std or bundled trait's method holds copies, so writes through its items don't reach `x`.
 - **`v.try_into()` from a slice or `Vec` to an array checks the length only where the code
   around it writes one**: a `let` annotation (`let a: [u8; 4] = ..` / `Result<[u8; 4], _>`),
   a parameter of one of the file's functions, the function's return type, a field of one of
@@ -184,11 +169,9 @@ Compile errors in code a script could plausibly contain:
   Their `{:?}` is rand's (`Normal { mean: 1.0, std_dev: 2.0 }`, `Gamma { repr: Large(..) }`),
   except `Uniform`, `WeightedIndex` and `Bernoulli`, which show the bounds, weights and
   probability they keep (`Bernoulli { p: 0.5 }`, where rand shows its `u64` threshold).
-  `iter.choose` samples its own way (so differs from rand's for a seed) through an
-  adapter whose `size_hint` isn't followed (`chain`, `skip`, `take`, `map`, `filter` and
-  `enumerate` over ranges, Vecs, `chars()` and `once` are; `flat_map`, `step_by`, `zip` or a
-  char range aren't: rand's result depends on the hint). `thread_rng()` and `from_entropy()` are
-  unseeded and use a faster generator.
+  `iter.choose` follows Rust's `size_hint`, which rand's pick depends on (through `flat_map` /
+  `flatten` to arrays, where an array literal in the closure or the collection's `let` shows
+  their length). `thread_rng()` and `from_entropy()` are unseeded and use a faster generator.
 
 ## Bundled crates
 
@@ -276,6 +259,18 @@ There is one JS thread, and scripts share it with the game.
   instead of being undefined behavior. A null pointer read throws a JS `TypeError`, not a
   segfault.
 - **`*const` writes aren't rejected.** Writing through a `*const T` is accepted.
+- **`UnsafeCell`, `ManuallyDrop`, `MaybeUninit` and `mem::zeroed` have no bytes behind them.**
+  `UnsafeCell::get()` is a pointer to the value (a cell over it for a number, string, bool or
+  Option) that works through `*`, `&mut *` and the pointer methods above; `UnsafeCell::get(&c)`
+  by path and `raw_get` aren't supported. Reading a `MaybeUninit` before it's written gives JS
+  `undefined` instead of undefined behavior, and `as_ptr` / `as_mut_ptr` on one aren't there.
+  `mem::zeroed()` builds the type's zero from its written type (a turbofish, the `let`'s type,
+  or the checked type); a type with a reference, `Box`, `String` / `Vec` or function pointer in
+  it is an error, as rustc's `invalid_value` lint warns. `size_of` / `align_of` / `needs_drop`
+  follow rustc's 64-bit layout rules, including `repr` attributes and niche filling for
+  enums whose other variants fit beside the niche; rustc's newer niche placements across
+  several large variants may come out a few bytes bigger here, and a type it can't lay out
+  (a type parameter, `HashMap`, a trait object) is an error.
 - **`{:p}` prints a made-up address** (`0x10000` and up): the same for one object each time,
   but a number or string gets a new one each time it's formatted, and two references to one
   number variable don't print the same address. A function pointer's `{:?}` (a derived `Debug`
@@ -469,7 +464,7 @@ There is one JS thread, and scripts share it with the game.
   its name with another crate's (`::other::Tool`), doesn't warn, nor a call inside a block's
   tail (`{ calc() };`) or a deprecated variant's fields in a pattern.
 - **Messages rustc never gives.** What this compiler doesn't support is an error with a plain
-  message (`the standard library type `UnsafeCell<i32>` is not supported`); rustc would compile
+  message (`the standard library type `Condvar` is not supported`); rustc would compile
   it. The editor's `help` says why.
 
 ## Vec, arrays and slices
@@ -599,12 +594,12 @@ There is one JS thread, and scripts share it with the game.
   (`self.timer.as_mut().map(|n| *n += 1)`, `.filter(..)`, `.is_some_and(..)`). As an argument to a
   `&mut i32` parameter it's a cell over the place, or a temp written back after the call when the
   callee can't keep the borrow. A `Vec<&mut i32>` (or `Vec<(usize, &mut i32)>`) written as the
-  type of a `let` or a struct field, or a `let` of a `vec![&mut a, &mut b]` literal, holds
-  slots too (so does a parameter written so, but not a trait method's: see "A tuple holding a
-  `&mut`" above): `refs.push(&mut a)`,
-  `vec![(0, &mut c)]`, `Slot::Live(&mut a)`
-  for a variant declared `Live(&'a mut i32)`, and `v.iter_mut().partition(..)` into two such
-  Vecs. Your generic `-> &mut T` / `-> Option<&mut T>` (`fn first_mut<T>(v: &mut [T])`, an
+  type of a `let` or a struct field, or a `let` of a `vec![&mut a, &mut b]` literal (or of
+  `&mut` bindings, `vec![a, b]`), holds slots too (so does a parameter written so: see "A tuple holding a `&mut`" above), and so
+  does one collected from such a literal (`vec![&mut a, &mut b].into_iter().enumerate()
+  .collect()`): `refs.push(&mut a)`, `vec![(0, &mut c)]`, `Slot::Live(&mut a)`
+  for a variant declared `Live(&'a mut i32)`, and `v.iter_mut().partition(..)` into two such Vecs.
+  Your generic `-> &mut T` / `-> Option<&mut T>` (`fn first_mut<T>(v: &mut [T])`, an
   `impl<T>` method) returns a slot whatever `T` is, which the caller reads the value out of when
   `T` is a struct or collection; where it has no place to point at (`m.get_mut(k)` of a map) it
   returns a slot holding the value, so writes to a number there are still a copy. Trait methods
@@ -793,7 +788,9 @@ There is one JS thread, and scripts share it with the game.
 - **A width on a derived `{:?}` pads the whole value.** Rust passes the width to each field
   (`{:>8?}` of `P { x: 1 }` is `P { x:        1 }`, and of `vec![1]` is `[       1]`); here the
   result is padded as one string. Hand-written `Debug` / `Display` impls get the width through
-  the Formatter, as in Rust.
+  the Formatter, as in Rust, and so do the numbers and bools their builders are given
+  (`.field("x", &self.0)`); a derived value given to a builder (`Some(1.0)`, `vec![1]`) takes
+  only the precision, and no width.
 - **`{:>10}` on a type with a `Display` impl ignores the width**, which matches Rust for impls
   that use `write!` (rather than `f.pad`).
 - **`{:x?}` doesn't reach into structs, enums or generic values**: their `Debug` is compiled

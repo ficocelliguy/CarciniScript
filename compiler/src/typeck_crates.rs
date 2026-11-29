@@ -516,6 +516,7 @@ fn iter_size_hint(e: &ast::Expr) -> SizeHint {
             };
             match m.name_ref().map(|n| n.text().to_string()).as_deref() {
                 Some("chars") => SizeHint::Chars,
+                Some("bytes") => SizeHint::Exact,
                 Some("iter" | "iter_mut" | "into_iter" | "keys" | "values" | "values_mut" | "drain") => {
                     match super::strip_parens(&recv) {
                         // (A range's `into_iter()`.)

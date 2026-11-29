@@ -382,6 +382,27 @@ pub fn array_type_len(t: &ast::Type) -> Option<usize> {
 
 /// The length of the array `e` evaluates to, when its syntax says: `[x; 3]`, `[a, b]`,
 /// `<[T; 2]>::try_from(v)` (through `?`, `.unwrap()`, `.expect(..)`, `.ok()?`).
+/// `vec![[1, 2], [3, 4]]` / `vec![[0; 3]; n]`: the length of its first item, an array literal.
+fn vec_literal_item_len(mc: &ast::MacroCall) -> Option<usize> {
+    use ra_ap_syntax::{NodeOrToken, T};
+    if crate::macros::macro_name(mc).as_deref() != Some("vec") {
+        return None;
+    }
+    let tt = mc.token_tree()?;
+    let inner: Vec<_> = tt.syntax().children_with_tokens().collect();
+    let inner = inner.get(1..inner.len().checked_sub(1)?)?;
+    let mut text = String::new();
+    for el in inner {
+        match el {
+            NodeOrToken::Token(t) if matches!(t.kind(), T![,] | T![;]) => break,
+            NodeOrToken::Token(t) => text.push_str(t.text()),
+            NodeOrToken::Node(n) => text.push_str(&n.text().to_string()),
+        }
+    }
+    let e = ast::Expr::parse(&text, crate::macros::EDITION).ok().ok()?;
+    array_expr_len(&e)
+}
+
 pub fn array_expr_len(e: &ast::Expr) -> Option<usize> {
     match e {
         ast::Expr::ParenExpr(p) => array_expr_len(&p.expr()?),
@@ -561,6 +582,58 @@ impl Checker<'_> {
         match decl_of(&inner) {
             Some(Decl::Let(ty, _)) | Some(Decl::Param(ty)) => elem(ty).unwrap_or_default(),
             None => Vec::new(),
+        }
+    }
+
+    /// `flat_map(|x| [x, x + 1])` / `.map(|x| [x; 2]).flatten()` / `rows.iter().flatten()` of
+    /// fixed-size arrays: the length every inner array has.
+    pub(super) fn flat_fixed_len(&self, m: &ast::MethodCallExpr) -> Option<usize> {
+        let closure_len = |a: &ast::Expr| -> Option<usize> {
+            let ast::Expr::ClosureExpr(c) = super::strip_parens(a) else {
+                return None;
+            };
+            let mut body = c.body()?;
+            while let ast::Expr::BlockExpr(b) = &body {
+                body = b.tail_expr()?;
+            }
+            array_dims_in_file(&body, 0).first().copied()
+        };
+        match m.name_ref()?.text().to_string().as_str() {
+            "flat_map" => closure_len(&m.arg_list()?.args().next()?),
+            "flatten" => {
+                let recv = m.receiver()?;
+                if let ast::Expr::MethodCallExpr(r) = super::strip_parens(&recv)
+                    && r.name_ref().is_some_and(|n| n.text() == "map")
+                {
+                    return closure_len(&r.arg_list()?.args().next()?);
+                }
+                if let Some(&n) = self.item_dims(&recv).first() {
+                    return Some(n);
+                }
+                // `rows.iter().flatten()` with `let rows = vec![[1, 2], [3, 4]];`.
+                let mut root = super::strip_parens(&recv);
+                loop {
+                    root = match &root {
+                        ast::Expr::MethodCallExpr(r)
+                            if r.name_ref().is_some_and(|n| {
+                                matches!(
+                                    n.text().to_string().as_str(),
+                                    "iter" | "into_iter" | "copied" | "cloned"
+                                )
+                            }) =>
+                        {
+                            super::strip_parens(&r.receiver()?)
+                        }
+                        ast::Expr::RefExpr(r) => super::strip_parens(&r.expr()?),
+                        _ => break,
+                    };
+                }
+                let Some(Decl::Let(None, Some(ast::Expr::MacroExpr(me)))) = decl_of(&root) else {
+                    return None;
+                };
+                vec_literal_item_len(&me.macro_call()?)
+            }
+            _ => None,
         }
     }
 

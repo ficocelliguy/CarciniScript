@@ -156,6 +156,18 @@ impl Checker<'_> {
     }
 
     /// Methods on `Result<T, E>`.
+    /// `o.iter_mut()` of an `Option` / `Result` holding a number, string or bool: an error (the
+    /// item would be a copy, so writes through it would be lost).
+    pub(super) fn no_prim_iter_mut(&mut self, m: &ast::MethodCallExpr, item: &Ty) {
+        if self.zonk(item).is_js_primitive() {
+            let msg = format!(
+                "`iter_mut` of an `Option` or `Result` holding `{}` isn't supported; use `if let Some(x) = o.as_mut()` / `if let Ok(x) = &mut r`",
+                self.describe(item)
+            );
+            self.error(m.syntax(), msg);
+        }
+    }
+
     pub(super) fn result_method(
         &mut self,
         m: &ast::MethodCallExpr,
@@ -241,6 +253,14 @@ impl Checker<'_> {
                 if let Some(a) = a0 {
                     self.check(a, &t);
                 }
+                // (`*r.unwrap_or(&mut spare) += 1` of a local holding `m.get_mut(k).ok_or(e)`:
+                // the slot, or one over the default.)
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
+                    self.mark_slot_yield(&ast::Expr::MethodCallExpr(m.clone()));
+                    if let Some(a) = a0 {
+                        self.wrap_slot_default(a, false);
+                    }
+                }
                 t
             }
             "unwrap_or_default" => {
@@ -256,7 +276,14 @@ impl Checker<'_> {
             }
             "unwrap_or_else" => {
                 count(self, 1);
-                self.closure_arg(a0, vec![e], t)
+                let r = self.closure_arg(a0, vec![e], t);
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
+                    self.mark_slot_yield(&ast::Expr::MethodCallExpr(m.clone()));
+                    if let Some(a) = a0 {
+                        self.wrap_slot_default(a, true);
+                    }
+                }
+                r
             }
             "ok" => {
                 count(self, 0);
@@ -288,6 +315,13 @@ impl Checker<'_> {
                 count(self, 1);
                 let f = self.fresh(VarKind::General);
                 self.closure_arg(a0, vec![e], res(t.clone(), f.clone()));
+                // (Of a `Result` holding `Ok(slot)`: the closure's `Ok(&mut spare)` is a slot.)
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r))
+                    && let Some(ast::Expr::ClosureExpr(cl)) = a0.map(strip_parens)
+                    && let Some(body) = cl.body()
+                {
+                    self.keep_opt_slot(&body);
+                }
                 res(t, f)
             }
             // `r.or(other)` / `r.and(other)`: the other `Result`, already evaluated.
@@ -296,6 +330,10 @@ impl Checker<'_> {
                 let f = self.fresh(VarKind::General);
                 if let Some(a) = a0 {
                     self.check(a, &res(t.clone(), f.clone()));
+                    // (Of a `Result` holding `Ok(slot)`: `Ok(&mut spare)` is a slot too.)
+                    if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
+                        self.keep_opt_slot(a);
+                    }
                 }
                 res(t, f)
             }
@@ -325,6 +363,17 @@ impl Checker<'_> {
                 self.closure_arg(a0, vec![e.clone()], Ty::Unit);
                 res(t, e)
             }
+            // Zero or one item: the `Ok` value.
+            "iter" | "into_iter" | "iter_mut" => {
+                count(self, 0);
+                if method == "iter_mut" {
+                    self.no_prim_iter_mut(m, &t);
+                }
+                Ty::Iter {
+                    elem: Box::new(t),
+                    mutable: method == "iter_mut",
+                }
+            }
             // `Result<Option<T>, E>` -> `Option<Result<T, E>>`.
             "transpose" => {
                 count(self, 0);
@@ -345,6 +394,19 @@ impl Checker<'_> {
                     Some(a) => self.infer(a, None),
                     None => Ty::Unknown,
                 };
+                // (Of a `Result` holding `Ok(slot)`: the closure's parameter binds the slot.)
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
+                    self.closure_slots = vec![(0, super::slots::SlotShape::Slot)];
+                }
+                self.closure_arg(a1, vec![t], u)
+            }
+            "map_or_else" => {
+                count(self, 2);
+                let u = self.fresh(VarKind::General);
+                self.closure_arg(a0, vec![e], u.clone());
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
+                    self.closure_slots = vec![(0, super::slots::SlotShape::Slot)];
+                }
                 self.closure_arg(a1, vec![t], u)
             }
             "as_ref" | "as_mut" | "clone" | "cloned" | "copied" => {

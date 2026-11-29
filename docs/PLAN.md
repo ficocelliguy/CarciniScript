@@ -203,14 +203,16 @@ its files into "uncategorized" (it has happened twice, moving 800 and 1,000 file
 uncategorized count jumps, check the report's top messages before reading anything else into
 the numbers.
 
-The last run (2026-11-27) had language features all supported in 84.1% of files (4,684 of
-5,568; 71.5% counting std gaps). Most failing files that have only fixable gaps fail on names
-from another file or crate, not on a language feature; the language gaps left are in "Gaps
-from the feature chart" below.
+The last run (2026-11-29) had language features all supported in 82.7% of files (5,632 of
+6,812; 73.1% counting std gaps). The registry grew by 1,244 files, and the files shared with the
+11-27 run went from 84.1% to 84.4%. Most failing files that have only fixable gaps fail on names
+from another file or crate, not on a language feature. The gaps left are ranked in "Corpus gaps by
+files affected (2026-11-29)" below.
 
 **Not planned:** raw pointers and their methods (`as_ptr`, `as_mut_ptr`, `get_unchecked`,
-`set_len`) beyond the ones planned in "Gaps from the feature chart", casts between pointer types
-or to and from integers, `transmute`, `MaybeUninit`, `alloc`, `union`, `extern` blocks and their items, the
+`set_len`) beyond the ones planned in "Gaps from the feature chart" and the emulation proposed
+in "Raw pointers as fat pointers" (2026-11-29 section), casts between pointer types
+or to and from integers, `transmute`, `alloc`, `union`, `extern` blocks and their items, the
 proc-macro API outside a proc-macro crate, `asm!`, `is_x86_feature_detected!`. JS values have no
 memory layout. Also not planned: `super::` at the top of a module file (each file compiles on its
 own, and a `#[path]` file can have several parents; `#[path]` covers the shared-folder layout,
@@ -282,6 +284,351 @@ survey file; for those the count is files using the construct, and none would fl
   variants. None fail on it in the survey, since `syn` names count as another crate there (133
   files report `Expr` / `Type` as unresolved).
 
+## Corpus gaps by files affected (2026-11-29)
+
+The 2026-11-29 survey (main tree with that morning's uncommitted work) covered 6,812 non-fixture
+files in 254 crates (the registry grew by 1,244 files). 82.7% are language-OK and 73.1% are OK
+counting std gaps. The 5,568 files shared with 11-27 went from 4,684 to 4,699 OK; the new files
+pass at 75%, which is what lowered the headline. 987 files compile clean and 3,656 only name things
+from another crate or file. 2,169 have a blocking gap: 1,833 of them touch something that can't run
+in a browser (1,463 have nothing else blocking), and only 336 are blocked by fixable gaps alone.
+
+"Files" counts the corpus files that hit the gap. "Flips" counts the files where it is the only blocker
+and nothing browser-only is present, so it is how many more files would compile once the gap is
+fixed. Each item has a single-file probe that rustc accepts and the compiler rejects. The probes
+(`p1_consts.rs`..`p6_pathfn.rs`) and the tools (`browser.mjs` for the browser split,
+`items.mjs` for these counts, `why.mjs` and `gm.mjs` for examples, `vdiff.mjs` for verdict diffs) are in
+`%TEMP%\carciniscript-probes-2026-11-29\`.
+
+### Fixable gaps, by files that would flip
+
+- [ ] **Primitive associated constants as paths.** `char::MAX`, `core::char::MAX`, `usize::BITS`
+  / `u8::BITS` / `u32::BITS`, and `NonZeroUsize::get` used as a function (`.map(NonZeroUsize::get)`)
+  fail with "cannot find value `char::MAX`" or "the standard library value is not supported".
+  Importance: high (cheap, and the biggest flip count). Corpus: 35 files, 22 flips (icu_collections,
+  hashbrown, memchr, rayon, fastrand, rand, petgraph, ring).
+- [ ] **Primitive methods used as paths.** `.all(u8::is_ascii_digit)`, `.map(u8::to_ascii_lowercase)`
+  and `u8::leading_ones(x)` fail with "cannot find value/function `u8::..`"; `u32::from_le_bytes(b)`
+  works. Importance: medium. Corpus: 17 files, 5 flips (chrono, jiff, num-traits'
+  `prim_int_impl!`).
+- [ ] **`Vec::get_unchecked` / `get_unchecked_mut`.** "no method named `get_unchecked` found for
+  struct `Vec<u32>`" (the method is on slices; in JS it is plain indexing, so it is not a
+  memory-layout gap). Importance: medium. Corpus: 49 files, 13 flips (aho-corasick, ascii,
+  base64-simd, crossbeam-channel, futures-util, httparse).
+- [ ] **`include!` / `include_bytes!` / `include_str!` of sibling files.** Importance: medium.
+  Corpus: 14 files, 10 flips.
+- [ ] **`macro_rules` matching.** "no rules of the macro matched" on invocations rustc accepts.
+  Importance: medium. Corpus: 10 files, 10 flips (4 crates).
+- [ ] **`Option` methods on a `RefCell::borrow_mut()` (and other guard) place.**
+  `c.borrow_mut().take()` and `c.borrow_mut().get_or_insert_with(Cache::default)` fail with
+  "`Option::take` on this expression is not supported"; with "references into containers" this is
+  the `&mut`-into-a-container family. Importance: medium (common in scripts that keep state in a
+  `thread_local!`/`RefCell`). Corpus: 23 files, 9 flips (chrono `offset/local/unix.rs`).
+- [ ] **`_ = expr;`.** `_ = v.pop();` fails with "assignment to this place is not supported" and
+  "this expression is not supported". Importance: medium (common since Rust 1.59). Corpus: 23
+  files, 6 flips (ra_ap_stdx).
+- [ ] **`.entry(k)` held or returned without `.or_insert` / `.or_default`.** Matching
+  `Entry::Occupied` / `Entry::Vacant` directly works; keeping the `Entry` in a variable, returning it,
+  or calling other methods on it does not. Importance: medium. Corpus: 14 files, 6 flips (borsh,
+  gimli, hashbrown `set.rs`).
+- [ ] **`FromStr::from_str` as a function.** `.map(|s| FromStr::from_str(s))` / `.map(FromStr::from_str)`
+  fail with "the standard library function `FromStr::from_str` is not supported". Importance:
+  low. Corpus: 5 files, 5 flips (rouille, tiny_http, winnow examples).
+- [ ] **`core::marker::PhantomData` written as a path value.** `P { m: core::marker::PhantomData }`
+  fails; a bare `PhantomData` works. Importance: low. Corpus: 10 files, 3 flips.
+- [ ] **`std::array::from_fn`.** Importance: low (but scripts reach for it). Corpus: 8 files, 2
+  flips (itertools, ring, tokio).
+- [ ] **`slice::Iter::as_slice()`.** "the iterator adapter `.as_slice()` is not supported".
+  Importance: low. Corpus: 16 files, 1 flip.
+- [ ] **Rest-only patterns on std variants.** `Some(..)`, `Ok(..)` and `Err(..)` fail with "this
+  pattern is not supported"; `E::V(..)` on a user enum works. Importance: medium for scripts
+  (`matches!(x, Some(..))` is idiomatic), low in the corpus: 5 files, 1 flip (anstream, borsh).
+- [ ] **Cross-file buckets (same-file probes pass).** `.into()` / `Default::default()` / `collect()`
+  needing an expected type: 75 files, 27 flips. A file's own type named like a std type (`Iter`,
+  `Global`) defined in another file: 53 files, 20 flips. `.0` / `.1` on a value of unknown type:
+  61 files, 21 flips. Generic "mismatched types": about 108 files, spread across many constructs.
+  These fail because the type or impl lives in another module, which is where to look first.
+  Importance: medium.
+- [ ] **Smaller generic/trait gaps** (5 to 10 flips each): methods on a type parameter through a
+  bound from another file or a supertrait; std-trait methods on type parameters (`S: Clone` →
+  `clone_from`, `R: Read` → `read_vectored`); one trait implemented for types that are one type in JS
+  (`str`/`String`, `[T]`/`Vec<T>`); missing std `From` impls (`char: From<u8>`).
+
+Not std gaps although the survey files them so: rayon's `drive_unindexed` / `with_producer` /
+`collect_vec_list`, regex-automata's `with_state_ids`, num-integer's `gcd` / `sqrt` on primitives,
+and other external trait methods on std types.
+
+### Doesn't translate to the browser
+
+Files touching each bucket, files where that bucket is the only blocker, and crates:
+
+| Bucket | Files | Only | Crates | Main shapes |
+|---|---|---|---|---|
+| Raw memory / unsafe / pointers | 951 | 417 | 150 | unsafe/memory (882), `union` (130), `slice::from_raw_parts`, `set_len` |
+| Threads / sync / atomics | 818 | 407 | 168 | `Arc`, `thread::spawn`, mpsc, `AtomicPtr`, `Once::new`, `spin_loop` |
+| OS / FFI / C types / `extern` | 398 | 132 | 48 | `extern` blocks (165 + 54 items), `c_void` (130), `RawFd` / `OwnedFd` / `RawHandle`, `CStr` |
+| Proc-macro API outside a proc-macro crate | 60 | 50 | 13 | |
+| Process / env / stdin | 52 | 27 | 36 | `env::var`, `env!`, `process::abort` |
+| Network | 50 | 21 | 9 | `TcpStream`, `TcpListener` |
+| Allocator | 44 | 8 | 18 | `alloc::Global`, `GlobalAlloc`, `Allocator` |
+| Inline asm / arch intrinsics | 23 | 6 | 13 | `asm!`, aarch64 NEON |
+| Filesystem | 15 | 9 | 3 | `Permissions` |
+| Panic hooks / backtrace | 4 | 2 | 4 | |
+
+Inside unsafe/memory, by files: `mem::zeroed` 192, `MaybeUninit` 127 (+51 `uninit`),
+`size_of` 118 (+75 by path), pointer reads/writes 111, `NonNull` 83, `transmute` 81, pointer-type
+casts 77, `UnsafeCell` 63, `from_raw_parts(_mut)` 102, pointer-to-integer casts 54 (34 the other
+way), `copy` / `copy_nonoverlapping` 74, `unreachable_unchecked` 29, `ManuallyDrop` 22.
+`UnsafeCell`, `ManuallyDrop`, `MaybeUninit`, `mem::zeroed`, `unreachable_unchecked` and
+`size_of` / `align_of` / `needs_drop` now compile (FEATURES.md; differences in RUST_GAPS "Raw
+pointers"; 122 files had only those left, 225 together with the pointer shapes). The pointer
+shapes can be emulated too (the next section). Only `transmute`, pointer-type casts,
+pointer/integer casts and `union` type punning are inherently about layout.
+
+### Raw pointers as fat pointers
+
+`*const T` / `*mut T` / `NonNull<T>` become `{base, index}`. `base` is the JS container (array,
+object, cell or slot) and `index` is the element offset or field key. Importance: medium-low.
+It is a new value representation through typeck, codegen and the runtime, and almost all of it
+is library internals.
+
+Corpus (2026-11-29): 361 files touch these shapes, layout-only messages excluded. 88 would flip
+with nothing else, and 225 together with "Unsafe shapes emulable with plain JS values". The
+biggest buckets:
+- `cast()` on a pointer: 108 files
+- `NonNull`: 83
+- `from_raw_parts(_mut)`: about 100
+- `copy(_nonoverlapping)`: 74
+- `read_volatile`: 36, 30 of them libm's `force_eval!`
+- `set_len`: 28
+- arithmetic on struct pointers: 28
+
+**Research notes:**
+`%TEMP%\claude\6a64bcd06135f83e\fc5b8cea-9d96-4486-a2c9-d21bd222a4f8\scratchpad\fat-pointers-research.md`.
+They cover the current code with line references, the runtime shapes, corpus examples, the
+Cheerp comparison, design alternatives and risks. They come from conversation
+`fc5b8cea-9d96-4486-a2c9-d21bd222a4f8`, whose transcript is
+`~/.claude/projects/C--Users-Mike-work-carciniscript/fc5b8cea-9d96-4486-a2c9-d21bd222a4f8.jsonl`.
+The scratchpad is temporary: copy the notes somewhere durable before a reboot if they're still
+needed.
+
+**Where it starts from.** Today a pointer is typed as its pointee (`lower_type` maps `PtrType`
+like `RefType`). Pointer-ness is tracked by declaration range and *field name* in
+`typeck_ptr.rs::Ptrs`. At run time a pointer is one of three things:
+- the object itself (struct or collection pointee)
+- a cell whose `[0]` reads and writes the place (number, string, bool, Option pointee)
+- `κσ.$bufPtr` `{$buf, $at}`, already a fat pointer, but only for cellable elements, from
+  `as_ptr()` or `&mut v[i] as *mut T`
+
+A pointer inside a `Vec`, a tuple, an `Option<NonNull<T>>`, a generic struct or a closure
+parameter is invisible to that tracking.
+
+**Design (details in the notes, §5).**
+- **A real pointer type:** `Ty::Ptr { mutable, nonnull, inner }`.
+- **One runtime class:** a pointer is `null` or a `κσ.Ptr(b, i)` whose place is `b[i]`.
+  - Any existing cell is a valid base with `i = 0`, and a map entry with `i = 1`.
+  - An element is `Ptr(arr, i)`, with a view flattened to its base. A field is `Ptr(obj, "f")`.
+  - A value with no container (a struct local, a `Box`, a reference) is an `ObjPtr`, whose
+    writes `$replace` in place.
+  - `Ptr` keeps the `[0]` / `[1]` cell and slot accessors, so existing cell paths accept it
+    during the migration.
+- **No kind analysis:** raw pointers never auto-deref, so the deref sites (`*p`, `p.read()`,
+  `as_ref`, ...) can be enumerated.
+- **Write semantics:**
+  - A container write replaces the slot. An `ObjPtr` write goes in place, so its `read()` makes
+    a shallow copy.
+  - `Copy` reads clone, as place reads do.
+- **Still rejected, with today's diagnostics:**
+  - casts that need a layout: `u8` → `u16`, struct A → B, int↔ptr, `transmute` beyond numbers
+  - byte views of number slices
+  - `union` punning
+- **Later:** typed-array backing for `Vec<u8>` / `Vec<u32>` (byte views) and a "complete object"
+  fast path. Each waits for a profile or the corpus to ask for it.
+
+Each phase below:
+- lands with its fixtures passing natively and under node
+- adds `record-native` entries to `manifest.json`
+- moves its shapes out of RUST_GAPS "Raw pointers" and FEATURES.md row 44
+- ends with a rerun of `unsafe.mjs` over a fresh survey
+
+- [ ] **Phase 0: quick wins on today's representation** (½ day, no new type).
+  - **Work:**
+    - `ptr::read_volatile` / `read_unaligned` (functions and methods) as `read`, and
+      `write_volatile` / `write_unaligned` as `write`. This flips libm's `force_eval!`.
+    - `cast_mut` / `cast_const`, and `cast::<T>()` to the *same* pointee, as the identity. The
+      classification goes in a pure `cast_kind(from, to)` in `typeck_ptr.rs`.
+    - `addr_of!` / `addr_of_mut!` rewritten to `&raw const` / `&raw mut` in macro expansion.
+      `&raw` is registered as making a pointer (`ptr_cell`), rather than checked as a plain `&`.
+    - `get_unchecked(_mut)` on Vecs and slices as checked indexing. This is shared with the
+      corpus item above, so do it once.
+  - **Tests:**
+    - Fixture `ptr_volatile_aliases.rs`: libm-style `force_eval!`, and `read_unaligned` /
+      `write_volatile` on locals and buffer pointers.
+    - Fixture `ptr_addr_of.rs`: `addr_of!(x)`, `addr_of_mut!(s.count)`, `&raw mut v[2]`, and
+      reading and writing through each.
+    - Rejection rows: `p.cast::<u16>()` on a `*const u8` keeps the layout message, and so does
+      `p.byte_add(1)`.
+    - Unit test for `cast_kind`.
+- [ ] **Phase 1: `Ty::Ptr`** (2–3 days). Pointer types no longer lower to their pointee.
+  - **Type and display:** add the variant, lower it at `typeck.rs:2105`, `codegen.rs:1561` and
+    `bindings.rs:345`, and display it as `*const T` / `*mut T` / `NonNull<T>`.
+  - **Unification:**
+    - `*mut T` → `*const T` coerces.
+    - `&T` / `&mut T` into an expected pointer is a recorded coercion site (references are
+      erased, so the site has to be stored for codegen). This covers `let p: *mut T = &mut x`,
+      passing `&mut x` to a `*mut T` parameter, and `NonNull::from(&mut x)`.
+    - A pointer and a non-pointer don't unify otherwise.
+  - **Method lookup:** stops falling through to the pointee, so `p.replace` reaches the pointer
+    methods.
+  - **Ptrs side table:** keep it for now, deriving `locals` / `fields` / `ret_fns` from types
+    where that's easy.
+  - **Borrow overlay:** check that `NonNull` maps to `RTy::opaque()` like `PtrType`, and that
+    `as_ptr` holds no loan after the call.
+  - **Sweep:** the `match` sites on `Ty` with no `_` arm. `Ty::Vec` alone has 396.
+  - **Tests:**
+    - The existing `raw_pointers.rs`, `ptr_arith.rs` and `ptr_prim_fields.rs` must pass unchanged.
+      They are the regression net for the whole item.
+    - Unit tests for display and unify (`*mut T` → `*const T` yes, `*const T` → `*mut T` no,
+      `*mut i32` vs `i32` no).
+    - Rejection rows for `let p: *mut i32 = &x;` (rustc's E0308 wording) and for writing through
+      `*const` in a safe context. Check whether rustc rejects the latter before adding it;
+      RUST_GAPS lists it as accepted today.
+    - Fixture `ptr_in_containers.rs`: `Vec<*mut i32>`, `Option<*const Node>`, `(*mut u8, usize)`,
+      and a closure taking `*mut T`.
+- [ ] **Phase 2: `κσ.Ptr` replaces the three runtime shapes** (2 days).
+  - **Runtime** (`rt.js`):
+    - `class Ptr { b, i }` with checked `[0]` / `[1]`, and `ObjPtr` whose setter `$replace`s.
+    - `toJSON` returning a buffer id from a `WeakMap` counter plus `i`, for hash keys.
+    - Rewrite `$bufPtr` / `$placeSlot` (array case) / `$ptrAdd` / `$ptrCmp` / `$ptrDiff` /
+      `$ptrEq` / `$ptrGet` / `$ptrSlot` over it.
+    - Export `Ptr` the way the proc-macro loader expects.
+  - **Codegen:**
+    - `&mut v[i] as *mut T` → `Ptr(v, i)`; `&mut s.f as *mut T` → `Ptr(s, "f")`.
+    - `&mut local` → `Ptr(cell, 0)` for a cellable local, and `ObjPtr(x)` for a struct.
+    - `Box::into_raw` → `ObjPtr`, or `Ptr([v], 0)` for a cellable value.
+    - `UnsafeCell::get()` → `Ptr(uc, "value")`; `RefCell::as_ptr` → `Ptr(rc, "v")`.
+    - Every deref site goes through `[0]`. Today `*p` of a struct pointer emits `p`
+      (`codegen.rs:4787`).
+  - **Tests:**
+    - The three existing pointer fixtures plus `unsafe_cell_values.rs`, `maybe_uninit_slots.rs`
+      and `manually_drop_forget.rs` pass unchanged. The preludes' `ptr::read(&slot.value)` is the
+      canary.
+    - Fixture `ptr_enum_writes.rs`: `*p = E::B(..)` through a `Box::into_raw(Box::new(E::A))`
+      pointer, read back via a second pointer and the box. This checks that `$replace` keeps
+      the prototype.
+    - Fixture `ptr_hash_keys.rs`: `HashSet<*const Node>` and `#[derive(PartialEq, Hash)]` on a
+      struct with a pointer field, compared by identity.
+- [ ] **Phase 3: struct pointees move** (1–2 days).
+  - **Work:**
+    - `as_ptr` / `as_mut_ptr` of Vecs and slices of structs.
+    - `add` / `sub` / `offset` / `offset_from` on them, with the bounds check on access rather
+      than on arithmetic. One-past-the-end pointers and `p < end` loops work, and writes past
+      `len` grow the array.
+    - `read`, which clones `Copy` values, shares non-`Copy` ones, and shallow-copies through an
+      `ObjPtr`.
+    - `write`, which replaces the slot.
+    - `replace`, and the `swap` method.
+    - Field pointers through `&raw mut (*p).f` / `addr_of_mut!((*p.add(i)).f)`.
+    - Remove the "on a raw pointer to a struct or collection" rejection (`typeck_ptr.rs:502`)
+      and the `as_ptr` one (`:196`).
+  - **Tests:**
+    - Fixture `ptr_struct_buffers.rs`:
+      - walk a `Vec<Point>` with `p.add(i)` / `p < end`
+      - `offset_from`
+      - `(*p).x += 1` through a moved pointer
+      - `let t = p.read(); p.write(u); use t` (t survives)
+      - reading a `Copy` struct, then mutating the copy (the buffer doesn't change)
+      - `ptr::swap` of two elements
+    - Fixture `ptr_intrusive_list.rs`: a tokio-style intrusive list with `addr_of_mut!` field
+      pointers.
+    - Rejection row: `add()` on a pointer to a local struct is a run-time panic, not a compile
+      error, so assert its panic text in the fixture with `// test: stderr`.
+- [ ] **Phase 4: `NonNull<T>`** (1 day).
+  - **Work:**
+    - The type is `Ty::Ptr { nonnull: true }`, so `Option<NonNull<T>>` is null-or-pointer with
+      no wrapper allocation. Drop `NonNull` from `is_unmodeled_std_type`.
+    - Functions:
+      - `new` (the identity, with null as `None`), `new_unchecked`, `from(&x)` / `from(&mut x)`
+      - `dangling()`: a shared sentinel whose access panics "dangling pointer"
+      - `as_ptr`, `as_ref`, `as_mut`, `cast` (Phase 6 rules)
+      - `add` / `read` / `write`
+      - `eq` / `hash` / `cmp`
+    - `ptr::slice_from_raw_parts(_mut)` and `NonNull<[T]>` as a slice view.
+  - **Tests:**
+    - Fixture `nonnull_linked_list.rs`: a doubly linked list over `Option<NonNull<Node<T>>>` with
+      `Box::into_raw` / `Box::from_raw`, push and pop at both ends, iteration through
+      `as_ref()`, and a generic `T`. This is the canonical unsafe-Rust example.
+    - Fixture `nonnull_basics.rs`: `new` of null is `None`, `dangling()` compared but not read,
+      `NonNull::from(&mut x)` writes, `HashMap<NonNull<T>, _>`.
+    - Rejection: rustc's own error for `NonNull::new_unchecked` outside `unsafe`, if the
+      compiler models unsafe-ness. Otherwise note it in RUST_GAPS.
+- [ ] **Phase 5: bulk operations** (1–2 days).
+  - **Work:**
+    - `slice::from_raw_parts(_mut)(p, n)` → `sliceView(p.b, p.i, n)`, with a view base flattened.
+    - `ptr::copy`: memmove semantics, using `copyWithin` on the same base.
+    - `copy_nonoverlapping`.
+    - `write_bytes(p, 0, n)` → `n` `emit_zeroed::<T>()` values. A non-zero byte works only for
+      `u8` / `i8` elements.
+    - `ptr::write`, `ptr::swap`, `ptr::replace`.
+    - `Vec::set_len(n)` → `.length = n`.
+    - `Vec::from_raw_parts(p, len, cap)` → `p.b` when `p.i == 0`.
+  - **Tests:**
+    - Fixture `ptr_bulk_copy.rs`:
+      - overlapping `ptr::copy` both directions
+      - `copy_nonoverlapping` between two Vecs, and of `Copy` structs (destination independent
+        of source)
+      - `write_bytes` zeroing `u32` and struct elements
+    - Fixture `vec_set_len_reserve.rs`: base64-simd's reserve, write past `len` through
+      `as_mut_ptr().add(len)`, then `set_len`; `Vec::from_raw_parts` after `mem::forget`.
+    - Fixture `slice_from_raw_parts.rs`: a view that mutates the original, a nested sub-view,
+      and `from_raw_parts` over a `MaybeUninit` buffer (with Phase 6).
+    - Rejection row: `write_bytes(p, 1, n)` on `*mut u32` gets a layout message.
+- [ ] **Phase 6: casts that keep a JS meaning, and string byte pointers** (1–2 days).
+  - **Work:**
+    - **Transparent-wrapper casts:** `MaybeUninit<T>` / `ManuallyDrop<T>` / `UnsafeCell<T>` /
+      `Cell<T>` / user `#[repr(transparent)]` one-field structs, each ↔ `T`. The pointer carries
+      a field projection, `Ptr(b, i, proj)`, so arithmetic still steps by element. `layout.rs`
+      already knows `transparent`; expose `is_transparent_wrapper(ty) -> Option<field>`.
+    - **Array decay:** `*mut [T; N]` → `*mut T`.
+    - **`cast::<[T; N]>().read()`:** gathers `N` elements (aho-corasick).
+    - **`String::as_ptr` / `str::as_ptr`:** `Ptr(cached UTF-8 bytes, 0)`, read-only. This makes
+      `from_utf8_unchecked(from_raw_parts(p, n))` work.
+  - **Tests:**
+    - Fixture `ptr_transparent_casts.rs`: anyhow's `Buf` (`[MaybeUninit<u8>; 40]` written by
+      `copy_nonoverlapping(s.as_ptr(), buf.as_mut_ptr().add(n).cast::<u8>(), len)` and read back
+      as `&str`), a `#[repr(transparent)] struct Wrapper(u32)` buffer walked as `*const u32`, and
+      `UnsafeCell<i32>` → `*mut i32`.
+    - Fixture `ptr_array_casts.rs`: array decay, and `cast::<[u8; 3]>().read()`.
+    - Rejection rows:
+      - `cast::<u16>()` of `*const u8`
+      - `cast::<B>()` of `*const A` (non-transparent)
+      - inward `*const u8` → `*const MaybeUninit<u8>` on a plain `u8` buffer, a panic or an error
+        whichever is decidable
+      - `String::as_mut_ptr`
+    - Unit tests for `is_transparent_wrapper` and the extended `cast_kind`.
+- [ ] **Phase 7: finish** (1 day).
+  - **Work:**
+    - `{:p}` prints `id(base) + i * size_of::<T>()`, so `p.add(1)` prints +size.
+    - Delete the range and name sets in `Ptrs` that `Ty::Ptr` made redundant (`fields` by name
+      is the riskiest).
+    - Docs:
+      - rewrite RUST_GAPS "Raw pointers": what stays layout-only, and the non-`Copy` read /
+        copy aliasing
+      - add a silent-difference line for non-`Copy` values duplicated by `read` / `copy` and
+        then used independently
+      - FEATURES.md row 44, and an unsafe Rust section listing the pointer API
+    - Rerun the corpus survey with `unsafe.mjs` and compare against the 88 / 225 flip estimate.
+  - **Tests:**
+    - Example script `test/mvp/ptr_arena.rs`: an arena of server records linked by
+      `Option<NonNull<Rec>>`, sorted by money, printed with `ns.tprint`, using
+      `from_raw_parts` for a window. It runs against the mock `ns` with a `.expected`
+      transcript.
+    - `test/rendered/ptr_layout_errors.rs`: the rejected layout casts, rendered like rustc.
+
+Total: about 10–14 days. Phase 0 is worth doing alone: libm alone has 36 files waiting on it.
+Phases 1 and 2 are the risky ones. Keep the three existing pointer fixtures green at every
+commit.
+
 ## Corpus gaps by files affected (2026-11-27)
 
 The 2026-11-27 survey (HEAD `f758cc2`, clean worktree) left 1,766 files not language-OK. 967 of
@@ -334,26 +681,35 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 
 ## Known bugs
 
-Found in passing and not fixed yet (checked against the current tree, 2026-11-28). Gaps that are
+Found in passing and not fixed yet (checked against the current tree, 2026-11-29). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- **A bundled crate's renamed type in a closure's annotation inside `println!` isn't found.**
-  `use rand_distr::{Normal, NormalError};` then `println!("{:?}", Normal::new(1.0,
-  f64::NAN).map_err(|e: NormalError| e));` is rejected with "cannot find type `NormalError` in
-  this scope"; rustc accepts it. The same closure in a `let` compiles (the rename to
-  `RandNormalError` doesn't reach a type inside a macro's arguments).
-- **A `Vec<&mut i32>` parameter of a trait method asks for `mut` on a loop binding.** `impl Tr
-  for S { fn take(&self, v: Vec<&mut i32>) { for r in v { *r += 5; } } }` is rejected with
-  "cannot borrow `r` as mutable"; rustc accepts it. A free function or inherent method's
-  parameter written so holds slots (`vec_slot_params`), a trait method's doesn't: it's called
-  through `T: Tr` and `dyn Tr` too, where the caller would have to hand slots over as well.
-- **A tuple holding a `&mut` that a generic function hands back is read as a plain tuple.**
-  `fn inner<T>(g: G<T>) -> T { g.g }`, then `let t = inner(G { g: (1u8, &mut y) }); *t.1 +=
-  5;` is rejected with "cannot borrow `t` as mutable"; rustc accepts it (the write reaches
-  `y`). The caller would need the returned `T`'s slot shape from the argument's.
-- **A width on `{:?}` of your `impl Debug` doesn't reach its fields.** With `f.debug_struct("W")
-  .field("x", &self.0)`, `format!("[{:>12?}]", W(1.0))` is `[W { x:          1.0 }]` in Rust
-  (the builders format each field with the caller's options) and `[W { x: 1.0 }]` here.
+- **`fmt::write(w, args)` in a file with no `io::` name fails to compile.** `use std::fmt; pub fn
+  g(s: &mut String) -> fmt::Result { fmt::write(s, format_args!("{}", 1)) }` is rejected with
+  "cannot find function `__fmt_write` in this scope"; rustc accepts it. The `stdgaps.rs` rewrite
+  to `__fmt_write` happens, but that function lives in `io_prelude.rs`, which `stdtime.rs` only
+  bundles when the file mentions `io::Write` / `io::Read` or other io names (found 2026-11-29; 4
+  registry files call `fmt::write(` with no io name).
+- **`&mut *self.p` returned from a method, with `p: *mut usize`, panics.** `fn p_mut(&self) ->
+  &mut usize { unsafe { &mut *self.p } }` then `*s.p_mut() += 5` throws "Cannot create property
+  '1' on number" (rustc prints the updated value): the method returns `(this.p)[1]`, the number,
+  where the caller expects a slot (found 2026-11-29; `&mut *cell.get()` of an `UnsafeCell` works).
+- **A type alias in a turbofish inside a macro's arguments isn't expanded.** `type Alias = (u8,
+  u16);` then `println!("{}", Vec::<Alias>::new().len())` (or `size_of::<Alias>()`, or
+  `iter::empty::<Alias>()`) is "cannot find type `Alias` in this scope"; outside a macro call it
+  works. `alias.rs`'s token-tree pass only replaces an alias that starts a path (found
+  2026-11-29).
+- **Programs rustc rejects that compile here** (found 2026-11-29, each checked with rustc):
+  - `let x = if true { 1 };` (E0317, `if` may be missing an `else` clause).
+  - `let x: u8 = 300;` (deny-by-default `overflowing_literals`).
+  - `p.x` on a private field of a struct from another module (E0616).
+  - `struct N { next: Option<N> }` (E0072, recursive type has infinite size).
+  - `for x in v.iter() { if x == 1 {} }` (E0277, can't compare `&{integer}` with `{integer}`).
+- **Wrong diagnostics for two common mistakes** (found 2026-11-29):
+  - `for x in v.iter_mut() { x += 1; }` reports E0384 "cannot assign twice to immutable variable
+    `x`"; rustc's is E0368 "binary assignment operation `+=` cannot be applied to type
+    `&mut {integer}`" (the fix is `*x += 1`).
+  - `let s = "ab"; for c in s {}` reports "`String` is not an iterator"; rustc names `&str`.
 
 ## Risks
 

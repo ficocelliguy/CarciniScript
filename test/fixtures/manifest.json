@@ -1020,6 +1020,12 @@
     "panic": null
   },
   {
+    "file": "fmt_debug_builder_spec.rs",
+    "stdout": "[W { x:          1.0 }]\n[T(3     , \"ab\", 'c')]\n[W { x: 1.00 }]\n[W { x: -002.500 }]\n[T(+4, \"x\", 'y')]\n[[  1  ,  22  ]]\n[Outer { w: W { x:  0.5 }, n:    7 }]\n[Outer { w: W { x: 0.5 }, n: 7 }]\nW {\n    x: 1.0,\n}\n[W { x:       2.0 }]\n[M { o: Some(1.00), b: tr, g: 2.50, v: [1] }]\n[M { o: None, b:   false, g:       3, v: [] }]\n[M { o: Some(0.2), b: t, g: \"s\", v: [2, 3] }]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "fmt_debug_builders.rs",
     "stdout": "Point { x: 1.0, y: -2.5, label: Some(\"home\") }\nPoint {\n    x: 1.0,\n    y: -2.5,\n    label: Some(\n        \"home\",\n    ),\n}\nMeters(3.0, 'm')\nSecret { id: 7, .. }\n[\"a\", \"b\", \"end\"]\n{\"a\": 1, \"b\": 2, \"total\": 3, \"k\": Some(1.5)}\n{3, 1}\nWrapper { inner: Some(2.0) }\nWrapper { inner: [Point { x: 1.0, y: -2.5, label: Some(\"home\") }] }\n<Empty> [Meters(1.0, 'a')]\n",
     "exitCode": 0,
@@ -1728,6 +1734,12 @@
     "panic": null
   },
   {
+    "file": "layout_size_of_reprs.rs",
+    "stdout": "1 8 4 1\n16 8 4\n12 4 8 4\n5 1 16 4\n2 1 1 0\n8 16 1 1\n24 8 16\n8 8 24\n8 1 4\n24 16 6\n8 4 16 2\n10 8 2\ntrue false true false\nfalse true true\ntrue false\n8 12 12\n10 11\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "let_chains.rs",
     "stdout": "both, increasing\nother\nnegative\nother\nnone\npopped 4\n[1, 2]\n1 a\n3 c\n",
     "exitCode": 0,
@@ -1890,6 +1902,12 @@
     "panic": null
   },
   {
+    "file": "manually_drop_forget.rs",
+    "stdout": "len 1 a\nManuallyDrop { value: Noisy(\"b2\") }\ndrop b2\ngot c\ndrop d\nkept plain\ndrop plain\n1\nend\ndrop f\ndrop c\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "map_impl_param_calls.rs",
     "stdout": "Vec<u8> of 2\nString / Map<String, u8> / 1\nu8: 1\n[Vec<u8> of 2] [String / Map<String, u8> / 1] [u8: 1]\n[u8=4]\nVec<u8>! Cell<u8>! u8!\nMap<u8, String>!\n[7, 8] Some(9) [None, Some(5), Some(6)]\n",
     "exitCode": 0,
@@ -1898,6 +1916,18 @@
   {
     "file": "matching.rs",
     "stdout": "negative zero small digit big even big odd \nABCF\nvowel consonant digit smiley other \nSome(4) None None\non\ngreen\ntotal 206 after 7\nsum 1023\nnot found\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "maybe_uninit_slots.rs",
+    "stdout": "7\n[\"s0\", \"s1\", \"s2\"] [0, 1, 4, 9]\n3\n[1, 2]\n0 (0, false)\ndrop 2\nowned 3\ndrop 3\nend\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "mem_zeroed_values.rs",
+    "stdout": "P { x: 0, y: 0.0, ok: false, c: '\\0', t: (0, 0), a: [0, 0, 0], o: None, k: Off }\n0 0 1\n40 true\ntrue\nNone true\nPair { a: 0, b: [0, 0] } Outer { inner: Pair { a: 0, b: [0, 0] }, n: 0 }\n[[0, 0, 0], [0, 0, 5]]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2376,8 +2406,20 @@
     "panic": null
   },
   {
+    "file": "rand_choose_flat_arrays.rs",
+    "stdout": "Some(8) Some(5) Some(7) Some(5) Some(7) Some(8) None Some(6) Some(3)\nSome(8) Some(5) Some(7) Some(5) Some(7) Some(8) None Some(2) Some(3)\nSome(100) Some(2) Some(3) Some(1) Some(3) Some(1) None Some(0) Some(0)\nSome(109) Some(4) Some(6) Some(1) Some(6) Some(11) None Some(8) Some(2)\nSome(106) Some(4) Some(5) Some(5) Some(5) Some(7) None Some(8) Some(2)\nSome(101) Some(2) Some(2) Some(2) Some(2) Some(3) None Some(2) Some(1)\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "rand_choose_size_hint.rs",
     "stdout": "Some(8)\nSome('o')\nSome('o')\nSome('o')\nSome('f')\nSome(7)\nSome(99)\nSome(15)\nSome((12, 'o'))\nSome(7)\nSome('z')\nNone\nNone\nSome(5)\nSome(' ')\nSome('l')\nSome('w')\nSome('é')\nSome(7)\nSome(4)\nSome(15)\nSome((9, 'n'))\nSome(9)\nSome('z')\nNone\nNone\nSome(0)\nSome('l')\nSome('l')\nSome('l')\nSome('g')\nSome(8)\nSome(4)\nSome(15)\nSome((10, 'e'))\nSome(7)\nSome('z')\nNone\nNone\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "rand_choose_size_hint_adapters.rs",
+    "stdout": "Some('t')\nSome('u')\nSome(84)\nSome((8, 13))\nSome((2, 'b'))\nSome((2, 30))\nSome(('x', 10))\nSome((1, 4))\nSome((10, 'h'))\nSome(3)\nSome(2)\nSome(1)\nSome('e')\nSome((3, 1))\nSome(1)\nSome(5)\nSome(7)\nSome(0)\nSome(30)\nNone\nSome(99)\nSome(104)\nSome('v')\nSome('u')\nSome(84)\nSome((8, 13))\nSome((3, 'c'))\nSome((2, 30))\nSome(('z', 30))\nSome((1, 4))\nSome((50, 'o'))\nSome(2)\nSome(1)\nSome(3)\nSome('c')\nSome((3, 2))\nSome(3)\nSome(4)\nSome(7)\nSome(4)\nSome(50)\nNone\nSome(99)\nSome(104)\nSome('c')\nSome('c')\nSome(7)\nSome((9, 14))\nSome((3, 'c'))\nSome((0, 10))\nSome(('y', 20))\nSome((2, 1))\nSome((30, 'l'))\nSome(0)\nSome(0)\nSome(2)\nSome('b')\nSome((2, 0))\nSome(3)\nSome(8)\nSome(1)\nSome(2)\nSome(20)\nNone\nSome(97)\nSome(111)\nSome('c')\nSome('q')\nSome(63)\nSome((6, 11))\nSome((3, 'c'))\nSome((0, 10))\nSome(('z', 30))\nSome((2, 1))\nSome((50, 'o'))\nSome(2)\nSome(1)\nSome(3)\nSome('c')\nSome((3, 2))\nSome(3)\nSome(5)\nSome(1)\nSome(4)\nSome(50)\nNone\nSome(97)\nSome(101)\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2402,6 +2444,12 @@
   {
     "file": "rand_distr_poisson.rs",
     "stdout": "[0.0, 1.0, 3.0, 1.0, 2.0, 1.0, 6.0, 3.0, 3.0, 5.0]\n[40.0, 50.0, 39.0, 50.0, 41.0, 35.0, 44.0, 37.0, 42.0, 32.0]\n2467370\n[2.0, 2.0, 5.0, 2.0, 1.0, 5.0, 5.0, 4.0, 3.0, 2.0]\n[34.0, 12.0, 8.0, 28.0, 21.0, 15.0, 26.0, 29.0, 24.0, 20.0]\n8 true\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "rand_distr_renamed_in_macro.rs",
+    "stdout": "Err(BadVariance)\ntrue\n0\nOk(0.5)\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2546,6 +2594,12 @@
   {
     "file": "result_as_mut.rs",
     "stdout": "Ok(2)\nErr(16)\nOk(\"ab\")\nOk(42)\nHolder { r: Ok(60), s: Ok(\"hi!\") }\n[Ok(101), Err(true), Ok(102)]\nOk(3.0) Ok(1.5)\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "result_iteration.rs",
+    "stdout": "1\n[1, 2]\n[1] 1\n1\nOk([1, 2])\n[1, 3]\n0 [1, 5, 6]\nOk(\"a\")\n[1, 4, 5] Some([1, 5, 6])\n[0, 2, 4]\n7\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2736,6 +2790,12 @@
     "panic": null
   },
   {
+    "file": "slot_generic_ret_tuple.rs",
+    "stdout": "1\n6\n2 ab\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_generic_struct_field.rs",
     "stdout": "G { g: (1, 11), n: 7 } 7\n111\nG { g: 7, n: 0 }\n7\nTwo { a: \"ab\", b: (0, true) } 0\nab true\n",
     "exitCode": 0,
@@ -2766,6 +2826,18 @@
     "panic": null
   },
   {
+    "file": "slot_result_more_methods.rs",
+    "stdout": "Some(116)\nSome(1)\n2\n{\"a\": 120} 7\n121 363 9 Ok(363) Ok(363) {\"a\": 363}\n826\n-1\nshow Ok(826)\nshow Err(\"e\")\n{\"a\": 833} 8\n{1: \"hi!??\"} fb? [1.5, 25.0]\n24\n4\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_result_or_iter.rs",
+    "stdout": "Ok(3)\nErr(\"missing\")\nErr(4)\n{\"a\": 11} 10\n{\"a\": 12} 11\nit 12\n1\nErr(6)\nOk(12)\n{\"a\": 13} 11\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_result_printed_passed_on.rs",
     "stdout": "Ok(1) Ok(1)\nErr(\"missing\")\nerr missing\n{\"a\": 6}\nOk(\"x\")\n{1: \"x!\"}\n",
     "exitCode": 0,
@@ -2778,8 +2850,26 @@
     "panic": null
   },
   {
+    "file": "slot_tuple_item_options.rs",
+    "stdout": "[(1, 2), (7, 12)]\n[(10, 102), (11, 7), (2, 1030)]\n[102, 7, 1030]\n[(3, 1), (18, 7)] [P { x: -1, y: 2 }, P { x: 13, y: 8 }]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_tuple_item_pushed.rs",
+    "stdout": "1 1\n[1, 70, 3]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_tuple_item_some_arg.rs",
     "stdout": "2 2 2\n[1, 12, 103]\ntrue false\n11\n[\"a\", \"b#\"]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_tuple_item_wrapped.rs",
+    "stdout": "[(1, 12)]\n1 [(102, 10)]\n(9, 1012) 2\n[(0, 0)]\n[(0, 50), (9, 1012), (102, 10)]\n[50, 1012, 10]\nH { t: (4, 7) }\n[(0, 1), (4, 7), (2, 3)]\n(2, -27) 1\n[1, 7, -27]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2802,8 +2892,32 @@
     "panic": null
   },
   {
+    "file": "slot_vec_literal_collected.rs",
+    "stdout": "1 2\n0 12\n105 6 7\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_vec_of_mut_bindings.rs",
+    "stdout": "2 3\n20 30\n17 27\n117\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_vec_param.rs",
     "stdout": "6 2\n12\n12 42\n[111, 12]\n125\n112 13\n[(7, 5)]\n[(8, 5)]\n4\n0\n[119] 17\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_vec_ref_tuple_param.rs",
+    "stdout": "[11, 22, 33]\n22\n[11, 24, 36]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slot_vec_trait_param.rs",
+    "stdout": "6 7\n16 7\n116 107\n232 214\n[2, 3, 4]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3266,6 +3380,12 @@
   {
     "file": "unchecked_ops.rs",
     "stdout": "7 -42 145 1099511627776 1267650600228229401496703205383\n0\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "unsafe_cell_values.rs",
+    "stdout": "[9, 1] 24 st\n102 12\nhi! 2 UnsafeCell { .. }\n",
     "exitCode": 0,
     "panic": null
   },

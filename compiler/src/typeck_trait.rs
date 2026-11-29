@@ -1252,6 +1252,13 @@ impl Checker<'_> {
             }
             self.check(a, p);
         }
+        // (`t.take(vec![&mut a])` with `fn take(&self, v: Vec<&mut i32>)`: see
+        // `FnSig::vec_slot_params`.)
+        for (a, s) in args.iter().zip(sig.vec_slot_params.clone()) {
+            if let Some(s) = s {
+                self.note_slot_vec_arg(a, &s);
+            }
+        }
         if sig.is_async {
             Ty::Future(Box::new(sig.ret))
         } else {

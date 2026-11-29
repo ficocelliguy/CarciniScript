@@ -41,6 +41,16 @@ fn access(v: &Variant, i: usize) -> String {
 }
 
 /// The segment names of a path (`Shape::Circle` → `["Shape", "Circle"]`).
+/// `ManuallyDrop` / `MaybeUninit` from their preludes (not a type of the program's own of that
+/// name): dropping one drops nothing.
+pub(super) fn no_drop_wrapper(name: &str, src: &str) -> bool {
+    match name {
+        "ManuallyDrop" => src.contains("// (manually drop prelude)"),
+        "MaybeUninit" => src.contains("// (maybe uninit prelude)"),
+        _ => false,
+    }
+}
+
 pub(super) fn path_segments(path: Option<ast::Path>) -> Vec<String> {
     path.map(|p| {
         p.segments()
@@ -171,7 +181,7 @@ impl Codegen<'_> {
                 .is_some_and(|t| t.methods.iter().any(|m| m.name == method))
     }
 
-    fn adt(&self, name: &str) -> Option<AdtDef> {
+    pub(super) fn adt(&self, name: &str) -> Option<AdtDef> {
         self.types.adts.defs.get(name).cloned()
     }
 
@@ -243,6 +253,11 @@ impl Codegen<'_> {
         // (`impl Drop`: the runtime calls its `drop` when a value of it is dropped.)
         if def.implements("Drop") {
             self.line(Frag::text("static $dropImpl = true;"));
+        }
+        // (The manually-drop and maybe-uninit preludes' wrappers: the runtime never drops them
+        // nor what they hold.)
+        if no_drop_wrapper(&def.name, self.src) {
+            self.line(Frag::text("static $noDrop = true;"));
         }
         // (Its JSON schema, for `serde_json::from_str::<T>` with `T: DeserializeOwned`.)
         if def.type_params.is_empty()

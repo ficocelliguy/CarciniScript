@@ -1298,6 +1298,14 @@ impl<'e, 'a> Lower<'e, 'a> {
                         span,
                         is_place: true,
                     },
+                    // `*cell.get()` / `*v.as_mut_ptr()`: what a fresh raw pointer points at, which
+                    // the temporary pointer doesn't own (`&mut *cell.get()` can be returned).
+                    other if !ex.is_place && raw_pointer_call(&inner) => Ex {
+                        place: ex.place.deref(),
+                        rty: other,
+                        span,
+                        is_place: true,
+                    },
                     // `*boxed`, `*wrapper` (a `Deref` impl), `*ptr`: the value itself.
                     other => Ex {
                         place: ex.place,
@@ -1936,6 +1944,20 @@ impl<'e, 'a> Lower<'e, 'a> {
         }
     }
 
+    /// The element type of `[a, b]` / `vec![a, b]` given its first element's: a reference gets a
+    /// region of its own that every element's outlives (`vec![a, b]` of two `&mut i32` parameters
+    /// needs neither to outlive the other).
+    fn elem_of(&mut self, first: &RTy, span: Span) -> RTy {
+        match first {
+            RTy::Ref(_, m, inner) => {
+                let e = RTy::Ref(self.fresh(), *m, inner.clone());
+                self.env.relate(&mut self.body, first, &e, span);
+                e
+            }
+            _ => first.clone(),
+        }
+    }
+
     fn array_expr(&mut self, a: &ast::ArrayExpr, ctx: Ctx, span: Span) -> Ex {
         let mut args = Vec::new();
         let mut elem: Option<RTy> = None;
@@ -1952,7 +1974,7 @@ impl<'e, 'a> Lower<'e, 'a> {
                     let ex = self.expr(&e, ctx);
                     args.push(self.operand(&ex));
                     match &elem {
-                        None => elem = Some(ex.rty.clone()),
+                        None => elem = Some(self.elem_of(&ex.rty, span)),
                         Some(first) => {
                             let first = first.clone();
                             self.env.relate(&mut self.body, &ex.rty, &first, span);
@@ -2393,7 +2415,7 @@ impl<'e, 'a> Lower<'e, 'a> {
                     if let Some(ex) = self.macro_arg(a, ctx) {
                         ops.push(self.operand(&ex));
                         match &elem {
-                            None => elem = Some(ex.rty),
+                            None => elem = Some(self.elem_of(&ex.rty, span)),
                             Some(first) => {
                                 let first = first.clone();
                                 self.env.relate(&mut self.body, &ex.rty, &first, span);
@@ -3167,6 +3189,23 @@ impl<'e, 'a> Lower<'e, 'a> {
 /// An identifier pattern that names a constant or a unit variant rather than binding (`None`,
 /// `Color::Red` written as `Red`, `MAX`): by convention, a capitalized name with no `ref`,
 /// `mut` or `@`.
+/// A call that makes a raw pointer: `cell.get()` with no arguments (an `UnsafeCell`'s; any
+/// other `get()` whose result can be dereferenced returns a reference), `v.as_ptr()` /
+/// `as_mut_ptr()`, or a cast to a pointer type.
+fn raw_pointer_call(e: &ast::Expr) -> bool {
+    match e {
+        ast::Expr::ParenExpr(p) => p.expr().is_some_and(|i| raw_pointer_call(&i)),
+        ast::Expr::MethodCallExpr(m) => {
+            let no_args = m.arg_list().is_none_or(|a| a.args().next().is_none());
+            no_args
+                && m.name_ref()
+                    .is_some_and(|n| matches!(&*n.text(), "get" | "as_ptr" | "as_mut_ptr"))
+        }
+        ast::Expr::CastExpr(c) => c.ty().is_some_and(|t| matches!(t, ast::Type::PtrType(_))),
+        _ => false,
+    }
+}
+
 fn is_const_pattern(ip: &ast::IdentPat) -> bool {
     ip.ref_token().is_none()
         && ip.mut_token().is_none()

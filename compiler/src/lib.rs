@@ -22,6 +22,7 @@ mod consteval;
 mod fmt;
 mod json;
 mod jsx;
+mod layout;
 mod jsx_attrs;
 mod jsx_service;
 mod lineindex;

@@ -69,6 +69,7 @@ pub use modules::{
     Imported, ModuleRef, Resolver, capitalized, find_module, find_module_in, module_candidates,
     module_path, path_attr, path_attr_in, pub_use_renames, qualified_key, relative_path, use_leaves,
 };
+pub use generic::subst as subst_params;
 pub use ptr::{Ptrs, cellable as ptr_cellable, is_ptr_type, transmute_name};
 pub use quote::QuoteTok;
 pub use res::{ctor_name, is_std_error, result_ctor_call, result_variant};
@@ -161,6 +162,9 @@ pub struct Types {
     /// `Option` values given where an `impl IntoIterator<Item = T>` is expected (`extend_all(v, o)`):
     /// iterated as zero or one items (`κσ.$optIter`), since `Some(x)` is `x` at run time.
     pub opt_iter_args: std::collections::HashSet<(usize, usize)>,
+    /// `flat_map(|x| [x, x + 1])` / `.flatten()` of fixed-size arrays: the arrays' length, which
+    /// Rust's `size_hint` counts the items still to come by (rand's `iter.choose` reads it).
+    pub flat_sizes: std::collections::HashMap<(usize, usize), usize>,
     /// Bindings (by name range) that a mutation needed declared `mut`: an assignment, a `&mut`
     /// borrow or a `&mut self` method call rooted at them (rustc's `unused_mut` reads it).
     pub mut_roots: std::collections::HashSet<(usize, usize)>,
@@ -488,6 +492,7 @@ impl<'a> Checker<'a> {
             array_reads: Default::default(),
             iter_of_args: Default::default(),
             opt_iter_args: Default::default(),
+            flat_sizes: Default::default(),
             mut_roots: Default::default(),
             cell_returns: Default::default(),
             index_places: Default::default(),
@@ -958,6 +963,7 @@ pub fn check(
             array_reads,
             iter_of_args,
             opt_iter_args: std::mem::take(&mut c.opt_iter_args),
+            flat_sizes: std::mem::take(&mut c.flat_sizes),
             mut_roots: std::mem::take(&mut c.mut_roots),
             cell_returns,
             index_places,
@@ -1178,6 +1184,7 @@ struct Checker<'a> {
     pub(super) fn_ptr_fields: std::collections::HashSet<(String, String)>,
     array_reads: std::collections::HashSet<(usize, usize)>,
     iter_of_args: std::collections::HashSet<(usize, usize)>,
+    flat_sizes: std::collections::HashMap<(usize, usize), usize>,
     opt_iter_args: std::collections::HashSet<(usize, usize)>,
     mut_roots: std::collections::HashSet<(usize, usize)>,
     cell_returns: std::collections::HashSet<(usize, usize)>,
@@ -3588,6 +3595,20 @@ impl<'a> Checker<'a> {
                 self.whole_slot_items.insert(r);
                 s
             });
+        // `let o = Some(&mut tagged[1]);`: the item goes whole, its slots and all (`o` is
+        // recorded by `note_slot_let`).
+        if let Some(i) = l.initializer()
+            && let Some(a) = slots::some_inner(&i)
+            && matches!(strip_parens(&a), ast::Expr::RefExpr(re) if re.mut_token().is_some())
+            && let Some((ix, slots::SlotShape::Tuple(_))) = self.slot_tuple_item(&a)
+        {
+            let r = self.range(ix.syntax());
+            self.whole_slot_items.insert(r);
+        }
+        // `let v = vec![&mut tagged[1]];` / `let t = (&mut tagged[1], 2);`: the same.
+        if let Some(i) = l.initializer() {
+            self.mark_whole_slot_literal_items(&i);
+        }
         let init_ty = l.initializer().map(|init| {
             // `let r: &T = b;` with `b: &Bx<T>` and `impl Deref for Bx<T>`: deref coercion, as
             // at an argument; also `let t: &str = &cow;` / `let v: &Vec<u8> = &stack;`.
@@ -3621,6 +3642,11 @@ impl<'a> Checker<'a> {
                         )
                     })
                     .and_then(|i| self.tuple_slot_shape(&i))
+            })
+            .or_else(|| {
+                l.initializer()
+                    .filter(|_| l.ty().is_none())
+                    .and_then(|i| self.generic_ret_slot_shape(&i))
             });
         if let Some(ast::Expr::RefExpr(r)) = l.initializer()
             && r.mut_token().is_some()
@@ -3723,6 +3749,7 @@ impl<'a> Checker<'a> {
                     .insert(name.text().to_string(), (true, shape.clone()));
                 if let Some(init) = l.initializer() {
                     self.note_slot_literal(&init, &shape);
+                    self.note_slot_chain_source(&init, &shape);
                 }
             } else if l.ty().is_none()
                 && let Some(init) = l.initializer()
@@ -4219,6 +4246,31 @@ impl<'a> Checker<'a> {
             Some(e) => self.as_mut_of_place(&e),
             None => false,
         };
+        // `if let Some((i, r)) = v.iter_mut().find(..)` / `match v.last_mut() { Some(P { x, .. })
+        // => .. }`: the payload is the element itself, so a binding inside it aliases its field
+        // (`*i += 1` writes the element). (Not one bound to the whole payload: a number's is a
+        // slot, handled apart.)
+        if !through_place
+            && let Some(e) = scrutinee.map(strip_parens)
+            && (self.mut_ref_call(&e)
+                || matches!(self.option_slot_shape(&e), Some(slots::SlotShape::Tuple(_))))
+            && self.raw.get(&self.range(e.syntax())).is_some_and(|t| {
+                matches!(self.zonk(t), Ty::Option(p) if matches!(*p, Ty::Tuple(_) | Ty::Adt(..)))
+            })
+        {
+            for ip in pat
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_node())
+                .filter_map(ast::IdentPat::cast)
+                .filter(|ip| ip.syntax().parent().as_ref() != Some(pat.syntax()))
+            {
+                if let Some(n) = ip.name() {
+                    let r = self.range(n.syntax());
+                    self.mut_bindings.insert(r);
+                }
+            }
+        }
         if through_place {
             // `if let Some(n) = &mut o` / `o.as_mut()` / `match &mut x { n => .. }` of a local
             // number, string, bool or `Option`: the local lives in a cell, so `n` aliases `o[0]`
@@ -6026,7 +6078,7 @@ impl<'a> Checker<'a> {
                             Some(alias) => self.error_help(
                                 f.syntax(),
                                 format!("{msg} (you might have meant to use {alias})"),
-                                diag_help::JS_NAMES,
+                                diag_help::STD_NAMES,
                             ),
                             None => self.error(f.syntax(), msg),
                         }
@@ -6736,6 +6788,45 @@ impl<'a> Checker<'a> {
     /// Whether the place `e` is reached through a field written `&mut T` (`self.table.items`
     /// with `table: &'a mut Table`): a write there goes through the reference, so the binding
     /// needn't be `mut`. (Assigning the field itself, `self.table = t`, still needs it.)
+    /// `t.0.0 = 9` / `t.0.x += 1` with `let t = (&mut item, 2);` (or `t: (&mut P, u8)` written):
+    /// a write through the tuple's `&mut` field, which needs no `mut` on `t`.
+    fn through_tuple_ref_field(e: &ast::Expr) -> bool {
+        let mut cur = strip_parens(e);
+        let mut outermost = true;
+        loop {
+            let next = match &cur {
+                ast::Expr::FieldExpr(f) => f.expr(),
+                ast::Expr::IndexExpr(ix) => ix.base(),
+                ast::Expr::PrefixExpr(p) if p.op_kind() == Some(UnaryOp::Deref) => p.expr(),
+                _ => return false,
+            };
+            let Some(next) = next.map(|n| strip_parens(&n)) else { return false };
+            if !outermost
+                && let ast::Expr::FieldExpr(f) = &cur
+                && let ast::Expr::PathExpr(_) = &next
+            {
+                let Some(i) = f.name_ref().and_then(|n| n.as_tuple_field()) else {
+                    return false;
+                };
+                let mut_ref = |e: Option<ast::Expr>| {
+                    matches!(e.map(|e| strip_parens(&e)), Some(ast::Expr::RefExpr(r)) if r.mut_token().is_some())
+                };
+                return match arrays::decl_of(&next) {
+                    Some(arrays::Decl::Let(Some(ast::Type::TupleType(tt)), _)) => matches!(
+                        tt.fields().nth(i),
+                        Some(ast::Type::RefType(r)) if r.mut_token().is_some()
+                    ),
+                    Some(arrays::Decl::Let(None, Some(ast::Expr::TupleExpr(t)))) => {
+                        mut_ref(t.fields().nth(i))
+                    }
+                    _ => false,
+                };
+            }
+            cur = next;
+            outermost = false;
+        }
+    }
+
     fn through_mut_field(&self, e: &ast::Expr, how: Mutation) -> bool {
         // (`&mut s.table` borrows the field itself, which does need it; so does `s.table = t`,
         // which the caller passes as a `Borrow` since it is reached through a field.)
@@ -6876,7 +6967,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if self.through_mut_field(e, how) {
+        if self.through_mut_field(e, how) || Self::through_tuple_ref_field(e) {
             return;
         }
         let Some((name, through)) = Self::place_root(e) else {
@@ -8595,6 +8686,9 @@ impl<'a> Checker<'a> {
                     !(d.start == s0 && d.end == e0 && d.message.starts_with("a `Result` of `get_mut`"))
                 });
                 format!("{{r: {}}}", s.js())
+            } else if self.ok_or_slot_call(a) {
+                // `show(m.get_mut(k).ok_or(e))`: read too.
+                format!("{{r: {}}}", slots::SlotShape::Slot.js())
             } else {
                 continue;
             };
@@ -9057,7 +9151,7 @@ impl<'a> Checker<'a> {
                     "no method named `{method}` found for `{}` (you might have meant to use {alias})",
                     c.describe(ty)
                 );
-                c.error_help(m.syntax(), msg, diag_help::JS_NAMES);
+                c.error_help(m.syntax(), msg, diag_help::STD_NAMES);
                 return Ty::Unknown;
             }
             let hint = if matches!(method.as_str(), "context" | "with_context")
@@ -9478,6 +9572,8 @@ impl<'a> Checker<'a> {
                             && let Some(s) = self.vec_slot_shape(&recv)
                         {
                             self.keep_slot_shape(a, &s);
+                        } else if let Some(a) = args.first() {
+                            self.note_slot_item_push(&recv, a);
                         }
                         t
                     }
@@ -9665,6 +9761,18 @@ impl<'a> Checker<'a> {
                         {
                             let r = self.range(a.syntax());
                             self.slot_wraps.insert(r, false);
+                        } else if let Some(recv) = m.receiver()
+                            && self.option_slot_shape(&recv) == Some(slots::SlotShape::Slot)
+                            && !matches!(strip_parens(&recv), ast::Expr::MethodCallExpr(x)
+                                if self.slot_calls.contains(&self.range(x.syntax())))
+                            && let Some(a) = m.arg_list().and_then(|l| l.args().next())
+                        {
+                            // (`*o.unwrap_or(&mut spare) += 1` of an `Option<&mut i32>` value, a
+                            // local holding `m.get_mut(k)` or a parameter: the slot, or one over
+                            // the default.)
+                            self.wrap_slot_default(&a, false);
+                            let r = self.range(m.syntax());
+                            self.slot_values.insert(r);
                         }
                         t
                     }
@@ -9738,14 +9846,19 @@ impl<'a> Checker<'a> {
                     }
                     "as_ref" | "as_deref" | "cloned" | "copied" => sig(self, &[], t),
                     // Zero or one item.
-                    "iter" | "into_iter" | "iter_mut" => sig(
-                        self,
-                        &[],
-                        Ty::Iter {
-                            elem: Box::new(inner),
-                            mutable: m2 == "iter_mut",
-                        },
-                    ),
+                    "iter" | "into_iter" | "iter_mut" => {
+                        if m2 == "iter_mut" {
+                            self.no_prim_iter_mut(m, &inner);
+                        }
+                        sig(
+                            self,
+                            &[],
+                            Ty::Iter {
+                                elem: Box::new(inner),
+                                mutable: m2 == "iter_mut",
+                            },
+                        )
+                    }
                     // `Option<Option<T>>` -> `Option<T>`: the nested option before it is allowed
                     // (`None` and `Some(None)` are both `null`, which is what `flatten` gives).
                     "flatten" => {
@@ -10306,6 +10419,17 @@ impl<'a> Checker<'a> {
                     Ty::Iter { elem, mutable } => (*elem, Some(mutable)),
                     Ty::Range(e, _) => (*e, Some(false)),
                     Ty::IntoIter(e) => (*e, None),
+                    // Zero or one item (`for x in opt`, `for x in &res`).
+                    Ty::Option(e) | Ty::Result(e, _) => {
+                        if by_ref == Some(true) && self.zonk(&e).is_js_primitive() {
+                            let msg = format!(
+                                "`for` over `&mut {}` of a number, string or bool isn't supported; use `if let`",
+                                self.describe(&t)
+                            );
+                            self.error(iterable.syntax(), msg);
+                        }
+                        (*e, by_ref)
+                    }
                     Ty::Unknown | Ty::Var(_) => (Ty::Unknown, None),
                     // (`for x in a` with `where &'a I: IntoIterator<Item = E>`.)
                     p @ Ty::Param(_) if by_ref != Some(true) && self.iter_elem(&p).is_some() => {
@@ -10720,6 +10844,16 @@ impl<'a> Checker<'a> {
             }
         }
         let tys: Vec<Ty> = args[1..].iter().map(|a| self.macro_arg(a, None)).collect();
+        // (A struct's field, `p.0` with `0: &'a mut (usize, &'b mut i32)`, by its type: now.)
+        for a in &args[1..] {
+            if let (Some(e @ ast::Expr::FieldExpr(_)), _) = macros::parse_arg(a) {
+                let saved = std::mem::replace(&mut self.base, a.start);
+                if !self.slot_reads.contains_key(&self.range(e.syntax())) {
+                    self.note_slot_read(&e);
+                }
+                self.base = saved;
+            }
+        }
         let Some(fmt_str) = macros::format_string(&args[0]) else {
             return;
         };
@@ -11861,6 +11995,11 @@ fn ok_or_kept(m: &ast::MethodCallExpr) -> bool {
         return true;
     }
     let n = up(o.syntax().clone());
+    // (Or passed to a `Result<&mut i32, E>` parameter, which gets it as it is; to a bare type
+    // parameter, `read_generic_slot_args` reads it.)
+    if n.parent().is_some_and(|p| p.kind() == ra_ap_syntax::SyntaxKind::ARG_LIST) {
+        return true;
+    }
     n.parent()
         .and_then(ast::LetStmt::cast)
         .is_some_and(|l| {

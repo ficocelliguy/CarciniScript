@@ -206,10 +206,39 @@ impl Codegen<'_> {
     }
 
     /// `{:?}` of an argument, by its type (so `Some(..)` and whole floats print as in Rust).
+    /// A builder's value as `(o) => text`: the builder calls it with its Formatter's spec, which
+    /// Rust's builders format each value with (`{:>12?}` of `W { x: 1.0 }` pads the `1.0`).
     fn debug_text(&mut self, a: &ast::Expr) -> Frag {
         let (f, _) = self.emit_expr(a, None);
         let ty = self.ty_of(a.syntax()).unwrap_or(Ty::Unknown);
-        super::format_value(f, &ty, &Self::debug_spec(), None, None)
+        let mut out = Frag::text("((o) => κσ.$dbgOpts(o, ");
+        out.append(f).push(", ").append(Self::debug_base(&ty)).push("))");
+        out
+    }
+
+    /// `(v) => v's {:?} text, "kind"`: how `κσ.$dbgOpts` formats a value of `ty` plainly, and
+    /// which spec options reach it.
+    fn debug_base(ty: &Ty) -> Frag {
+        let ty = ty.view();
+        let kind = match &ty {
+            Ty::Float { .. } => "float",
+            Ty::Int(_) | Ty::IntLit => "int",
+            Ty::Str | Ty::Char => "str",
+            Ty::Bool => "bool",
+            // (Decided by the value at run time.)
+            Ty::Param(_) | Ty::Unknown | Ty::Var(_) => "any",
+            _ => "other",
+        };
+        let mut out = Frag::text("(v) => ");
+        out.append(super::format_value(
+            Frag::text("v"),
+            &ty,
+            &Self::debug_spec(),
+            None,
+            None,
+        ))
+        .push(format!(", \"{kind}\""));
+        out
     }
 
     fn debug_spec() -> crate::fmt::Spec {
@@ -266,7 +295,6 @@ impl Codegen<'_> {
                     .and_then(|a| self.ty_of(a.syntax()))
                     .unwrap_or(Ty::Unknown);
                 let elem = fn_elem(&ty);
-                let x = Frag::text("$x");
                 let spec = Self::debug_spec();
                 let fmt = match (kind, &elem) {
                     ("DebugMap", Ty::Tuple(kv)) if kv.len() == 2 => {
@@ -293,9 +321,8 @@ impl Codegen<'_> {
                         Frag::text("(($x) => κσ.$dbg($x[0]) + \": \" + κσ.$dbg($x[1]))")
                     }
                     _ => {
-                        let mut f = Frag::text("(($x) => ");
-                        f.append(super::format_value(x, &elem, &spec, None, None))
-                            .push(")");
+                        let mut f = Frag::text("(($x, o) => κσ.$dbgOpts(o, $x, ");
+                        f.append(Self::debug_base(&elem)).push("))");
                         f
                     }
                 };
@@ -321,6 +348,7 @@ impl Codegen<'_> {
         match t {
             Ty::Map(..) => f.wrap("", ".$entries()"),
             Ty::Option(_) => f.wrap("κσ.$optIter(", ")"),
+            Ty::Result(..) => f.wrap("κσ.$resIter(", ")"),
             // (An `I: IntoIterator` kept a parameter: whatever it is.)
             Ty::Param(_) => f.wrap("κσ.$intoIter(", ")"),
             _ => f,
@@ -908,21 +936,32 @@ impl Codegen<'_> {
                     a0.as_ref().and_then(|a| self.ty_of(a.syntax())),
                     Some(Ty::Closure { ret, .. }) if matches!(*ret, Ty::Option(_))
                 );
+                // (One returning a `Result` keeps the `Ok` values.)
+                let returns_result = matches!(
+                    a0.as_ref().and_then(|a| self.ty_of(a.syntax())),
+                    Some(Ty::Closure { ret, .. }) if matches!(*ret, Ty::Result(..))
+                );
                 let f = self.fn_arg(a0);
-                call(
-                    if returns_option {
-                        "filterMap"
-                    } else {
-                        "flatMap"
-                    },
-                    vec![f],
-                )
+                if returns_result {
+                    let mut g = Frag::text("((f) => (x) => κσ.$resIter(f(x)))(");
+                    g.append(f).push(")");
+                    call("flatMap", vec![g])
+                } else if returns_option {
+                    call("filterMap", vec![f])
+                } else if let Some(n) = self.types.flat_sizes.get(&self.range_of(m.syntax())) {
+                    // (Arrays of one length: Rust's `size_hint` counts by it.)
+                    call("flatMap", vec![f, Frag::text(n.to_string())])
+                } else {
+                    call("flatMap", vec![f])
+                }
             }
             "flatten" => {
                 if matches!(elem, Ty::Option(_)) {
                     call("filterMap", vec![Frag::text("(x) => x")])
                 } else if matches!(elem, Ty::Result(..)) {
                     call("flatMap", vec![Frag::text("(r) => (r.$tag ? [] : [r[0]])")])
+                } else if let Some(n) = self.types.flat_sizes.get(&self.range_of(m.syntax())) {
+                    call("flatten", vec![Frag::text(n.to_string())])
                 } else {
                     call("flatten", vec![])
                 }

@@ -666,6 +666,12 @@ impl Checker<'_> {
                     mutable: false,
                 }
             }
+            // `hint::unreachable_unchecked()`: `unreachable!()` (rustc assumes it is never reached;
+            // here it panics if it is).
+            ["hint", "unreachable_unchecked"] | ["unreachable_unchecked"] => {
+                count(self, 0);
+                Ty::Never
+            }
             ["process", "exit"] => {
                 count(self, 1);
                 if let Some(a) = a0 {
@@ -978,6 +984,11 @@ impl Checker<'_> {
             ["mem", "size_of" | "align_of"] | ["size_of" | "align_of"] => {
                 count(self, 0);
                 USIZE
+            }
+            // `needs_drop::<T>()`: whether dropping a `T` runs code (a constant from the type).
+            ["mem", "needs_drop"] | ["needs_drop"] => {
+                count(self, 0);
+                Ty::Bool
             }
             ["mem", "size_of_val" | "align_of_val"] | ["size_of_val" | "align_of_val"] => {
                 count(self, 1);

@@ -1198,7 +1198,7 @@ impl Checker<'_> {
                                 .insert((variant_name.to_string(), name.clone()));
                         }
                         // `t: (u8, &'a mut i32)`: the field holds a tuple with slots.
-                        if let Some(t @ ast::Type::TupleType(_)) = f.ty()
+                        if let Some(t) = f.ty().and_then(super::slots::slot_tuple_field_type)
                             && let Some(s) = self.written_slot_elem(&t)
                         {
                             self.tuple_slot_fields
@@ -1270,7 +1270,7 @@ impl Checker<'_> {
                             self.mut_ref_fields
                                 .insert((variant_name.to_string(), i.to_string()));
                         }
-                        if let Some(t @ ast::Type::TupleType(_)) = f.ty()
+                        if let Some(t) = f.ty().and_then(super::slots::slot_tuple_field_type)
                             && let Some(s) = self.written_slot_elem(&t)
                         {
                             self.tuple_slot_fields
@@ -3187,6 +3187,9 @@ impl Checker<'_> {
                     args.len(),
                 );
                 for (a, f) in args.iter().zip(&variant.fields) {
+                    if self.tuple_slot_fields.contains_key(&(variant.name.clone(), f.name.clone())) {
+                        self.mark_whole_slot_field(a);
+                    }
                     self.check(a, &f.ty);
                     // `Slot::Live(&mut a)` with `Live(&'a mut i32)`: the field keeps the slot.
                     if self
@@ -3395,6 +3398,14 @@ impl Checker<'_> {
                     }
                     seen.push(key);
                     if let Some(e) = value {
+                        // (`H { t: &mut tagged[1] }` with `t: &'a mut (usize, &'a mut i32)`: the item goes
+                        // whole.)
+                        if self
+                            .tuple_slot_fields
+                            .contains_key(&(variant.name.clone(), fname.text().to_string()))
+                        {
+                            self.mark_whole_slot_field(&e);
+                        }
                         self.check(&e, &field.ty);
                         // `W { n: &mut s.count }` with `n: &mut i32`: the field keeps the slot.
                         if self
@@ -3659,6 +3670,12 @@ impl Checker<'_> {
             "partial_cmp" => derived(self, "PartialOrd", 1, Ty::Option(Box::new(Ty::Ordering))),
             "max" | "min" => derived(self, "Ord", 1, t.clone()),
             "lt" | "le" | "gt" | "ge" => derived(self, "PartialOrd", 1, Ty::Bool),
+            // `c.get()` of the unsafe-cell prelude's `UnsafeCell<T>`: a raw pointer to the value.
+            "get" if adt == "UnsafeCell" && !self.adts.defs.get(adt).is_some_and(|d| d.is_enum) => {
+                self.arg_count(m.syntax(), "method", 0, args.len());
+                let v = targs.first().cloned().unwrap_or(Ty::Unknown);
+                self.unsafe_cell_get(m, v)
+            }
             "to_string" if self.adts.defs.get(adt).is_some_and(|d| d.display) => {
                 self.arg_count(m.syntax(), "method", 0, args.len());
                 Ty::Str

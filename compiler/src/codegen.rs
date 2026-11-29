@@ -2572,7 +2572,7 @@ impl<'a> Codegen<'a> {
         fn walk(cg: &Codegen, t: &Ty, seen: &mut Vec<String>) -> bool {
             match t {
                 Ty::Adt(n, args) => {
-                    if seen.contains(n) {
+                    if seen.contains(n) || adt_gen::no_drop_wrapper(n, cg.src) {
                         return false;
                     }
                     let Some(def) = cg.types.adts.defs.get(n) else {
@@ -3654,6 +3654,12 @@ impl<'a> Codegen<'a> {
                 by_mut_ref = false;
                 iterable.clone()
             }
+            // (`for (i, x) in opt.iter().enumerate()`: the method's iterator, enumerated.)
+            Ty::Option(_) | Ty::Result(..) if enumerate => {
+                enumerate = false;
+                by_mut_ref = false;
+                iterable.clone()
+            }
             _ => source,
         };
         // `for x in &mut v[a..b]`: loop over a view of that part of `v`, so writes reach `v`.
@@ -3673,6 +3679,13 @@ impl<'a> Codegen<'a> {
                     mutable: false,
                 },
             ),
+            // (`for x in opt` / `for x in &res` / `res.iter_mut()`: zero or one item, the item
+            // itself for an object.)
+            Ty::Option(ref e) | Ty::Result(ref e, _) => {
+                let wrap = if matches!(&st, Ty::Option(_)) { "κσ.$optIter(" } else { "κσ.$resIter(" };
+                by_mut_ref = false;
+                (sf.wrap(wrap, ")"), Ty::Iter { elem: e.clone(), mutable: false })
+            }
             st => (sf, st),
         };
         self.slice_view = false;
@@ -4156,6 +4169,18 @@ impl<'a> Codegen<'a> {
                 let mut out = f.clone().wrap("(", " = ");
                 out.append(f).push(".slice())");
                 (out, t)
+            }
+            // `&mut *cell.get()` of an `UnsafeCell<i32>`: the cell over the value, which is a
+            // slot too.
+            ast::Expr::RefExpr(r)
+                if r.mut_token().is_some()
+                    && let Some(ast::Expr::PrefixExpr(pe)) = r.expr().map(|e| strip_parens_expr(&e))
+                    && pe.op_kind() == Some(UnaryOp::Deref)
+                    && let Some(ast::Expr::MethodCallExpr(m)) =
+                        pe.expr().map(|e| strip_parens_expr(&e))
+                    && self.types.ptrs.cell_gets.get(&self.range_of(m.syntax())) == Some(&true) =>
+            {
+                self.emit_expr(&ast::Expr::MethodCallExpr(m), expected)
             }
             ast::Expr::RefExpr(r) => match r.expr() {
                 Some(inner) => self.emit_expr(&inner, expected),
@@ -4732,6 +4757,7 @@ impl<'a> Codegen<'a> {
         };
         let r = self.range_of(m.syntax());
         self.types.ptrs.bufs.contains(&r)
+            || self.types.ptrs.cell_gets.get(&r) == Some(&true)
             || self.types.ptrs.methods.get(&r) == Some(&true)
                 && m.name_ref().is_some_and(|n| {
                     matches!(
@@ -7742,6 +7768,25 @@ impl<'a> Codegen<'a> {
             let loc = self.location(&node);
             let ty = self.ty_of(&node).unwrap_or(Ty::Unknown);
             let f = rf.wrap("κσ.$bufPtr(", &format!(", 0, {loc:?})"));
+            return (f.at(name_off), ty);
+        }
+        // `c.get()` of an `UnsafeCell<T>`: a cell over its value for a number, string, bool or
+        // Option; the value itself otherwise.
+        if let Some(&in_cell) = self.types.ptrs.cell_gets.get(&self.range_of(&node)) {
+            let (rf, _) = self.emit_expr(&recv, None);
+            let ty = self.ty_of(&node).unwrap_or(Ty::Unknown);
+            let field = self
+                .adt("UnsafeCell")
+                .and_then(|d| d.variants.first().and_then(|v| v.fields.first()).map(|f| f.js.clone()))
+                .unwrap_or_else(|| "value".into());
+            let f = if in_cell {
+                rf.wrap(
+                    &format!("(($o) => κσ.$cell(() => $o.{field}, ($v) => {{ $o.{field} = $v; }}))("),
+                    ")",
+                )
+            } else {
+                rf.wrap("(", &format!(").{field}"))
+            };
             return (f.at(name_off), ty);
         }
         // `p.is_null()`, `p.as_ref()`, .. on a raw pointer (a cell for numbers).

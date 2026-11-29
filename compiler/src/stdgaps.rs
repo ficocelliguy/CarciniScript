@@ -23,6 +23,9 @@ const UNWIND: &str = include_str!("unwind_prelude.rs");
 const RANDOM_STATE: &str = include_str!("random_state_prelude.rs");
 const INT_ERROR_KIND: &str = include_str!("int_error_kind_prelude.rs");
 const FP_CATEGORY: &str = include_str!("fp_category_prelude.rs");
+const MANUALLY_DROP: &str = include_str!("manually_drop_prelude.rs");
+const UNSAFE_CELL: &str = include_str!("unsafe_cell_prelude.rs");
+const MAYBE_UNINIT: &str = include_str!("maybe_uninit_prelude.rs");
 /// `Cow<Path>` conversions, for a program with both the path and the Cow preludes. (`&Path` is
 /// a `PathBuf` too, so `Cow::from(&path)` is `Owned`.)
 const COW_PATH: &str = "// (cow path prelude)
@@ -138,6 +141,15 @@ pub(crate) fn preludes(text: &str, paths: bool) -> Vec<&'static str> {
     {
         out.push(FP_CATEGORY);
     }
+    for (name, marker, prelude) in [
+        ("ManuallyDrop", "// (manually drop prelude)", MANUALLY_DROP),
+        ("UnsafeCell", "// (unsafe cell prelude)", UNSAFE_CELL),
+        ("MaybeUninit", "// (maybe uninit prelude)", MAYBE_UNINIT),
+    ] {
+        if crate::stdtime::has_word(text, name) && !text.contains(marker) && !declares(text, name) {
+            out.push(prelude);
+        }
+    }
     out
 }
 
@@ -187,6 +199,9 @@ pub(crate) fn has_rewrites(text: &str) -> bool {
         "Cursor",
         "Wrapping",
         "AssertUnwindSafe",
+        "ManuallyDrop",
+        "UnsafeCell",
+        "MaybeUninit",
     ]
     .iter()
     .any(|n| crate::stdtime::has_word(text, n))
@@ -234,6 +249,8 @@ fn prelude_type_module(name: &str) -> Option<&'static str> {
     Some(match name {
         "Wrapping" => "num",
         "AssertUnwindSafe" => "panic",
+        "ManuallyDrop" | "MaybeUninit" => "mem",
+        "UnsafeCell" => "cell",
         _ => return None,
     })
 }
@@ -693,6 +710,38 @@ pub(crate) fn expand(
             }
             i += 1;
             continue;
+        }
+        // `MaybeUninit::zeroed()` (`MaybeUninit::<T>::zeroed()`): `MaybeUninit::new` of
+        // `mem::zeroed()`, whose type is known at the call (the prelude is generic).
+        if name == "MaybeUninit" && txt(i + 1) == "::" && !declares(text, &name) {
+            let mut j = i + 2;
+            if txt(j) == "<" {
+                let mut depth = 0;
+                while j < toks.len() {
+                    match txt(j).as_str() {
+                        "<" => depth += 1,
+                        ">" => depth -= 1,
+                        ">>" => depth -= 2,
+                        _ => {}
+                    }
+                    j += 1;
+                    if depth <= 0 {
+                        break;
+                    }
+                }
+                if txt(j) != "::" {
+                    i += 1;
+                    continue;
+                }
+                j += 1;
+            }
+            if txt(j) == "zeroed" && txt(j + 1) == "(" && txt(j + 2) == ")" {
+                edits.push((
+                    toks[j].start,
+                    toks[j + 2].end,
+                    "new(unsafe { std::mem::zeroed() })".into(),
+                ));
+            }
         }
         // `std::panic::AssertUnwindSafe(..)` / `std::num::Wrapping<u8>` written out: the
         // prelude's type, by its name.

@@ -3365,7 +3365,14 @@ fn rename_tokens(
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        let after_path = i > 0 && (is_sep(toks[i - 1].kind()) || toks[i - 1].kind() == DOT);
+        // (A lone `:` is a type annotation, `|e: NormalError|`: a path's separator is `::`, two
+        // `COLON`s or a `COLON2`.)
+        let after_path = i > 0
+            && match toks[i - 1].kind() {
+                COLON2 | DOT => true,
+                COLON => i > 1 && toks[i - 2].kind() == COLON,
+                _ => false,
+            };
         if t.kind() != IDENT || after_path {
             i += 1;
             continue;

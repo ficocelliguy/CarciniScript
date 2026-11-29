@@ -148,10 +148,16 @@ impl Codegen<'_> {
                 helper("resInspectErr", vec![f])
             }
             "transpose" => helper("resTranspose", vec![]),
+            "iter" | "into_iter" | "iter_mut" => helper("resIter", vec![]),
             "map_or" => {
                 let d = arg(self, 0);
                 let f = arg(self, 1);
                 helper("resMapOr", vec![d, f])
+            }
+            "map_or_else" => {
+                let d = arg(self, 0);
+                let f = arg(self, 1);
+                helper("resMapOrElse", vec![d, f])
             }
             // `*r.as_mut().unwrap() += 1` of a number: a slot over the payload.
             "as_mut" if self.types.slot_calls.contains(&self.range_of(m.syntax())) => {

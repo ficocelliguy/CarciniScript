@@ -533,13 +533,24 @@ impl Eval<'_, '_> {
         let args: Vec<ast::Expr> = c.arg_list()?.args().collect();
         // `size_of::<u32>()` / `mem::size_of` / `align_of`.
         if matches!(name.as_str(), "size_of" | "align_of") && args.is_empty() {
-            let (bits, _) = int_kind(targs.first()?).or_else(|| match targs.first()?.as_str() {
+            let prim = int_kind(targs.first()?).or_else(|| match targs.first()?.as_str() {
                 "bool" => Some((8, false)),
                 "char" | "f32" => Some((32, false)),
                 "f64" => Some((64, false)),
                 _ => None,
-            })?;
-            return Some(CVal::Int(i128::from(bits / 8)));
+            });
+            if let Some((bits, _)) = prim {
+                return Some(CVal::Int(i128::from(bits / 8)));
+            }
+            // Arrays, tuples, the file's structs and enums, ..: rustc's layout.
+            let t = crate::layout::parse_type(targs.first()?)?;
+            let l = crate::layout::type_layout(&t, self.file.syntax())?;
+            let n = if name == "size_of" { l.size } else { l.align };
+            return Some(CVal::Int(i128::from(n)));
+        }
+        if name == "needs_drop" && args.is_empty() {
+            let t = crate::layout::parse_type(targs.first()?)?;
+            return crate::layout::needs_drop(&t, self.file.syntax()).map(CVal::Bool);
         }
         if path.qualifier().is_some() {
             return None;

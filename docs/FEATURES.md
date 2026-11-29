@@ -41,7 +41,7 @@ crates, and the JS-specific additions. Smaller gaps, each with a workaround, are
 | External crates other than the [bundled ones](#bundled-crates), including crates.io proc macros | Compile error. Proc macros you write yourself work (see below) |
 | Threads (`std::thread::spawn`) | Compile error. A script runs on one thread; see [Single-threaded](#single-threaded) for locks, atomics and channels |
 | Files, processes and sockets at run time | `std::fs`, `std::process::Command` and `std::net` sockets compile but return an `io::Error` (`NotFound` for reads, `Unsupported` otherwise). Use the host's APIs instead |
-| Memory layout: pointer ↔ integer casts, pointer arithmetic across allocations, `union`, layout-dependent `transmute`, `extern "C"` / FFI | Compile error. Raw pointers used like references work, as do pointer arithmetic inside one array and `transmute` between same-size numbers |
+| Memory layout: pointer ↔ integer casts, pointer arithmetic across allocations, `union`, layout-dependent `transmute`, `extern "C"` / FFI | Compile error. Raw pointers used like references work, as do pointer arithmetic inside one array, `transmute` between same-size numbers, `UnsafeCell`, `ManuallyDrop`, `MaybeUninit`, `mem::zeroed` / `forget`, `hint::unreachable_unchecked`, and `size_of` / `align_of` / `needs_drop` (rustc's 64-bit layouts) |
 | `Rc::strong_count` / `weak_count` | Compile error: JS has no reference counts |
 | `super::` from a module *file* | Compile error: each file compiles on its own. `super::` inside inline `mod { }` blocks works |
 | `TypeId::of::<T>()` for a generic `T` | Compile error: types are erased. Concrete types work |
@@ -108,7 +108,7 @@ crates, and the JS-specific additions. Smaller gaps, each with a workaround, are
 - An array's length isn't part of its runtime type. Slice-to-array conversions check the length
   only when the target type is written out.
 - `#[inline]`, `#[repr]`, `#[non_exhaustive]`, `#[track_caller]` and similar attributes are accepted
-  and ignored.
+  and ignored (`#[repr]` changes only what `size_of` / `align_of` report).
 - `pub(crate)` is `pub` (each file is its own crate).
 - A `mod` file's `pub type` aliases are importable only if they have no generic parameters.
 - Move checking is conservative where ownership isn't certain (see [RUST_GAPS.md](RUST_GAPS.md)).

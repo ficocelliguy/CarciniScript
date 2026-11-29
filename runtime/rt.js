@@ -302,25 +302,32 @@
       this.parts = [];
       this.k = null;
     }
+    // A value's text: the compiler hands `(o) => text`, given the Formatter's spec (Rust's
+    // builders format each value with the caller's width, precision and flags).
+    $t(s) {
+      return typeof s === "function" ? s(this.f.o) : s;
+    }
     $field(name, s) {
+      s = this.$t(s);
       this.parts.push(name === null ? s : `${name}: ${s}`);
       return this;
     }
     $entry(a, b) {
-      this.parts.push(b === undefined ? a : `${a}: ${b}`);
+      a = this.$t(a);
+      this.parts.push(b === undefined ? a : `${a}: ${this.$t(b)}`);
       return this;
     }
     $key(k) {
-      this.k = k;
+      this.k = this.$t(k);
       return this;
     }
     $value(v) {
-      this.parts.push(`${this.k}: ${v}`);
+      this.parts.push(`${this.k}: ${this.$t(v)}`);
       this.k = null;
       return this;
     }
     $entries(items, fmt) {
-      for (const x of items) this.parts.push(fmt(x));
+      for (const x of items) this.parts.push(fmt(x, this.f.o));
       return this;
     }
     $finish(more) {
@@ -1103,11 +1110,14 @@
   }
   // `flat_map` / `flatten`: each item's items in turn.
   class FlatMapIt extends AdapterIt {
-    constructor(src, f) {
+    constructor(src, f, size = null) {
       super();
       this.src = src;
       this.f = f;
+      this.size = size;
       this.inner = null;
+      // (Set by rand's `iter.choose`: makes each inner iterator, following its hint.)
+      this.hint = null;
     }
     next() {
       for (;;) {
@@ -1118,8 +1128,33 @@
         }
         const o = this.src.next();
         if (o.done) return o;
-        this.inner = items(this.f(o.value))[Symbol.iterator]();
+        const y = this.f(o.value);
+        this.inner = this.hint !== null ? this.hint(y) : items(y)[Symbol.iterator]();
       }
+    }
+  }
+  // `cycle()`: repeats what the source yields; the source is read once and remembered (`i`:
+  // the position in `seen` once it has run out).
+  class CycleIt extends AdapterIt {
+    constructor(src) {
+      super();
+      this.src = src;
+      this.seen = [];
+      this.i = -1;
+    }
+    next() {
+      if (this.i < 0) {
+        const r = this.src.next();
+        if (!r.done) {
+          this.seen.push(r.value);
+          return r;
+        }
+        this.i = 0;
+      }
+      if (this.seen.length === 0) return DONE;
+      const x = this.seen[this.i];
+      this.i = (this.i + 1) % this.seen.length;
+      return { value: x, done: false };
     }
   }
   // An integer range (`lo..hi`, `lo..=hi`, `lo..`: `end` is Infinity); BigInts for `i128`.
@@ -1170,33 +1205,27 @@
     $filterMap(f) {
       return new Iter(new FilterMapIt(this.it, f));
     }
-    $flatMap(f) {
-      return new Iter(new FlatMapIt(this.it, f));
+    // (`size`: the length of every inner array, when they're fixed-size arrays.)
+    $flatMap(f, size = null) {
+      return new Iter(new FlatMapIt(this.it, f, size));
     }
-    $flatten() {
-      return new Iter(new FlatMapIt(this.it, (x) => x));
+    $flatten(size = null) {
+      return new Iter(new FlatMapIt(this.it, (x) => x, size));
     }
     $enumerate() {
       return new Iter(new EnumerateIt(this.it));
     }
     $zip(other) {
-      return new Iter(new ZipIt(this.it, items(other)[Symbol.iterator]()));
+      // (A Vec as an `ArrayIt`, so rand's `iter.choose` sees its length.)
+      const b = Array.isArray(other) && other[VIEW] === undefined ? new ArrayIt(other, 0, other.length) : items(other)[Symbol.iterator]();
+      return new Iter(new ZipIt(this.it, b));
     }
     $chain(other) {
       return new Iter(new ChainIt(this.it, other));
     }
     // Repeats what the source yields; the source is read once and remembered.
     $cycle() {
-      const src = this.it;
-      return Iter.of(function* () {
-        const seen = [];
-        for (const x of iterable(src)) {
-          seen.push(x);
-          yield x;
-        }
-        if (seen.length === 0) return;
-        for (;;) yield* seen;
-      });
+      return new Iter(new CycleIt(this.it));
     }
     // Collects first: JS iterators only go forward. (A custom iterator with its own
     // `next_back` runs backwards through it.)
@@ -4165,6 +4194,10 @@
     $optIter(x) {
       return new Iter((x == null ? [] : [unsome(x)])[Symbol.iterator]());
     },
+    // A `Result` as zero or one items: its `Ok` value.
+    $resIter(r) {
+      return new Iter((r.$tag === 0 ? [r[0]] : [])[Symbol.iterator]());
+    },
 
     // Iterator sources.
     Iter,
@@ -4861,6 +4894,40 @@
       if (o.w != null) s = rt.$pad(s, o.w, o.align, o.fill, o.zero, false);
       return s;
     },
+    // A Debug builder's value (`f.debug_struct("W").field("x", &self.0)`) with the Formatter's
+    // spec `o`, as Rust's builders write it: a number takes the precision, sign and width, a
+    // `bool` the width and the precision as a cut (`{:.2?}` of `true` is `tr`), a `str` / `char`
+    // none, and a value with its own `fmt` gets them through its Formatter. A derived `{:?}`
+    // (`Some(1.0)`, `[1]`, `None`) takes only the precision, for its floats: Rust pads its
+    // numbers one by one, which this doesn't. (`{:#?}` is laid out once, by the outermost
+    // builder.)
+    $dbgOpts(o, x, base, kind) {
+      if (o == null || (o.w == null && o.p == null && !o.plus)) return base(x);
+      if (o.alt) o = { ...o, alt: false };
+      if (x !== null && typeof x === "object" && typeof x.fmt$dbg === "function") {
+        return rt.$dbgSpec(x, o, base);
+      }
+      // (A generic value: its kind by what it is now; a whole float counts as an integer.)
+      if (kind === "any") {
+        if (typeof x === "bigint" || (typeof x === "number" && Number.isInteger(x))) kind = "int";
+        else if (typeof x === "number") kind = "float";
+        else if (typeof x === "string") kind = "str";
+        else if (typeof x === "boolean") kind = "bool";
+      }
+      if (kind === "str") return base(x);
+      if (kind === "bool") {
+        let s = String(base(x));
+        if (o.p != null) s = rt.$truncChars(s, o.p);
+        return o.w != null ? rt.$pad(s, o.w, o.align, o.fill, false, false) : s;
+      }
+      if (kind !== "int" && kind !== "float") {
+        return o.p != null ? rt.$withDbgPrec(o.p, () => base(x)) : base(x);
+      }
+      let s = o.p != null && kind === "float" ? rt.$fixed(x, o.p) : base(x);
+      if (o.plus) s = rt.$plus(s);
+      if (o.w != null) s = rt.$pad(s, o.w, o.align, o.fill, o.zero, true);
+      return s;
+    },
     // The `{:#?}` / width options `$dbgSpec` hands the value's `$dbg`; nested values get none.
     $takeDbgSpec() {
       const o = rt.$dbgSpecO;
@@ -4977,6 +5044,9 @@
     },
     $resMapOr(r, d, f) {
       return r.$tag ? d : f(r[0]);
+    },
+    $resMapOrElse(r, d, f) {
+      return r.$tag ? d(r[0]) : f(r[0]);
     },
     $okOr(x, e) {
       return x == null ? new Res(1, e) : new Res(0, x);
@@ -5314,7 +5384,9 @@
       });
     },
     $bytes(s) {
-      return new Iter(new TextEncoder().encode(s)[Symbol.iterator]());
+      // (An `ArrayIt`, so rand's `iter.choose` sees its exact length.)
+      const b = Array.from(new TextEncoder().encode(s));
+      return new Iter(new ArrayIt(b, 0, b.length));
     },
     // The pieces between matches of `p`, left to right.
     $strPieces(s, p) {
@@ -6471,6 +6543,8 @@
       return;
     }
     if (v === null || typeof v !== "object" || dropped.has(v)) return;
+    // (`ManuallyDrop` / `MaybeUninit`: what they hold is dropped only when asked.)
+    if (v.constructor?.$noDrop) return;
     dropped.add(v);
     if (v.constructor?.$dropImpl) v.drop();
     if (Array.isArray(v)) {
@@ -7521,6 +7595,64 @@
         const [la, ua] = ha();
         const [lb, ub] = hb();
         return [la + lb, ua === null || ub === null ? null : ua + ub];
+      };
+    }
+    if (x instanceof StepByIt) {
+      // (`first`: the source's next item comes next; after it, every `n`th.)
+      const h = inner();
+      const f = (k) => (x.first ? (k === 0 ? 0 : 1 + Math.floor((k - 1) / x.n)) : Math.floor(k / x.n));
+      return (
+        h &&
+        (() => {
+          const [lo, hi] = h();
+          return [f(lo), hi === null ? null : f(hi)];
+        })
+      );
+    }
+    if (x instanceof ZipIt) {
+      const ha = chooseHint(x.a, (s) => (x.a = s));
+      const hb = ha && chooseHint(x.b, (s) => (x.b = s));
+      return (
+        hb &&
+        (() => {
+          const [la, ua] = ha();
+          const [lb, ub] = hb();
+          return [Math.min(la, lb), ua === null ? ub : ub === null ? ua : Math.min(ua, ub)];
+        })
+      );
+    }
+    // (Rust's `Cycle` reads its hint off a clone of the source as it was: empty, or endless.)
+    if (x instanceof CycleIt) {
+      if (x.i >= 0 || x.seen.length > 0) return null;
+      const h = inner();
+      if (h === null) return null;
+      const [lo, hi] = h();
+      const c = lo === 0 ? [0, hi === 0 ? 0 : null] : [Infinity, null];
+      return () => c;
+    }
+    // `flat_map` / `flatten`: the current inner iterator's hint, with an upper bound only once
+    // the source is used up. (Each inner one is made through `hint`, so its hint is followed;
+    // one not followed here counts as `(0, None)`.) Inner arrays of one length (`size`, from
+    // their type) count the source's items still to come by it, as Rust's do.
+    if (x instanceof FlatMapIt) {
+      if (x.inner !== null) return null;
+      const ho = inner();
+      if (ho === null) return null;
+      let hi = null;
+      x.hint = (y) => {
+        const v = items(y);
+        const box = { it: Array.isArray(v) && v[VIEW] === undefined ? new ArrayIt(v, 0, v.length) : v[Symbol.iterator]() };
+        hi = chooseHint(box.it, (s) => (box.it = s));
+        return box.it;
+      };
+      return () => {
+        const [flo, fhi] = x.inner === null ? [0, 0] : hi === null ? [0, null] : hi();
+        const [olo, ohi] = ho();
+        if (x.size !== null) {
+          const n = x.size;
+          return [olo * n + flo, fhi === null || ohi === null ? null : fhi + ohi * n];
+        }
+        return [flo, olo === 0 && ohi === 0 ? fhi : null];
       };
     }
     return null;

@@ -2088,6 +2088,8 @@ impl Linter<'_> {
                 }
                 any
             }
+            // (std's wrappers that never drop what they hold.)
+            Ty::Adt(n, _) if n == "ManuallyDrop" || n == "MaybeUninit" => false,
             Ty::Adt(n, _) => {
                 let d = self.cx.types.adts.defs.get(n)?;
                 if d.implements("Drop") {

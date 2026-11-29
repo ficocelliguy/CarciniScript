@@ -44,6 +44,9 @@ pub struct Ptrs {
     /// `&mut v[i] as *mut T` of a Vec, array or slice, by the `&`'s range: a pointer at element
     /// `i` that can move (`κσ.$placeSlot`).
     pub elems: HashSet<(usize, usize)>,
+    /// `c.get()` of the unsafe-cell prelude's `UnsafeCell<T>`, by the call's range: a pointer to
+    /// its value, which is a cell over the field when `T` is a number, string, bool or Option.
+    pub cell_gets: HashMap<(usize, usize), bool>,
 }
 
 /// Whether a type is a raw pointer (`*const T` / `*mut T`).
@@ -103,6 +106,19 @@ fn ptr_fn(c: &ast::CallExpr) -> Option<String> {
     }
 }
 
+/// `mem::zeroed()` / `std::mem::zeroed::<T>()`.
+fn zeroed_call(c: &ast::CallExpr) -> bool {
+    let Some(ast::Expr::PathExpr(p)) = c.expr() else {
+        return false;
+    };
+    p.path().is_some_and(|p| {
+        p.segment()
+            .and_then(|s| s.name_ref())
+            .is_some_and(|n| n.text() == "zeroed")
+            && p.qualifier().is_none_or(|q| q.syntax().text().to_string().ends_with("mem"))
+    })
+}
+
 /// The size in bytes of a type `transmute` can reinterpret, and its runtime name.
 fn layout(t: &Ty) -> Option<(u32, &'static str)> {
     Some(match t {
@@ -149,6 +165,7 @@ impl Checker<'_> {
             ast::Expr::CallExpr(c) => ptr_fn(&c).is_some() || self.ptr_ret_call(&c),
             ast::Expr::MethodCallExpr(m) => {
                 self.ptr_made(&m)
+                    || self.ptrs.cell_gets.contains_key(&self.range(m.syntax()))
                     || m.name_ref()
                         .is_some_and(|n| self.ptrs.ret_fns.contains(n.text().to_string().as_str()))
             }
@@ -160,7 +177,7 @@ impl Checker<'_> {
     /// `offset` of one (checked already).
     pub(super) fn ptr_made(&self, m: &ast::MethodCallExpr) -> bool {
         let r = self.range(m.syntax());
-        if self.ptrs.bufs.contains(&r) {
+        if self.ptrs.bufs.contains(&r) || self.ptrs.cell_gets.get(&r) == Some(&true) {
             return true;
         }
         m.name_ref().is_some_and(|n| {
@@ -183,6 +200,15 @@ impl Checker<'_> {
         let r = self.range(m.syntax());
         self.ptrs.bufs.insert(r);
         Some(e)
+    }
+
+    /// `c.get()` of an `UnsafeCell<T>`: a pointer to the value (a cell for a number, string, bool
+    /// or Option).
+    pub(super) fn unsafe_cell_get(&mut self, m: &ast::MethodCallExpr, t: Ty) -> Ty {
+        let r = self.range(m.syntax());
+        let in_cell = self.cellable(&t);
+        self.ptrs.cell_gets.insert(r, in_cell);
+        t
     }
 
     /// The value of a raw pointer field holding a number, string or bool (`Counter { p: &mut x
@@ -287,6 +313,8 @@ impl Checker<'_> {
                 }
             }
             ast::Expr::CallExpr(c) if ptr_fn(&c).is_some() => {}
+            // `let p: *const i32 = mem::zeroed();`: null.
+            ast::Expr::CallExpr(c) if zeroed_call(&c) => {}
             // `v.as_ptr()`, `p.add(n)`: a pointer into a buffer, already a cell.
             ast::Expr::MethodCallExpr(m) if self.ptr_made(&m) => {}
             // A call of your `-> *mut i32` (it returns the slot), a pointer field (it holds one).
@@ -526,6 +554,16 @@ impl Checker<'_> {
             _ => Vec::new(),
         };
         Some(match tail {
+            // `mem::zeroed::<T>()`: the type's all-zeros value, built at the call from the type;
+            // the maybe-uninit prelude's `mem::__uninit()`: an empty slot (`undefined`).
+            ["mem", "zeroed" | "__uninit"] | ["zeroed"] => {
+                count(self, 0);
+                match (turbofish.first(), expected) {
+                    (Some(t), _) => self.lower_type(t),
+                    (None, Some(t)) => t.clone(),
+                    (None, None) => self.fresh(VarKind::General),
+                }
+            }
             ["ptr", "null" | "null_mut"] => {
                 count(self, 0);
                 match turbofish.first() {

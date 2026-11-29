@@ -2,6 +2,8 @@
 //! arithmetic variants, `Vec` searching and rearranging, `char::from_digit` and friends, and
 //! `std::mem::{swap, replace, take}`. A child module of `codegen`.
 
+use std::collections::HashMap;
+
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasArgList},
@@ -9,6 +11,7 @@ use ra_ap_syntax::{
 
 use super::{Codegen, Frag, default_value, is_pure, js_string, strip_refs};
 use crate::ty::{IntKind, Ty};
+use crate::layout::{self, Layout};
 use crate::typeck;
 
 impl Codegen<'_> {
@@ -710,6 +713,13 @@ impl Codegen<'_> {
         };
         let f = match tail {
             ["env", "args" | "args_os"] => call("envArgs", vec![]),
+            ["hint", "unreachable_unchecked"] | ["unreachable_unchecked"] => {
+                let loc = js_string(&self.location(c.syntax()));
+                call(
+                    "panic",
+                    vec![Frag::text(format!("\"internal error: entered unreachable code\", {loc}"))],
+                )
+            }
             ["process", "exit"] => {
                 let code = emit(self, 0);
                 call("exit", vec![code])
@@ -878,6 +888,8 @@ impl Codegen<'_> {
                 call("transmute", vec![emit(self, 0), Frag::text(names)])
             }
             // Raw pointers: `null`, identity, and cells for numbers (`[v]`).
+            ["mem", "zeroed"] | ["zeroed"] => self.emit_zeroed(c, &ty),
+            ["mem", "__uninit"] => Frag::mapped(start, "undefined"),
             ["ptr", "null" | "null_mut"] => Frag::mapped(start, "null"),
             ["ptr", "eq" | "addr_eq"] => {
                 let a = self.emit_expr(args.first()?, None).0;
@@ -929,7 +941,7 @@ impl Codegen<'_> {
                 } else {
                     turbofish_type(c).and_then(|t| {
                         let root = self.file_root.clone()?;
-                        type_layout(&t, &root, 0)
+                        layout::type_layout(&t, &root)
                             .or_else(|| {
                                 let ty = self.lower_type(&t);
                                 self.ty_layout(&ty, &root)
@@ -961,6 +973,20 @@ impl Codegen<'_> {
                         );
                         self.unsupported(c.syntax(), &what);
                         Frag::text("0")
+                    }
+                }
+            }
+            ["mem", "needs_drop"] | ["needs_drop"] => {
+                let root = self.file_root.clone();
+                match turbofish_type(c).zip(root).and_then(|(t, root)| layout::needs_drop(&t, &root)) {
+                    Some(b) => Frag::mapped(start, b.to_string()),
+                    None => {
+                        let what = match turbofish_type(c) {
+                            Some(t) => format!("`needs_drop` of `{}`", t.syntax().text()),
+                            None => "`needs_drop` without a type (write `needs_drop::<T>()`)".into(),
+                        };
+                        self.unsupported(c.syntax(), &what);
+                        Frag::text("false")
                     }
                 }
             }
@@ -1063,9 +1089,9 @@ impl Codegen<'_> {
                 {
                     return match r.ty()? {
                         ast::Type::SliceType(s) => {
-                            type_layout(&s.ty()?, &root, 0).map(Measure::Slice)
+                            layout::type_layout(&s.ty()?, &root).map(Measure::Slice)
                         }
-                        t => type_layout(&t, &root, 0).map(Measure::Fixed),
+                        t => layout::type_layout(&t, &root).map(Measure::Fixed),
                     };
                 }
                 return match self.ty_of(other.syntax())? {
@@ -1077,15 +1103,15 @@ impl Codegen<'_> {
         let mut dims = Vec::new();
         match decl(&place) {
             Some(Decl::Let(Some(t), _) | Decl::Param(Some(t))) => {
-                return type_layout(&t, &root, 0).map(Measure::Fixed);
+                return layout::type_layout(&t, &root).map(Measure::Fixed);
             }
             Some(Decl::Let(None, Some(init))) => {
                 let text = init.syntax().text().to_string();
                 if text.starts_with("Box::new(") {
-                    return Some(Measure::Fixed(POINTER));
+                    return Some(Measure::Fixed(layout::POINTER));
                 }
                 if text.starts_with("vec!") || text.starts_with("Vec::") {
-                    return Some(Measure::Fixed(VEC));
+                    return Some(Measure::Fixed(layout::VEC));
                 }
                 dims = typeck::array_dims_in_file(&init, 0);
             }
@@ -1107,11 +1133,8 @@ impl Codegen<'_> {
                 elem = *t;
             }
             let l = self.ty_layout(&elem, &root)?;
-            let n: u32 = dims.iter().map(|&d| d as u32).product();
-            return Some(Measure::Fixed(Layout {
-                size: n * l.size,
-                align: l.align,
-            }));
+            let n: u64 = dims.iter().map(|&d| d as u64).product();
+            return Some(Measure::Fixed(layout::plain(n * l.size, l.align)));
         }
         // `&xs[1..4]`
         if let ast::Expr::IndexExpr(ix) = super::strip_parens_expr(&place)
@@ -1123,131 +1146,29 @@ impl Codegen<'_> {
     }
 
     /// The layout rustc gives a checked type: the number kinds, `bool`, `char`, tuples and the
-    /// file's structs of those.
+    /// file's non-generic structs and enums.
     fn ty_layout(&self, t: &Ty, root: &SyntaxNode) -> Option<Layout> {
         match t {
-            Ty::Unit => Some(Layout { size: 0, align: 1 }),
-            Ty::Tuple(ts) => combine(
-                ts.iter()
+            Ty::Tuple(ts) => Some(layout::reordered(
+                &ts.iter()
                     .map(|t| self.ty_layout(t, root))
                     .collect::<Option<Vec<_>>>()?,
-            ),
-            Ty::Adt(n, args) if args.is_empty() => struct_layout(n, root, 0),
-            t => byte_width(t).map(|n| Layout { size: n, align: n }),
+            )),
+            Ty::Unit => Some(layout::plain(0, 1)),
+            Ty::Adt(n, args) if args.is_empty() => layout::named_layout(n, root),
+            t => {
+                let n = u64::from(byte_width(t)?);
+                Some(layout::plain(n, n.max(1)))
+            }
         }
     }
 }
-
-/// A type's size and alignment in rustc (64-bit).
-#[derive(Clone, Copy)]
-struct Layout {
-    size: u32,
-    align: u32,
-}
-
-const POINTER: Layout = Layout { size: 8, align: 8 };
-const FAT_POINTER: Layout = Layout { size: 16, align: 8 };
-/// `Vec<T>` and `String`: pointer, capacity, length.
-const VEC: Layout = Layout { size: 24, align: 8 };
 
 /// What `size_of_val` / `align_of_val` find.
 enum Measure {
     Fixed(Layout),
     /// A slice, by its element's layout: its size is known when the code runs.
     Slice(Layout),
-}
-
-/// Fields laid out as rustc does: largest alignment first, so there's no padding between them
-/// (every size is a multiple of its alignment), then rounded up to the largest.
-fn combine(fields: Vec<Layout>) -> Option<Layout> {
-    let align = fields.iter().map(|l| l.align).max().unwrap_or(1);
-    let size: u32 = fields.iter().map(|l| l.size).sum();
-    Some(Layout {
-        size: size.div_ceil(align) * align,
-        align,
-    })
-}
-
-/// The layout of a written type: also references and boxes (a pointer, two words to a slice,
-/// `str` or `dyn Trait`), `Vec` / `String`, arrays of a known length, and the file's own
-/// non-generic structs.
-fn type_layout(t: &ast::Type, root: &SyntaxNode, depth: usize) -> Option<Layout> {
-    use ra_ap_syntax::ast::HasGenericArgs;
-    if depth > 8 {
-        return None;
-    }
-    let pointer_to = |t: Option<ast::Type>| match t {
-        Some(ast::Type::SliceType(_) | ast::Type::DynTraitType(_)) => Some(FAT_POINTER),
-        Some(ast::Type::PathType(p)) if p.syntax().text() == "str" => Some(FAT_POINTER),
-        Some(_) => Some(POINTER),
-        None => None,
-    };
-    match t {
-        ast::Type::ParenType(p) => type_layout(&p.ty()?, root, depth + 1),
-        ast::Type::RefType(r) => pointer_to(r.ty()),
-        ast::Type::PtrType(p) => pointer_to(p.ty()),
-        ast::Type::TupleType(tt) => combine(
-            tt.fields()
-                .map(|t| type_layout(&t, root, depth + 1))
-                .collect::<Option<Vec<_>>>()?,
-        ),
-        ast::Type::ArrayType(a) => {
-            let n = typeck::array_type_len(t)? as u32;
-            let l = type_layout(&a.ty()?, root, depth + 1)?;
-            Some(Layout {
-                size: n * l.size,
-                align: l.align,
-            })
-        }
-        ast::Type::PathType(p) => {
-            let seg = p.path()?.segment()?;
-            let name = seg.name_ref()?.text().to_string();
-            if let Some(g) = seg.generic_arg_list() {
-                let arg = g.generic_args().find_map(|a| match a {
-                    ast::GenericArg::TypeArg(t) => t.ty(),
-                    _ => None,
-                });
-                return match name.as_str() {
-                    "Box" | "Rc" | "Arc" => pointer_to(arg),
-                    "Vec" => Some(VEC),
-                    _ => None,
-                };
-            }
-            let width = |n| Some(Layout { size: n, align: n });
-            match name.as_str() {
-                "i8" | "u8" | "bool" => width(1),
-                "i16" | "u16" => width(2),
-                "i32" | "u32" | "f32" | "char" => width(4),
-                "i64" | "u64" | "f64" | "isize" | "usize" => width(8),
-                "i128" | "u128" => width(16),
-                "String" => Some(VEC),
-                _ => struct_layout(&name, root, depth + 1),
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The layout of the file's struct `name`, when it isn't generic and every field's is known.
-fn struct_layout(name: &str, root: &SyntaxNode, depth: usize) -> Option<Layout> {
-    use ra_ap_syntax::ast::{HasGenericParams, HasName};
-    let s = root
-        .descendants()
-        .filter_map(ast::Struct::cast)
-        .find(|s| s.name().is_some_and(|n| n.text() == name))?;
-    if s.generic_param_list().is_some() {
-        return None;
-    }
-    let tys: Vec<Option<ast::Type>> = match s.field_list() {
-        Some(ast::FieldList::RecordFieldList(l)) => l.fields().map(|f| f.ty()).collect(),
-        Some(ast::FieldList::TupleFieldList(l)) => l.fields().map(|f| f.ty()).collect(),
-        None => Vec::new(),
-    };
-    combine(
-        tys.into_iter()
-            .map(|t| type_layout(&t?, root, depth + 1))
-            .collect::<Option<Vec<_>>>()?,
-    )
 }
 
 /// `&mut x`, `&mut v[i]`, `&mut self.f`: a place JS can assign.
@@ -1314,5 +1235,231 @@ fn flip_sign(k: IntKind) -> IntKind {
         IntKind::U64 => IntKind::I64,
         IntKind::U128 => IntKind::I128,
         IntKind::Usize => IntKind::Isize,
+    }
+}
+
+/// Why `mem::zeroed()` of a type has no value: the type whose all-zeros bits aren't valid.
+struct NoZero(String);
+
+impl Codegen<'_> {
+    /// `mem::zeroed()`: JS for the all-zeros value of the call's type (from its turbofish, the
+    /// `let` it initializes, or the checked type): 0, `false`, `'\0'`, `None`, null raw
+    /// pointers, and tuples, arrays and structs of those (an enum: its fieldless variant whose
+    /// discriminant is 0). References, boxes, `String` / `Vec` and function pointers are never
+    /// all zeros (rustc's `invalid_value` lint).
+    pub(super) fn emit_zeroed(&mut self, c: &ast::CallExpr, ty: &Ty) -> Frag {
+        let start = self.off(c.syntax());
+        // (Else the checked type written out, so a struct's array fields keep their lengths.)
+        let written = turbofish_type(c)
+            .or_else(|| let_type_of(c.syntax()))
+            .or_else(|| {
+                let text = ty.describe();
+                (!text.contains('{')).then(|| layout::parse_type(&text)).flatten()
+            });
+        let z = match (&written, self.file_root.clone()) {
+            (Some(t), Some(root)) => self.zero_of_type(t, &root, &HashMap::new(), 0),
+            _ => self.zero_of_ty(ty, 0),
+        };
+        match z {
+            Ok(js) => Frag::mapped(start, js),
+            Err(NoZero(t)) => {
+                self.error(
+                    c.syntax(),
+                    format!("the type `{t}` does not permit zero-initialization"),
+                );
+                Frag::mapped(start, "undefined")
+            }
+        }
+    }
+
+    /// The zero of a written type; `subst`: the type arguments of the struct whose fields these
+    /// are.
+    fn zero_of_type(
+        &mut self,
+        t: &ast::Type,
+        root: &SyntaxNode,
+        subst: &HashMap<String, ast::Type>,
+        depth: usize,
+    ) -> Result<String, NoZero> {
+        use ra_ap_syntax::ast::{HasGenericArgs, HasGenericParams, HasName};
+        let no = || NoZero(t.syntax().text().to_string());
+        if depth > 16 {
+            return Err(no());
+        }
+        match t {
+            ast::Type::ParenType(p) => match p.ty() {
+                Some(t) => self.zero_of_type(&t, root, subst, depth + 1),
+                None => Err(no()),
+            },
+            ast::Type::PtrType(_) => Ok("null".into()),
+            ast::Type::TupleType(tt) => {
+                let parts = tt
+                    .fields()
+                    .map(|f| self.zero_of_type(&f, root, subst, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(if parts.is_empty() {
+                    "undefined".into()
+                } else {
+                    format!("[{}]", parts.join(", "))
+                })
+            }
+            ast::Type::ArrayType(a) => {
+                let n = typeck::array_type_len(t).ok_or_else(no)?;
+                let elem = a.ty().ok_or_else(no)?;
+                let z = self.zero_of_type(&elem, root, subst, depth + 1)?;
+                Ok(if n <= 16 {
+                    format!("[{}]", vec![z; n].join(", "))
+                } else {
+                    format!("Array.from({{ length: {n} }}, () => {z})")
+                })
+            }
+            ast::Type::PathType(p) => {
+                let seg = p.path().and_then(|p| p.segment()).ok_or_else(no)?;
+                let name = seg.name_ref().ok_or_else(no)?.text().to_string();
+                let args: Vec<ast::Type> = seg
+                    .generic_arg_list()
+                    .map(|g| {
+                        g.generic_args()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::TypeArg(t) => t.ty(),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if args.is_empty()
+                    && let Some(s) = subst.get(&name)
+                {
+                    return self.zero_of_type(s, root, &HashMap::new(), depth + 1);
+                }
+                if name == "Option" {
+                    return Ok("null".into());
+                }
+                let lowered = self.lower_type(t);
+                if let Ok(z) = self.zero_of_prim(&lowered) {
+                    return Ok(z);
+                }
+                // The file's structs (by their written field types, for array lengths).
+                if let Some(s) = root
+                    .descendants()
+                    .filter_map(ast::Struct::cast)
+                    .find(|s| s.name().is_some_and(|n| n.text() == name))
+                {
+                    let params: Vec<String> = s
+                        .generic_param_list()
+                        .map(|l| {
+                            l.type_or_const_params()
+                                .filter_map(|p| match p {
+                                    ast::TypeOrConstParam::Type(tp) => {
+                                        tp.name().map(|n| n.text().to_string())
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let inner: HashMap<String, ast::Type> = params.into_iter().zip(args).collect();
+                    let tys: Vec<Option<ast::Type>> = match s.field_list() {
+                        Some(ast::FieldList::RecordFieldList(l)) => {
+                            l.fields().map(|f| f.ty()).collect()
+                        }
+                        Some(ast::FieldList::TupleFieldList(l)) => {
+                            l.fields().map(|f| f.ty()).collect()
+                        }
+                        None => Vec::new(),
+                    };
+                    let parts = tys
+                        .into_iter()
+                        .map(|f| self.zero_of_type(&f.ok_or_else(no)?, root, &inner, depth + 1))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return Ok(format!("new {}({})", self.class(&name), parts.join(", ")));
+                }
+                self.zero_of_ty(&lowered, depth + 1).map_err(|_| no())
+            }
+            _ => Err(no()),
+        }
+    }
+
+    /// The zero of a number, `bool` or `char`.
+    fn zero_of_prim(&self, t: &Ty) -> Result<String, NoZero> {
+        match t {
+            Ty::Int(_) | Ty::IntLit | Ty::Float { .. } | Ty::Bool | Ty::Char => {
+                Ok(t.default_js().unwrap_or("0").into())
+            }
+            Ty::Unit => Ok("undefined".into()),
+            _ => Err(NoZero(t.describe())),
+        }
+    }
+
+    /// The zero of a checked type (with no array lengths: those come from the written type).
+    fn zero_of_ty(&mut self, t: &Ty, depth: usize) -> Result<String, NoZero> {
+        let no = || NoZero(t.describe());
+        if depth > 16 {
+            return Err(no());
+        }
+        match t {
+            Ty::Option(_) => Ok("null".into()),
+            Ty::Tuple(ts) => Ok(format!(
+                "[{}]",
+                ts.iter()
+                    .map(|t| self.zero_of_ty(t, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ")
+            )),
+            Ty::Adt(n, args) => {
+                let def = self.types.adts.defs.get(n).ok_or_else(no)?;
+                if def.is_enum {
+                    let v = def
+                        .variants
+                        .iter()
+                        .find(|v| v.discr == 0 && v.fields.is_empty())
+                        .ok_or_else(no)?;
+                    return Ok(format!("{}.{}", self.class(n), v.name));
+                }
+                let sub: HashMap<String, Ty> =
+                    def.type_params.iter().cloned().zip(args.iter().cloned()).collect();
+                let fields: Vec<Ty> = def
+                    .variants
+                    .first()
+                    .ok_or_else(no)?
+                    .fields
+                    .iter()
+                    .map(|f| crate::typeck::subst_params(&f.ty, &sub))
+                    .collect();
+                let parts = fields
+                    .iter()
+                    .map(|f| self.zero_of_ty(f, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("new {}({})", self.class(n), parts.join(", ")))
+            }
+            t => self.zero_of_prim(t),
+        }
+    }
+}
+
+/// The written type of the `let` a call initializes (through `unsafe { .. }` and parentheses).
+fn let_type_of(node: &SyntaxNode) -> Option<ast::Type> {
+    use ra_ap_syntax::SyntaxKind;
+    let mut n = node.clone();
+    loop {
+        let p = n.parent()?;
+        if let Some(l) = ast::LetStmt::cast(p.clone()) {
+            return if l.initializer().is_some_and(|i| i.syntax() == &n) {
+                l.ty()
+            } else {
+                None
+            };
+        }
+        let through = match p.kind() {
+            SyntaxKind::PAREN_EXPR | SyntaxKind::BLOCK_EXPR => true,
+            SyntaxKind::STMT_LIST => ast::StmtList::cast(p.clone())
+                .and_then(|s| s.tail_expr())
+                .is_some_and(|t| t.syntax() == &n),
+            _ => false,
+        };
+        if !through {
+            return None;
+        }
+        n = p;
     }
 }
