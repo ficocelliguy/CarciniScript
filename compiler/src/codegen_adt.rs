@@ -2328,15 +2328,24 @@ impl Codegen<'_> {
                         .enumerate()
                         .map(|(k, f)| {
                             // (A `&mut i32` field holds a slot: its value is `[1]`.)
-                            let slot = if self
-                                .types
-                                .mut_ref_fields
-                                .contains(&(def.name.clone(), f.name.clone()))
+                            // (Keyed by variant: an enum's are its variants'.)
+                            let refs = &self.types.mut_ref_fields;
+                            let slot = if refs.contains(&(def.name.clone(), f.name.clone()))
+                                || refs.contains(&(v.name.clone(), f.name.clone()))
                             {
                                 "[1]"
                             } else {
                                 ""
                             };
+                            // (A `(u8, &mut i32)` field holds a tuple with slots: a copy, read.)
+                            let fields = &self.types.tuple_slot_fields;
+                            if let Some(shape) = fields
+                                .get(&(def.name.clone(), f.name.clone()))
+                                .or_else(|| fields.get(&(v.name.clone(), f.name.clone())))
+                            {
+                                let read = format!("κσ.$readSlots(this{}, {shape})", access(v, k));
+                                return dbg_of(&f.ty, &read, &params);
+                            }
                             dbg_of(&f.ty, &format!("this{}{slot}", access(v, k)), &params)
                         })
                         .collect();

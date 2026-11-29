@@ -336,6 +336,7 @@ impl Checker<'_> {
                         | "random_ratio"
                         | "next_u32"
                         | "next_u64"
+                        | "__uniform_int"
                 ) {
                     self.check_mutable(recv, Mutation::Borrow);
                 }
@@ -400,6 +401,16 @@ impl Checker<'_> {
                         count(self, 0);
                         self.note_crate(m.syntax(), "rand.nextU64", vec![]);
                         Ty::Int(IntKind::U64)
+                    }
+                    // (The bundled `Uniform<int>`: `sample` with rand 0.8's own rejection zone.)
+                    "__uniform_int" => {
+                        count(self, 2);
+                        let t = self.fresh(VarKind::General);
+                        for a in args.iter().take(2) {
+                            self.check(a, &t);
+                        }
+                        self.note_crate(m.syntax(), "rand.uniformInt", vec![t.clone()]);
+                        t
                     }
                     _ => {
                         for a in args {

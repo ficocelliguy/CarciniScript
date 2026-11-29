@@ -459,6 +459,7 @@ impl Checker<'_> {
                     ret_mut_ref: false,
                     ret_slot: None,
                     opt_slot_params: vec![],
+                    whole_tuple_params: vec![],
                     cell_self: false,
                     trait_params: vec![],
                     slice_outputs: vec![],
@@ -729,6 +730,7 @@ impl Checker<'_> {
             ret_mut_ref: m.ret_mut_ref,
             ret_slot: m.ret_slot,
             opt_slot_params: m.opt_slot_params.clone(),
+            whole_tuple_params: m.whole_tuple_params.clone(),
             cell_self: m.cell_self,
             trait_params: m.trait_params.clone(),
             slice_outputs: m.slice_outputs.clone(),
@@ -1193,6 +1195,13 @@ impl Checker<'_> {
                             self.mut_ref_fields
                                 .insert((variant_name.to_string(), name.clone()));
                         }
+                        // `t: (u8, &'a mut i32)`: the field holds a tuple with slots.
+                        if let Some(t @ ast::Type::TupleType(_)) = f.ty()
+                            && let Some(s) = self.written_slot_elem(&t)
+                        {
+                            self.tuple_slot_fields
+                                .insert((variant_name.to_string(), name.clone()), s);
+                        }
                         if let Some(t) = f.ty()
                             && super::is_ptr_type(&t)
                         {
@@ -1251,6 +1260,12 @@ impl Checker<'_> {
                         {
                             self.mut_ref_fields
                                 .insert((variant_name.to_string(), i.to_string()));
+                        }
+                        if let Some(t @ ast::Type::TupleType(_)) = f.ty()
+                            && let Some(s) = self.written_slot_elem(&t)
+                        {
+                            self.tuple_slot_fields
+                                .insert((variant_name.to_string(), i.to_string()), s);
                         }
                         Field {
                             name: i.to_string(),
@@ -2557,6 +2572,7 @@ impl Checker<'_> {
             self.note_ret_item_slots(f, format!("{adt}::{n}"));
         }
         let opt_slot_params = self.opt_slot_params(f, &params);
+        let whole_tuple_params = self.whole_tuple_params(f);
         let method = Method {
             params,
             ret,
@@ -2571,6 +2587,7 @@ impl Checker<'_> {
             ret_mut_ref,
             ret_slot,
             opt_slot_params,
+            whole_tuple_params,
             cell_self: false,
             trait_params: vec![],
             slice_outputs: self.slice_outputs_of(Some(&own)),
@@ -3161,6 +3178,13 @@ impl Checker<'_> {
                     {
                         self.keep_slot(a);
                     }
+                    if let Some(s) = self
+                        .tuple_slot_fields
+                        .get(&(variant.name.clone(), f.name.clone()))
+                        .cloned()
+                    {
+                        self.keep_slot_shape(a, &s);
+                    }
                 }
                 Some(Ty::Adt(adt, targs))
             }
@@ -3246,6 +3270,11 @@ impl Checker<'_> {
                     }
                 }
                 self.arg_count(c.syntax(), "function", params.len(), args.len());
+                let mut whole = method.whole_tuple_params.clone();
+                if method.receiver.is_some() {
+                    whole.insert(0, false);
+                }
+                self.mark_whole_slot_args(args, &whole);
                 for (i, (a, p)) in args.iter().zip(&params).enumerate() {
                     // (`S::bump(&mut x)` with `fn bump(n: &mut i32)`: `x`'s cell, as for a
                     // method call.)
@@ -3338,13 +3367,22 @@ impl Checker<'_> {
                         // `W { n: &mut s.count }` with `n: &mut i32`: the field keeps the slot.
                         if self
                             .mut_ref_fields
-                            .contains(&(adt.clone(), fname.text().to_string()))
+                            .contains(&(variant.name.clone(), fname.text().to_string()))
                         {
                             if self.ptrs.cell_fields.contains(fname.text().to_string().as_str()) {
                                 self.keep_ptr_slot(&e);
                             } else {
                                 self.keep_slot(&e);
                             }
+                        }
+                        // `H { t: (1, &mut x) }` with `t: (u8, &mut i32)`: its `&mut`s too.
+                        // (Keyed by variant: an enum's `E::B { t: .. }` is `B`'s.)
+                        if let Some(s) = self
+                            .tuple_slot_fields
+                            .get(&(variant.name.clone(), fname.text().to_string()))
+                            .cloned()
+                        {
+                            self.keep_slot_shape(&e, &s);
                         }
                     } else if let Some(local) =
                         self.lookup(fname.text().to_string().as_str()).cloned()
@@ -3503,6 +3541,7 @@ impl Checker<'_> {
                 self.check_mutable(recv, Mutation::Borrow);
             }
             self.arg_count(m.syntax(), "method", sig.params.len(), args.len());
+            self.mark_whole_slot_args(args, &sig.whole_tuple_params);
             for (i, (a, p)) in args.iter().zip(&sig.params).enumerate() {
                 if sig.cell_params.get(i) == Some(&true) {
                     self.cell_arg(a);
@@ -3528,6 +3567,7 @@ impl Checker<'_> {
             let call = ast::Expr::MethodCallExpr(m.clone());
             self.note_call_slot(&call, sig.ret_slot, &declared, &sig.ret);
             self.finish_slot_args(args, &sig.opt_slot_params);
+            self.read_generic_slot_args(args, &raw_params);
             return if sig.is_async {
                 Ty::Future(Box::new(sig.ret))
             } else {
@@ -3702,6 +3742,13 @@ impl Checker<'_> {
                     {
                         self.bind_slot_shape(f, &super::slots::SlotShape::Slot);
                     }
+                    if let Some(s) = self
+                        .tuple_slot_fields
+                        .get(&(variant.name.clone(), variant.fields[index].name.clone()))
+                        .cloned()
+                    {
+                        self.bind_slot_shape(f, &s);
+                    }
                 }
             }
             ast::Pat::RecordPat(rp) => {
@@ -3719,6 +3766,21 @@ impl Checker<'_> {
                             seen.push(key);
                             if let Some(sub) = f.pat() {
                                 self.pat(&sub, &field.ty);
+                                // `E::B { n }` with `n: &'a mut i32`: `n` binds the slot.
+                                if self
+                                    .mut_ref_fields
+                                    .contains(&(variant.name.clone(), field.name.clone()))
+                                {
+                                    self.bind_slot_shape(&sub, &super::slots::SlotShape::Slot);
+                                }
+                                // `H { t: (a, r), .. }` with `t: (u8, &mut i32)`: `r` a slot.
+                                if let Some(s) = self
+                                    .tuple_slot_fields
+                                    .get(&(variant.name.clone(), field.name.clone()))
+                                    .cloned()
+                                {
+                                    self.bind_slot_shape(&sub, &s);
+                                }
                             }
                         }
                         None => {

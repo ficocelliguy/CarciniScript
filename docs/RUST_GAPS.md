@@ -114,7 +114,8 @@ The gaps fall into three parts:
 Compile errors in code a script could plausibly contain:
 
 - **A whole item of a `Vec<(usize, &mut T)>` collected from `iter_mut()`** over numbers,
-  strings or bools, passed on as `&mut` (`f(&mut rs[1])`, `Some(&mut rs[1])`). Bind it
+  strings or bools, wrapped (`Some(&mut rs[1])`). (Passed straight to your function's or
+  method's `&mut (usize, &mut i32)` parameter, `f(&mut rs[1])`, it works.) Bind it
   (`let t = &mut rs[1];`, `let (i, r) = &mut rs[1];`), write through its fields
   (`*rs[1].1 = 9`), or pass `&rs[1]` (a copy with the values read, which is all a
   `&(usize, &mut T)` can see). (A `Vec<&mut T>` indexes: `*rs[1] = 9`.)
@@ -124,12 +125,17 @@ Compile errors in code a script could plausibly contain:
   matched (`if let Some(v) = m.get_mut(k)`), unwrapped (`*m.get_mut(k).unwrap() += 1`,
   `.unwrap_or(&mut 0)`, `.unwrap_or_else(|| &mut spare)`, `m.get_mut(k).unwrap().push('!')`),
   kept in a local, returned from your own `-> Option<&mut f64>`, passed to an `Option<&mut i32>`
-  parameter, given to `map` / `and_then` / `map_or` / `map_or_else` / `is_some_and` /
-  `is_none_or` / `inspect` (`m.get_mut(k).map(|v| *v += 1)`), or turned into a `Result`
+  parameter (to a bare type parameter, `fn show<T: Debug>(t: T)`, its value is passed), given
+  to `map` / `and_then` / `map_or` / `map_or_else` / `is_some_and` / `is_none_or` / `inspect`
+  (`m.get_mut(k).map(|v| *v += 1)`), or turned into a `Result`
   (`*m.get_mut(k).ok_or(e)? += 1`; `let r = m.get_mut(k).ok_or(e);` then `r?`, `r.unwrap()`,
-  `r.is_ok()`, `match r { Ok(v) => .. }` / `if let Ok(v) = r`); `copied()`, `cloned()`,
-  `is_some()` and `== None` read a copy. A kept `Result` given to `map`, printed or passed on,
-  and an `ok_or(e)` returned as a `Result<&mut i32, E>`, are a compile error.
+  `r.is_ok()`, `match r { Ok(v) => .. }` / `if let Ok(v) = r`, `println!("{:?}", r)`,
+  `r.map(|v| *v += 5)` / `and_then` / `is_ok_and` / `inspect` (through `map_err` /
+  `inspect_err` too), or `r` passed to your own `Result<&mut i32, E>` parameter; returned from your own
+  `-> Result<&mut i32, E>`, as `m.get_mut(k).ok_or(e)` or `.ok_or_else(..)`); `copied()`,
+  `cloned()`, `is_some()`, `== None` and `&m.get_mut(k)` (a `&Option<&mut i32>`) read a copy.
+  `m.get_mut(k).ok_or(e)` passed straight to a function (keep it in a local first), and a kept
+  `Result` given to other methods (`r.ok()`, `r.unwrap_or(..)`), are a compile error.
 
 ## Silent differences in common code
 
@@ -137,25 +143,34 @@ Compile errors in code a script could plausibly contain:
   received in sight**: a `let` of a tuple literal (`let t = (1, &mut x);`) or with a written
   tuple type, a parameter written `(usize, &mut i32)` / `&mut (usize, &mut i32)`, and what
   those are bound to or borrowed into (`let (i, r) = t;`, `let u = &t;`), and what your own
-  function or method declared `-> (u8, &mut i32)` returns. A tuple stored in a struct field or
-  a collection holds a copy, so writes through its `.1` don't reach `x`.
+  function or method declared `-> (u8, &mut i32)` returns. Items of a local
+  `Vec<(u8, &mut i32)>` keep theirs too, indexed (`*v[0].1 += 1`), looped over, or taken out
+  (`v.pop()`, `v.remove(i)`, `v.swap_remove(i)`, `v.into_iter().next()`). So does a struct or
+  enum field written `(u8, &'a mut i32)` (`H { t: (1, &mut x) }`, then `*h.t.1 += 10`). A
+  tuple stored in a `Vec` field or a generic struct's field holds a copy, so writes through its
+  `.1` don't reach `x`.
 - **`v.try_into()` from a slice or `Vec` to an array checks the length only where the code
   around it writes one**: a `let` annotation (`let a: [u8; 4] = ..` / `Result<[u8; 4], _>`),
-  a parameter of one of the file's functions, the function's return type, or
-  `u32::from_le_bytes(..)` and the like, through `?`, `.unwrap()`, `.expect(..)` and `.ok()`,
-  or the local it's assigned to (`a = s.try_into()?`, or `Ok(b) => a = b` in a `match` /
-  `if let` / `while let`, with `let mut a: [u8; 4]`), with the length a literal or a `const` of
-  the file. Elsewhere (a struct field's value) array lengths aren't in the types, and the conversion is
-  `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)` always checks.
+  a parameter of one of the file's functions, the function's return type, a field of one of
+  the file's structs or enum variants (`S { a: v.try_into()? }`, `T(v.try_into()?)`,
+  `v.try_into().map(|a| S { a })`, `Ok(a) => S { a }`), or `u32::from_le_bytes(..)` and the
+  like, through `?`, `.unwrap()`, `.expect(..)`, `.ok()` and `.map_err(..)`, or the local it's
+  assigned to (`a = s.try_into()?`, or `Ok(b) => a = b` in a `match` / `if let` / `while let`,
+  with `let mut a: [u8; 4]`), with the length a literal or a `const` of the file. Elsewhere (a
+  field of a generic struct, a function from another file) array lengths aren't in the types,
+  and the conversion is `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)` always
+  checks.
 - **Seeded random numbers are rand 0.8's, except where a `u64` is involved.** `StdRng`
   (ChaCha12) and `SmallRng` (Xoshiro256++) seeded with `seed_from_u64` or `from_seed` give
   rand's sequence through `gen`, `gen_range`, `gen_bool`, `gen_ratio`, `fill`, `shuffle`,
-  `choose`, `choose_multiple` and an iterator's `choose`. But a 64-bit value is a JS number,
-  so `gen::<u64>()` / `next_u64()` are rand's values rounded past 2^53, and a seed above
-  2^53 (`seed_from_u64(u64::MAX)`) isn't rand's seed. The `rand_distr` distributions and
-  `Uniform` sample their own way (so differ from rand's for a seed), as does `iter.choose`
-  after an adapter whose `size_hint` isn't followed (`chain`, `flat_map`, `skip` of
-  `chars()`: rand's result depends on the hint). `thread_rng()` and `from_entropy()` are
+  `choose`, `choose_multiple`, `Uniform` and an iterator's `choose`. But a 64-bit value is a
+  JS number, so `gen::<u64>()` / `next_u64()` are rand's values rounded past 2^53, and a seed above
+  2^53 (`seed_from_u64(u64::MAX)`) isn't rand's seed. The `rand_distr` distributions
+  other than `StandardNormal`, `Normal`, `LogNormal`, `Exp1` and `Exp` (rand_distr's ziggurat)
+  and `Poisson` sample their own way (so differ from rand's for a seed), as does `iter.choose` through an
+  adapter whose `size_hint` isn't followed (`chain`, `skip`, `take`, `map`, `filter` and
+  `enumerate` over ranges, Vecs, `chars()` and `once` are; `flat_map`, `step_by`, `zip` or a
+  char range aren't: rand's result depends on the hint). `thread_rng()` and `from_entropy()` are
   unseeded and use a faster generator.
 
 ## Bundled crates

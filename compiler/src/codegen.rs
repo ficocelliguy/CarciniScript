@@ -5061,7 +5061,10 @@ impl<'a> Codegen<'a> {
                                 self.line(fill.wrap("", ";"));
                                 (place, self.ty_of(lhs.syntax()).unwrap_or(Ty::Unknown))
                             }
-                            None => self.emit_assign_place(&lhs),
+                            None => {
+                                let (lf, lt) = self.emit_assign_place(&lhs);
+                                (self.hoist_slot_place(&lhs, op.is_some(), lf), lt)
+                            }
                         },
                     },
                 };
@@ -5655,6 +5658,10 @@ impl<'a> Codegen<'a> {
             if self.types.cell_args.contains(&r) || self.types.slot_args.contains(&r) {
                 return f;
             }
+            // (`b(t)` / `let u = t;` with `t: &mut (usize, i32)`: the reference itself.)
+            if self.types.mut_ref_reads.contains(&r) {
+                return f;
+            }
         }
         let place = matches!(
             strip_refs(e),
@@ -5736,6 +5743,25 @@ impl<'a> Codegen<'a> {
             ast::Expr::MethodCallExpr(_) | ast::Expr::CallExpr(_)
         ) && self.same_vec_call(base).is_none()
             && matches!(self.ty_of(base.syntax()), Some(Ty::Vec(_)))
+    }
+
+    /// `*m.get_mut(k).unwrap() += 1` / `*r.inspect(f).unwrap() -= 1`: the place is a slot from a
+    /// call (`<call>[1]`), which `x[1] = x[1] + 1` would make twice (running the call's side
+    /// effects twice), so it goes in a temp first.
+    fn hoist_slot_place(&mut self, lhs: &ast::Expr, compound: bool, lf: Frag) -> Frag {
+        let call = match strip_parens_expr(lhs) {
+            ast::Expr::PrefixExpr(p) if p.op_kind() == Some(UnaryOp::Deref) => p
+                .expr()
+                .is_some_and(|e| matches!(strip_parens_expr(&e), ast::Expr::MethodCallExpr(_) | ast::Expr::CallExpr(_))),
+            _ => false,
+        };
+        let plain = lf.plain();
+        let Some(base) = plain.strip_suffix("[1]").filter(|_| compound && call) else {
+            return lf;
+        };
+        let t = self.temp();
+        self.line(Frag::text(format!("const {t} = {base};")));
+        Frag::text(format!("{t}[1]"))
     }
 
     /// The place of an assignment. `grid[i][j] = ..` / `+= ..`: the row goes in a temp first,

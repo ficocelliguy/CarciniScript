@@ -23,8 +23,9 @@ pub fn array_try_from_len(path: &ast::Path) -> Option<usize> {
 /// The length of the array `x.try_into()` (the call `m`) converts to, where the code around it
 /// writes it: a `let` annotation (`let a: [u8; 4] = s.try_into().unwrap();`, `let r:
 /// Result<[u8; 4], _> = s.try_into();`), one of the file's functions' parameters or its return
-/// type, or `u32::from_le_bytes(..)` and the like, through `?`, `.unwrap()`, `.expect(..)`,
-/// `.unwrap_or(..)` and `.ok()`.
+/// type, a struct or variant field it fills (`S { a: s.try_into()? }`, `T(..)`,
+/// `.map(|a| S { a })`), or `u32::from_le_bytes(..)` and the like, through `?`, `.unwrap()`,
+/// `.expect(..)`, `.unwrap_or(..)`, `.ok()` and `.map_err(..)`.
 pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
     use ra_ap_syntax::{SyntaxKind, ast::HasLoopBody};
     let mut n = m.syntax().clone();
@@ -44,7 +45,15 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                     "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" => {
                         unwrapped = true
                     }
-                    "ok" if !unwrapped => {}
+                    "ok" | "map_err" | "or_else" if !unwrapped => {}
+                    // `.map(|a| S { a })`: the struct field the closure's parameter fills.
+                    "map" if !unwrapped => {
+                        let Some(ast::Expr::ClosureExpr(c)) = mc.arg_list()?.args().next() else {
+                            return None;
+                        };
+                        let name = single_param_name(&c)?;
+                        return binding_field_len(c.body()?.syntax(), &name);
+                    }
                     _ => return None,
                 }
             }
@@ -79,7 +88,12 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                     let mc = ast::MethodCallExpr::cast(call)?;
                     (mc.name_ref()?.text().to_string(), i + 1)
                 };
-                let f = file_fn(&p, &name)?;
+                let Some(f) = file_fn(&p, &name) else {
+                    // `T(s.try_into()?)`: a tuple struct or variant's field.
+                    let c = ast::CallExpr::cast(p.parent()?)?;
+                    let ast::Expr::PathExpr(pe) = c.expr()? else { return None };
+                    return type_len(&tuple_field_type(&pe.path()?, i)?);
+                };
                 let mut params: Vec<Option<ast::Type>> = Vec::new();
                 let pl = f.param_list()?;
                 if pl.self_param().is_some() {
@@ -89,6 +103,10 @@ pub fn try_into_array_len(m: &ast::MethodCallExpr) -> Option<usize> {
                 }
                 params.extend(pl.params().map(|p| p.ty()));
                 return type_len(params.get(i)?.as_ref()?);
+            }
+            // `S { a: s.try_into().unwrap() }`: the field's written type.
+            SyntaxKind::RECORD_EXPR_FIELD if unwrapped => {
+                return record_field_len(&ast::RecordExprField::cast(p)?);
             }
             // `a = s.try_into().unwrap();` with `let mut a: [u8; 4]`.
             SyntaxKind::BIN_EXPR => {
@@ -179,6 +197,9 @@ fn ok_binding_len(pat: &ast::Pat, body: &ra_ap_syntax::SyntaxNode) -> Option<usi
     }
     let ast::Pat::IdentPat(ip) = tp.fields().next()? else { return None };
     let name = ip.name()?.text().to_string();
+    if let Some(n) = binding_field_len(body, &name) {
+        return Some(n);
+    }
     // (The body may itself be the assignment: `Ok(b) => a = b`.)
     std::iter::once(body.clone())
         .chain(body.descendants())
@@ -189,6 +210,78 @@ fn ok_binding_len(pat: &ast::Pat, body: &ra_ap_syntax::SyntaxNode) -> Option<usi
                 if p.path().and_then(|p| p.as_single_name_ref()).is_some_and(|n| n.text() == name))
         })
         .find_map(|b| type_len(&place_written_type(&b.lhs()?)?))
+}
+
+/// A closure's one parameter, when it is a plain name (`|a|`).
+fn single_param_name(c: &ast::ClosureExpr) -> Option<String> {
+    use ra_ap_syntax::ast::HasName;
+    let mut ps = c.param_list()?.params();
+    let ast::Pat::IdentPat(ip) = ps.next()?.pat()? else { return None };
+    ps.next().is_none().then(|| ip.name().map(|n| n.text().to_string()))?
+}
+
+/// The length of the array field that the local `name` fills somewhere in `body`: `S { a }`,
+/// `S { a: name }`, `T(name)`.
+fn binding_field_len(body: &ra_ap_syntax::SyntaxNode, name: &str) -> Option<usize> {
+    let names = |e: &ast::Expr| {
+        matches!(super::strip_parens(e), ast::Expr::PathExpr(p)
+            if p.path().and_then(|p| p.as_single_name_ref()).is_some_and(|n| n.text() == name))
+    };
+    std::iter::once(body.clone()).chain(body.descendants()).find_map(|n| {
+        if let Some(f) = ast::RecordExprField::cast(n.clone()) {
+            return if f.expr().is_some_and(|e| names(&e)) { record_field_len(&f) } else { None };
+        }
+        let c = ast::CallExpr::cast(n)?;
+        let i = c.arg_list()?.args().position(|a| names(&a))?;
+        let ast::Expr::PathExpr(pe) = c.expr()? else { return None };
+        type_len(&tuple_field_type(&pe.path()?, i)?)
+    })
+}
+
+/// The length of the array type a struct literal's field is declared with (`a` of
+/// `S { a: .. }` with `struct S { a: [u8; 4] }`, or an enum variant's field).
+fn record_field_len(f: &ast::RecordExprField) -> Option<usize> {
+    use ra_ap_syntax::ast::HasName;
+    let field = f.field_name()?.text().to_string();
+    let rec = f.syntax().ancestors().find_map(ast::RecordExpr::cast)?;
+    let fields = match item_fields(&rec.path()?)? {
+        ast::FieldList::RecordFieldList(l) => l,
+        ast::FieldList::TupleFieldList(_) => return None,
+    };
+    let t = fields.fields().find(|x| x.name().is_some_and(|n| n.text() == field))?.ty()?;
+    type_len(&t)
+}
+
+/// The `i`th field's written type of the tuple struct or variant `path` names.
+fn tuple_field_type(path: &ast::Path, i: usize) -> Option<ast::Type> {
+    match item_fields(path)? {
+        ast::FieldList::TupleFieldList(l) => l.fields().nth(i)?.ty(),
+        ast::FieldList::RecordFieldList(_) => None,
+    }
+}
+
+/// The fields of the one struct (or enum variant, for `E::V`) of the file that `path` names.
+fn item_fields(path: &ast::Path) -> Option<ast::FieldList> {
+    use ra_ap_syntax::ast::HasName;
+    let name = path.segment()?.name_ref()?.text().to_string();
+    let root = path.syntax().ancestors().last()?;
+    let named = |n: Option<ast::Name>| n.is_some_and(|n| n.text() == name);
+    let mut found: Vec<ast::FieldList> = Vec::new();
+    if let Some(q) = path.qualifier() {
+        let en = q.segment()?.name_ref()?.text().to_string();
+        for e in root.descendants().filter_map(ast::Enum::cast) {
+            if e.name().is_some_and(|n| n.text() == en) {
+                for v in e.variant_list()?.variants().filter(|v| named(v.name())) {
+                    found.extend(v.field_list());
+                }
+            }
+        }
+    } else {
+        for s in root.descendants().filter_map(ast::Struct::cast).filter(|s| named(s.name())) {
+            found.extend(s.field_list());
+        }
+    }
+    (found.len() == 1).then(|| found.pop())?
 }
 
 /// The written type of the local an assignment's left side names (`a` of `let mut a: [u8; 4]`,

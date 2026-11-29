@@ -135,6 +135,9 @@ pub struct Method {
     pub ret_slot: Option<bool>,
     /// See `FnSig::opt_slot_params`.
     pub opt_slot_params: Vec<bool>,
+    /// Which parameters are `&mut (usize, &mut i32)`-style tuples holding slots (see
+    /// `FnSig::tuple_slot_params`): a `&mut v[i]` item of a `Vec` of such tuples goes whole.
+    pub whole_tuple_params: Vec<bool>,
     /// A blanket impl's `&mut self` method that assigns to `*self` (`*self += by`): `self` may
     /// be a number or a string, so the method takes the receiver's cell as `this` (like a
     /// `&mut self` method of an `impl Tr for i32`), whatever the receiver is.

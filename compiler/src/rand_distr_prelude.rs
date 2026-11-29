@@ -57,9 +57,14 @@ fn __rand_open_closed<R: Rng + ?Sized>(rng: &mut R) -> f64 {
 }
 
 fn __rand_std_normal<R: Rng + ?Sized>(rng: &mut R) -> f64 {
-    let u = __rand_open_closed(rng);
-    let v: f64 = rng.r#gen();
-    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    // rand_distr's ziggurat, in the runtime.
+    rng.sample::<f64, _>(RandStandardNormal)
+}
+
+/// `mean + std_dev * z` with each step rounded to `F`, as rand_distr's `from_zscore`.
+fn __rand_zscore<F: RandFloat, R: Rng + ?Sized>(mean: F, std_dev: F, rng: &mut R) -> F {
+    let z = F::__of(__rand_std_normal(rng));
+    F::__of(mean.__f() + F::__of(std_dev.__f() * z.__f()).__f())
 }
 
 fn __rand_gamma<R: Rng + ?Sized>(shape: f64, scale: f64, rng: &mut R) -> f64 {
@@ -100,40 +105,87 @@ fn __rand_ln_fact(k: f64) -> f64 {
         - 1.0 / (360.0 * k1 * k1 * k1)
 }
 
-fn __rand_poisson<R: Rng + ?Sized>(lambda: f64, rng: &mut R) -> f64 {
-    if lambda < 12.0 {
-        // Knuth: multiply uniforms until the product drops below e^-lambda.
-        let limit = (-lambda).exp();
-        let mut k = 0.0;
-        let mut p: f64 = rng.r#gen();
-        while p > limit {
-            k += 1.0;
-            p *= rng.r#gen::<f64>();
-        }
-        return k;
+/// `x` rounded to `F` (each step of an `F` computation rounds, as in rand_distr).
+fn __rand_rf<F: RandFloat>(x: f64) -> f64 {
+    F::__of(x).__f()
+}
+
+/// A `gen::<F>()` draw: 24 bits for `f32`, 53 for `f64`.
+fn __rand_gen_f<F: RandFloat, R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    if F::__of(0.1).__f() == 0.1 {
+        rng.r#gen::<f64>()
+    } else {
+        rng.r#gen::<f32>() as f64
     }
-    // Hörmann's PTRS.
-    let slam = lambda.sqrt();
-    let loglam = lambda.ln();
-    let b = 0.931 + 2.53 * slam;
-    let a = -0.059 + 0.02483 * b;
-    let inv_alpha = 1.1239 + 1.1328 / (b - 3.4);
-    let vr = 0.9277 - 3.6224 / (b - 2.0);
+}
+
+/// rand_distr's `log_gamma` (Lanczos, 6 terms), at `F`'s precision.
+fn __rand_log_gamma<F: RandFloat>(x: f64) -> f64 {
+    let coefficients = [
+        76.18009172947146,
+        -86.50532032941677,
+        24.01409824083091,
+        -1.231739572450155,
+        0.1208650973866179e-2,
+        -0.5395239384953e-5,
+    ];
+    let tmp = __rand_rf::<F>(x + __rand_rf::<F>(5.5));
+    let log = __rand_rf::<F>(
+        __rand_rf::<F>(__rand_rf::<F>(x + 0.5) * __rand_rf::<F>(tmp.ln())) - tmp,
+    );
+    let mut a = __rand_rf::<F>(1.000000000190015);
+    let mut denom = x;
+    for coeff in coefficients {
+        denom = __rand_rf::<F>(denom + 1.0);
+        a = __rand_rf::<F>(a + __rand_rf::<F>(__rand_rf::<F>(coeff) / denom));
+    }
+    let s = __rand_rf::<F>(__rand_rf::<F>(__rand_rf::<F>(2.5066282746310005) * a) / x);
+    __rand_rf::<F>(log + __rand_rf::<F>(s.ln()))
+}
+
+/// rand_distr's Poisson (Numerical Recipes): Knuth's method under λ = 12, rejection against a
+/// Cauchy above, every step at `F`'s precision.
+fn __rand_poisson<F: RandFloat, R: Rng + ?Sized>(lambda: f64, rng: &mut R) -> f64 {
+    if lambda < 12.0 {
+        let exp_lambda = __rand_rf::<F>((-lambda).exp());
+        let mut result = 0.0;
+        let mut p = 1.0;
+        while p > exp_lambda {
+            p = __rand_rf::<F>(p * __rand_gen_f::<F, R>(rng));
+            result += 1.0;
+        }
+        return result - 1.0;
+    }
+    let log_lambda = __rand_rf::<F>(lambda.ln());
+    let sqrt_2lambda = __rand_rf::<F>(__rand_rf::<F>(2.0 * lambda).sqrt());
+    let magic_val = __rand_rf::<F>(
+        __rand_rf::<F>(lambda * log_lambda) - __rand_log_gamma::<F>(__rand_rf::<F>(1.0 + lambda)),
+    );
+    let pi = __rand_rf::<F>(std::f64::consts::PI);
     loop {
-        let u = rng.r#gen::<f64>() - 0.5;
-        let v: f64 = rng.r#gen();
-        let us = 0.5 - u.abs();
-        let k = ((2.0 * a / us + b) * u + lambda + 0.43).floor();
-        if us >= 0.07 && v <= vr {
-            return k;
+        let mut comp_dev;
+        let mut result;
+        loop {
+            let x = __rand_gen_f::<F, R>(rng);
+            comp_dev = __rand_rf::<F>(__rand_rf::<F>(pi * x).tan());
+            result = __rand_rf::<F>(__rand_rf::<F>(sqrt_2lambda * comp_dev) + lambda);
+            if result >= 0.0 {
+                break;
+            }
         }
-        if k < 0.0 || (us < 0.013 && v > us) {
-            continue;
-        }
-        if v.ln() + inv_alpha.ln() - (a / (us * us) + b).ln()
-            <= -lambda + k * loglam - __rand_ln_fact(k)
-        {
-            return k;
+        result = result.floor();
+        let e = __rand_rf::<F>(
+            __rand_rf::<F>(
+                __rand_rf::<F>(result * log_lambda)
+                    - __rand_log_gamma::<F>(__rand_rf::<F>(1.0 + result)),
+            ) - magic_val,
+        );
+        let check = __rand_rf::<F>(
+            __rand_rf::<F>(0.9 * __rand_rf::<F>(1.0 + __rand_rf::<F>(comp_dev * comp_dev)))
+                * __rand_rf::<F>(e.exp()),
+        );
+        if __rand_gen_f::<F, R>(rng) <= check {
+            return result;
         }
     }
 }
@@ -196,61 +248,61 @@ pub trait RandSampleUniform: Copy + PartialOrd + std::fmt::Debug {
 
 impl RandSampleUniform for i8 {
     fn __between<R: Rng + ?Sized>(lo: i8, hi: i8, incl: bool, rng: &mut R) -> i8 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for i16 {
     fn __between<R: Rng + ?Sized>(lo: i16, hi: i16, incl: bool, rng: &mut R) -> i16 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for i32 {
     fn __between<R: Rng + ?Sized>(lo: i32, hi: i32, incl: bool, rng: &mut R) -> i32 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for i64 {
     fn __between<R: Rng + ?Sized>(lo: i64, hi: i64, incl: bool, rng: &mut R) -> i64 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for isize {
     fn __between<R: Rng + ?Sized>(lo: isize, hi: isize, incl: bool, rng: &mut R) -> isize {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for u8 {
     fn __between<R: Rng + ?Sized>(lo: u8, hi: u8, incl: bool, rng: &mut R) -> u8 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for u16 {
     fn __between<R: Rng + ?Sized>(lo: u16, hi: u16, incl: bool, rng: &mut R) -> u16 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for u32 {
     fn __between<R: Rng + ?Sized>(lo: u32, hi: u32, incl: bool, rng: &mut R) -> u32 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for u64 {
     fn __between<R: Rng + ?Sized>(lo: u64, hi: u64, incl: bool, rng: &mut R) -> u64 {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
 impl RandSampleUniform for usize {
     fn __between<R: Rng + ?Sized>(lo: usize, hi: usize, incl: bool, rng: &mut R) -> usize {
-        if incl { rng.gen_range(lo..=hi) } else { rng.gen_range(lo..hi) }
+        rng.__uniform_int(lo, if incl { hi } else { hi - 1 })
     }
 }
 
@@ -791,7 +843,7 @@ impl<F: RandFloat> RandNormal<F> {
         self.std_dev
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(self.mean.__f() + self.std_dev.__f() * __rand_std_normal(rng))
+        __rand_zscore(self.mean, self.std_dev, rng)
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
@@ -829,7 +881,7 @@ impl<F: RandFloat> RandLogNormal<F> {
         F::__of((self.mu.__f() + self.sigma.__f() * zscore.__f()).exp())
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of((self.mu.__f() + self.sigma.__f() * __rand_std_normal(rng)).exp())
+        F::__of(__rand_zscore(self.mu, self.sigma, rng).__f().exp())
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
@@ -847,7 +899,9 @@ impl<F: RandFloat> RandExp<F> {
         Ok(RandExp { lambda })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(-__rand_open_closed(rng).ln() / self.lambda.__f())
+        // rand_distr: `Exp1` times `1 / lambda`, both rounded to `F`.
+        let e = F::__of(rng.sample::<f64, _>(RandExp1));
+        F::__of(e.__f() * F::__of(1.0 / self.lambda.__f()).__f())
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))
@@ -865,7 +919,7 @@ impl<F: RandFloat> RandPoisson<F> {
         Ok(RandPoisson { lambda })
     }
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> F {
-        F::__of(__rand_poisson(self.lambda.__f(), rng))
+        F::__of(__rand_poisson::<F, R>(self.lambda.__f(), rng))
     }
     pub fn sample_iter<R: Rng>(self, mut rng: R) -> impl Iterator<Item = F> {
         std::iter::repeat_with(move || self.sample(&mut rng))

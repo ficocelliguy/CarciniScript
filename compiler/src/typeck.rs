@@ -183,6 +183,9 @@ pub struct Types {
     /// one of the file's functions declared `-> &mut i32`, a `&mut i32` field, `o.unwrap()` of
     /// an `Option<&mut i32>` value. Codegen reads `[1]` unless the slot itself is kept.
     pub slot_values: std::collections::HashSet<(usize, usize)>,
+    /// Paths that read a local holding a `&mut` (`b(t)` with `t: &mut (usize, i32)`): handed on
+    /// as the reference, never copied.
+    pub mut_ref_reads: std::collections::HashSet<(usize, usize)>,
     /// Whole values read where they hold slots: a `Vec<&mut i32>` or `Vec<(usize, &mut i32)>` of
     /// slots, one of its tuple items, given to `{:?}`; codegen copies them out with
     /// `κσ.$readSlots(v, shape)` (`shape`: the JS form of a `SlotShape`, under `{e: ..}` for a
@@ -211,6 +214,9 @@ pub struct Types {
     /// Struct fields written `&mut T` with `T` a number, string, bool or `Option` (by type and
     /// field): they hold slots.
     pub mut_ref_fields: std::collections::HashSet<(String, String)>,
+    /// Struct fields written as a tuple holding `&mut T`s (`t: (u8, &'a mut i32)`), by type and
+    /// field: the `κσ.$readSlots` shape of the tuple they hold, for `{:?}`.
+    pub tuple_slot_fields: HashMap<(String, String), String>,
     /// Trait method calls on a type parameter's value whose trait has impls on both an integer
     /// and a float type (or two integer types): dispatched by `T`'s class (`κσ.$dcallT`), since
     /// the run-time value can't tell a whole `f64` from an `i32`.
@@ -481,6 +487,7 @@ impl<'a> Checker<'a> {
             place_slots: Default::default(),
             deref_slots: Default::default(),
             slot_values: Default::default(),
+            mut_ref_reads: Default::default(),
             slot_reads: Default::default(),
             slot_read_captures: Default::default(),
             slot_items: HashMap::new(),
@@ -498,6 +505,7 @@ impl<'a> Checker<'a> {
             slot_cell_args: Default::default(),
             fn_cell_args: Default::default(),
             mut_ref_fields: Default::default(),
+            tuple_slot_fields: Default::default(),
             mut_borrow_fields: Default::default(),
             class_dispatch: Default::default(),
             self_assoc_dicts: Default::default(),
@@ -866,6 +874,7 @@ pub fn check(
     let place_slots = std::mem::take(&mut c.place_slots);
     let deref_slots = std::mem::take(&mut c.deref_slots);
     let slot_values = std::mem::take(&mut c.slot_values);
+    let mut_ref_reads = std::mem::take(&mut c.mut_ref_reads);
     let slot_reads = std::mem::take(&mut c.slot_reads);
     let slot_read_captures = std::mem::take(&mut c.slot_read_captures);
     let slot_unwraps = std::mem::take(&mut c.slot_unwraps);
@@ -875,6 +884,7 @@ pub fn check(
     let slot_cell_args = std::mem::take(&mut c.slot_cell_args);
     let fn_cell_args = std::mem::take(&mut c.fn_cell_args);
     let mut_ref_fields = std::mem::take(&mut c.mut_ref_fields);
+    let tuple_slot_fields = c.tuple_slot_fields.iter().map(|(k, s)| (k.clone(), s.js())).collect();
     let class_dispatch = std::mem::take(&mut c.class_dispatch);
     let self_assoc_dicts = std::mem::take(&mut c.self_assoc_dicts);
     let elem_methods = std::mem::take(&mut c.elem_methods);
@@ -932,6 +942,7 @@ pub fn check(
             place_slots,
             deref_slots,
             slot_values,
+            mut_ref_reads,
             slot_reads,
             slot_read_captures,
             slot_unwraps,
@@ -941,6 +952,7 @@ pub fn check(
             slot_cell_args,
             fn_cell_args,
             mut_ref_fields,
+            tuple_slot_fields,
             class_dispatch,
             self_assoc_dicts,
             elem_methods,
@@ -1147,6 +1159,7 @@ struct Checker<'a> {
     place_slots: std::collections::HashSet<(usize, usize)>,
     deref_slots: std::collections::HashSet<(usize, usize)>,
     slot_values: std::collections::HashSet<(usize, usize)>,
+    mut_ref_reads: std::collections::HashSet<(usize, usize)>,
     slot_reads: HashMap<(usize, usize), String>,
     slot_read_captures: HashMap<(usize, String), String>,
     slot_unwraps: HashMap<(usize, usize), bool>,
@@ -1173,6 +1186,8 @@ struct Checker<'a> {
     slot_cell_args: std::collections::HashSet<(usize, usize)>,
     fn_cell_args: std::collections::HashSet<(usize, usize)>,
     pub(super) mut_ref_fields: std::collections::HashSet<(String, String)>,
+    /// See `Types::tuple_slot_fields` (the shapes themselves).
+    pub(super) tuple_slot_fields: HashMap<(String, String), slots::SlotShape>,
     /// Every field written `&mut T` (`table: &'a mut Table`), by (struct, field): a write
     /// through one needs no `mut` on the binding that holds the struct.
     pub(super) mut_borrow_fields: std::collections::HashSet<(String, String)>,
@@ -3558,6 +3573,8 @@ impl<'a> Checker<'a> {
                                 | ast::Expr::RefExpr(_)
                                 | ast::Expr::CallExpr(_)
                                 | ast::Expr::MethodCallExpr(_)
+                                // (`let t = h.t;` with `t: (u8, &mut i32)`.)
+                                | ast::Expr::FieldExpr(_)
                         )
                     })
                     .and_then(|i| self.tuple_slot_shape(&i))
@@ -3644,10 +3661,11 @@ impl<'a> Checker<'a> {
                 self.lock_results.remove(&*name.text());
             }
             // `let o: Option<&mut Vec<u8>> = ..;` / `let o = v.get_mut(0);` (not unwrapped): `if
-            // let Some(s) = o` writes through `s`.
+            // let Some(s) = o` writes through `s`. (So does `let o = Some(v);` with `v` a `&mut`.)
             if l.ty().is_some_and(|t| matches!(t, ast::Type::PathType(_)) && written_mut_ref(&t))
                 || (l.initializer().is_some_and(|i| self.mut_ref_call(&i))
                     && init_ty.as_ref().is_some_and(|t| matches!(self.zonk(t), Ty::Option(_))))
+                || l.initializer().is_some_and(|i| self.some_of_mut_ref(&i))
             {
                 self.mut_ref_opts.insert(name.text().to_string());
             } else {
@@ -3883,6 +3901,16 @@ impl<'a> Checker<'a> {
                 .get(&n)
                 .and_then(|d| d.variants.first())
                 .is_some_and(|v| v.field("__c").is_some())
+    }
+
+    /// `Some(v)` with `v` a `&mut` the code already holds (`mut_ref_expr`): an `Option<&mut T>`
+    /// whose `if let Some(v)` binding writes through without `mut`.
+    fn some_of_mut_ref(&self, e: &ast::Expr) -> bool {
+        let ast::Expr::CallExpr(c) = strip_parens(e) else { return false };
+        let is_some = matches!(c.expr(), Some(ast::Expr::PathExpr(p))
+            if p.path().and_then(|p| p.as_single_name_ref()).is_some_and(|n| n.text() == "Some"));
+        let args: Vec<ast::Expr> = c.arg_list().map(|a| a.args().collect()).unwrap_or_default();
+        is_some && args.len() == 1 && self.mut_ref_expr(&args[0])
     }
 
     /// Whether `e` hands on a `&mut` the code already holds, so a binding of it is written
@@ -5570,6 +5598,13 @@ impl<'a> Checker<'a> {
             ast::Expr::PathExpr(p) => {
                 self.check_slot_result_use(p);
                 self.note_slot_tuple_ref(p);
+                // (`b(t)` with `t: &mut (usize, i32)`: the reference goes on, not a copy.)
+                if let Some(n) = p.path().and_then(|p| p.as_single_name_ref())
+                    && self.lookup(n.text()).is_some_and(|l| l.reference == Some(true))
+                {
+                    let r = self.range(p.syntax());
+                    self.mut_ref_reads.insert(r);
+                }
                 self.path(p)
             }
             ast::Expr::ParenExpr(p) => p
@@ -6925,6 +6960,12 @@ impl<'a> Checker<'a> {
                         self.check(&rhs, &lt);
                         self.ptr_assign_field(b);
                         self.ptr_assign(b);
+                        // `h.t = (2, &mut y)` with `t: (u8, &mut i32)`: its `&mut`s are kept.
+                        if matches!(strip_parens(&lhs), ast::Expr::FieldExpr(_))
+                            && let Some(s @ slots::SlotShape::Tuple(_)) = self.tuple_slot_shape(&lhs)
+                        {
+                            self.keep_slot_shape(&rhs, &s);
+                        }
                     }
                 }
                 // `r = &mut other;` / `r = s.at(1);` with `r` a `&mut i32` local: rebind its
@@ -7991,7 +8032,7 @@ impl<'a> Checker<'a> {
         };
         let it = self.infer(&inner, None);
         // `*r? += 1` of a local holding `m.get_mut(k).ok_or(e)`: the slot.
-        if self.result_slot_local(&inner).is_some() {
+        if self.result_slot_expr(&inner) {
             self.mark_slot_yield(&ast::Expr::TryExpr(t.clone()));
         }
         let ret = self.ret_ty.clone();
@@ -8116,6 +8157,7 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
         let (params, ret, is_async) = (sig.params.clone(), sig.ret.clone(), sig.is_async);
+        let declared_params = params.clone();
         let type_params = sig.type_params.clone();
         let ref_params_raw = sig.ref_params.clone();
         let bound_args = sig.bound_args.clone();
@@ -8168,6 +8210,19 @@ impl<'a> Checker<'a> {
             inst
         };
         self.arg_count(c.syntax(), "function", params.len(), args.len());
+        // `bump(&mut rs[1])` with `fn bump(t: &mut (usize, &mut i32))` and `rs` a
+        // `Vec<(usize, &mut i32)>` of slots: the item itself goes, its slots and all.
+        let whole: Vec<bool> = self
+            .fns
+            .get(name)
+            .map(|s| {
+                s.tuple_slot_params
+                    .iter()
+                    .map(|t| matches!(t, Some(slots::SlotShape::Tuple(_))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.mark_whole_slot_args(args, &whole);
         let opt_slot_params = self
             .fns
             .get(name)
@@ -8240,6 +8295,7 @@ impl<'a> Checker<'a> {
             self.note_call_slot(&ast::Expr::CallExpr(c.clone()), kind, &declared, &ret);
         }
         self.finish_slot_args(args, &opt_slot_params);
+        self.read_generic_slot_args(args, &declared_params);
         self.check_byte_readers(name, args, &params);
         self.resolve_projections(false);
         if is_async {
@@ -8442,7 +8498,43 @@ impl<'a> Checker<'a> {
         for (i, a) in args.iter().enumerate() {
             if opt_slot_params.get(i) == Some(&true) {
                 self.keep_opt_slot(a);
+                // `add(r)` of a local holding `m.get_mut(k).ok_or(e)`: the `Result` is handed
+                // on as it is, so `check_slot_result_use`'s error doesn't apply.
+                if self.result_slot_local(a).is_some() {
+                    let (s, e) = self.range(strip_parens(a).syntax());
+                    self.diags.retain(|d| {
+                        !(d.start == s && d.end == e && d.message.starts_with("a `Result` of `get_mut`"))
+                    });
+                }
             }
+        }
+    }
+
+    /// `show(m.get_mut(k))` / `show(v.iter_mut().next())` / `show(v.get_mut(0).unwrap())` with
+    /// `fn show<T: Debug>(t: T)`: a parameter written as a bare type parameter can't write
+    /// through what it's given, so the slot is read into the value it stands for
+    /// (`slot_reads`) instead of handed on.
+    pub(super) fn read_generic_slot_args(&mut self, args: &[ast::Expr], declared: &[Ty]) {
+        for (a, p) in args.iter().zip(declared) {
+            if !matches!(p, Ty::Param(_)) {
+                continue;
+            }
+            // (A slot-valued `v.get_mut(0).unwrap()` there is read already, not being kept.)
+            let shape = if let Some(s) = self.option_slot_shape(a) {
+                format!("{{o: {}}}", s.js())
+            } else if let Some(s) = self.result_slot_local(a) {
+                // `show(r)` of a local holding `m.get_mut(k).ok_or(e)`: read, so
+                // `check_slot_result_use`'s error doesn't apply.
+                let (s0, e0) = self.range(strip_parens(a).syntax());
+                self.diags.retain(|d| {
+                    !(d.start == s0 && d.end == e0 && d.message.starts_with("a `Result` of `get_mut`"))
+                });
+                format!("{{r: {}}}", s.js())
+            } else {
+                continue;
+            };
+            let r = self.range(strip_parens(a).syntax());
+            self.slot_reads.insert(r, shape);
         }
     }
 
@@ -11693,6 +11785,10 @@ fn ok_or_kept(m: &ast::MethodCallExpr) -> bool {
     {
         return false;
     }
+    // (Or returned, from a `-> Result<&mut i32, E>`: `Ok` of the slot or the error.)
+    if slots::return_position(o.syntax()) {
+        return true;
+    }
     let n = up(o.syntax().clone());
     n.parent()
         .and_then(ast::LetStmt::cast)
@@ -11773,6 +11869,10 @@ fn only_tested(m: &ast::MethodCallExpr) -> bool {
     }
     // A macro argument has no parent: `println!("{:?}", m.get_mut(k))` reads a copy.
     let Some(p) = n.parent() else { return true };
+    // `show(&m.get_mut(k))`: nothing writes through a `&Option<&mut i32>`.
+    if let Some(r) = ast::RefExpr::cast(p.clone()) {
+        return r.mut_token().is_none() && r.raw_token().is_none();
+    }
     // `m.get_mut(k) == None`
     if let Some(b) = ast::BinExpr::cast(p.clone()) {
         return matches!(

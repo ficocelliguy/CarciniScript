@@ -339,6 +339,22 @@ impl<'e, 'a> Lower<'e, 'a> {
         }
     }
 
+    /// An argument passed where `exp` is expected: its operand, with its type (the reborrow's,
+    /// for a `&mut` place, so `f(v)` with `v: &mut T` borrows `*v` for as long as `f`'s result
+    /// needs it, as `f(&mut *v)` does) related to `exp`.
+    fn arg_operand(&mut self, ex: &Ex, exp: Option<&RTy>, span: Span) -> Operand {
+        let op = self.operand(ex);
+        if let Some(exp) = exp {
+            let rty = if op.place != ex.place {
+                self.body.locals[op.place.local.idx()].rty.clone()
+            } else {
+                ex.rty.clone()
+            };
+            self.env.relate(&mut self.body, &rty, exp, span);
+        }
+        op
+    }
+
     /// `t = &place` / `&mut place` into a fresh temporary of type `&'r T`, with the reborrow
     /// constraints of every reference the place goes through.
     fn borrow(
@@ -2099,10 +2115,7 @@ impl<'e, 'a> Lower<'e, 'a> {
             expects.extend(sig.params.iter().cloned());
             for (i, a) in arg_exprs.iter().enumerate() {
                 let ex = self.expr(a, Ctx::default());
-                if let Some(exp) = expects.get(i) {
-                    self.env.relate(&mut self.body, &ex.rty, exp, span);
-                }
-                args.push(self.operand(&ex));
+                args.push(self.arg_operand(&ex, expects.get(i), span));
             }
             return self.ops(sig.ret.clone(), args, span, ctx);
         }
@@ -2150,10 +2163,7 @@ impl<'e, 'a> Lower<'e, 'a> {
             if let Some((ret, expects)) = nll_std::free_fn_result(self.env, &mut self.body, &segs, &rtys) {
                 let mut args = Vec::new();
                 for (i, ex) in exs.iter().enumerate() {
-                    if let Some(Some(exp)) = expects.get(i) {
-                        self.env.relate(&mut self.body, &ex.rty, exp, span);
-                    }
-                    args.push(self.operand(ex));
+                    args.push(self.arg_operand(ex, expects.get(i).and_then(|e| e.as_ref()), span));
                 }
                 return self.ops(ret, args, span, ctx);
             }
@@ -2282,10 +2292,7 @@ impl<'e, 'a> Lower<'e, 'a> {
             let mut args = vec![recv_op];
             for (i, a) in arg_exprs.iter().enumerate() {
                 let ex = self.expr(a, Ctx::default());
-                if let Some(exp) = sig.params.get(i) {
-                    self.env.relate(&mut self.body, &ex.rty, exp, span);
-                }
-                args.push(self.operand(&ex));
+                args.push(self.arg_operand(&ex, sig.params.get(i), span));
             }
             return self.assign_temp(
                 sig.ret.clone(),
@@ -2353,10 +2360,7 @@ impl<'e, 'a> Lower<'e, 'a> {
         };
         let mut args = vec![recv_op];
         for (i, ex) in exs.iter().enumerate() {
-            if let Some(Some(exp)) = expects.get(i) {
-                self.env.relate(&mut self.body, &ex.rty, exp, span);
-            }
-            args.push(self.operand(ex));
+            args.push(self.arg_operand(ex, expects.get(i).and_then(|e| e.as_ref()), span));
         }
         // Closures handed to an adapter are held by the result: their captures live on.
         if let RTy::Iter { region: Some(r), .. } = &ret {

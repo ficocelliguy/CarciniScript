@@ -68,20 +68,35 @@ fn method_parent(m: &ast::MethodCallExpr) -> Option<ast::MethodCallExpr> {
 /// assignment, or the tail of a function body or of an `if` / `match` / block in one of those.
 /// A `get_mut`-style call there may yield its slot.
 pub(crate) fn keep_position(n: &SyntaxNode) -> bool {
+    keep_position_in(n, false)
+}
+
+/// Whether the expression at `n` is what its function returns: a `return`'s value or the body's
+/// tail, through `if` / `match` / block tails.
+pub(crate) fn return_position(n: &SyntaxNode) -> bool {
+    keep_position_in(n, true)
+}
+
+fn keep_position_in(n: &SyntaxNode, returns_only: bool) -> bool {
     let mut n = n.clone();
     loop {
         let Some(p) = n.parent() else { return false };
         match p.kind() {
             SyntaxKind::PAREN_EXPR => {}
             SyntaxKind::LET_STMT => {
+                if returns_only {
+                    return false;
+                }
                 return ast::LetStmt::cast(p)
                     .and_then(|l| l.initializer())
                     .is_some_and(|i| i.syntax() == &n);
             }
-            SyntaxKind::RETURN_EXPR | SyntaxKind::ARG_LIST | SyntaxKind::RECORD_EXPR_FIELD => {
-                return true;
-            }
+            SyntaxKind::RETURN_EXPR => return true,
+            SyntaxKind::ARG_LIST | SyntaxKind::RECORD_EXPR_FIELD => return !returns_only,
             SyntaxKind::BIN_EXPR => {
+                if returns_only {
+                    return false;
+                }
                 return ast::BinExpr::cast(p).is_some_and(|b| {
                     matches!(b.op_kind(), Some(ast::BinaryOp::Assignment { op: None }))
                         && b.rhs().is_some_and(|r| r.syntax() == &n)
@@ -544,6 +559,14 @@ impl Checker<'_> {
                 {
                     return self.keep_opt_slot(&r);
                 }
+                // `m.get_mut(k).ok_or(e)` returned as a `Result<&mut i32, E>`: `Ok` of the slot.
+                if matches!(name.as_str(), "ok_or" | "ok_or_else")
+                    && let Some(r) = m.receiver()
+                    && let ast::Expr::MethodCallExpr(x) = strip_parens(&r)
+                    && self.slot_calls.contains(&self.range(x.syntax()))
+                {
+                    return true;
+                }
                 self.option_slot_shape(&e) == Some(SlotShape::Slot)
             }
             ast::Expr::IfExpr(i) => {
@@ -924,13 +947,17 @@ impl Checker<'_> {
             Some((true, s)) => Some(format!("{{e: {}}}", s.js())),
             // A kept `Option` of a slot (`let o = m.get_mut(k);`): `None`, or the value read.
             _ if let Some(s) = self.slot_options.get(name) => Some(format!("{{o: {}}}", s.js())),
+            // A kept `Result` of one (`let r = m.get_mut(k).ok_or(e);`): the error, or `Ok` of
+            // the value read.
+            _ if let Some(s) = self.slot_results.get(name) => Some(format!("{{r: {}}}", s.js())),
             _ => self.slot_items.get(name).map(SlotShape::js),
         }
     }
 
     /// A use of a local holding `m.get_mut(k).ok_or(e)`: `r?`, `r.unwrap()` / `expect`,
     /// `r.is_ok()` / `is_err()`, or matched (`match r` / `if let Ok(v) = r`); anything else would
-    /// see the slot, so it's an error.
+    /// see the slot, so it's an error. (Printed, `println!("{:?}", r)`, it's read (`slot_reads`);
+    /// passed to a `Result<&mut i32, E>` parameter, `finish_slot_args` takes the error back.)
     pub(super) fn check_slot_result_use(&mut self, p: &ast::PathExpr) {
         let Some(name) = p.path().and_then(|p| p.as_single_name_ref()) else {
             return;
@@ -942,23 +969,43 @@ impl Checker<'_> {
             return;
         }
         let mut n = p.syntax().clone();
-        while let Some(up) = n.parent().filter(|x| x.kind() == SyntaxKind::PAREN_EXPR) {
-            n = up;
-        }
-        // (A macro argument, `println!("{:?}", r)`, has no parent: not one of those.)
-        let ok = n.parent().is_some_and(|parent| match parent.kind() {
-            SyntaxKind::TRY_EXPR | SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR => true,
-            SyntaxKind::LET_STMT => {
-                ast::LetStmt::cast(parent.clone()).is_some_and(|l| l.let_else().is_some())
+        let ok = loop {
+            while let Some(up) = n.parent().filter(|x| x.kind() == SyntaxKind::PAREN_EXPR) {
+                n = up;
             }
-            SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(parent).is_some_and(|m| {
-                m.receiver().is_some_and(|r| r.syntax() == &n)
-                    && m.name_ref().is_some_and(|x| {
-                        matches!(x.text().to_string().as_str(), "unwrap" | "expect" | "is_ok" | "is_err")
-                    })
-            }),
-            _ => false,
-        });
+            if self.slot_reads.contains_key(&self.range(&n)) {
+                return;
+            }
+            // `r.map_err(f)` / `r.inspect(f)` hand the same `Ok(slot)` on: check their use.
+            if let Some(m) = n.parent().and_then(ast::MethodCallExpr::cast)
+                && m.receiver().is_some_and(|r| r.syntax() == &n)
+                && m.name_ref()
+                    .is_some_and(|x| matches!(x.text().to_string().as_str(), "map_err" | "inspect" | "inspect_err"))
+            {
+                n = m.syntax().clone();
+                continue;
+            }
+            // (A macro argument, `println!("{:?}", r)`, has no parent: not one of those.)
+            break n.parent().is_some_and(|parent| match parent.kind() {
+                SyntaxKind::TRY_EXPR | SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR => true,
+                SyntaxKind::LET_STMT => {
+                    ast::LetStmt::cast(parent.clone()).is_some_and(|l| l.let_else().is_some())
+                }
+                SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(parent).is_some_and(|m| {
+                    m.receiver().is_some_and(|r| r.syntax() == &n)
+                        && m.name_ref().is_some_and(|x| {
+                            matches!(
+                                x.text().to_string().as_str(),
+                                "unwrap" | "expect" | "is_ok" | "is_err" | "is_err_and"
+                                    // (The closure's parameter binds the slot, as for an
+                                    // `Option` of one.)
+                                    | "map" | "and_then" | "is_ok_and"
+                            )
+                        })
+                }),
+                _ => false,
+            });
+        };
         if !ok {
             let msg = format!(
                 "a `Result` of `get_mut` over numbers, strings or bools kept in a local is only matched (`if let Ok(v) = {n}`), `?`-ed or unwrapped here",
@@ -975,6 +1022,25 @@ impl Checker<'_> {
         };
         let n = p.path()?.as_single_name_ref()?.text().to_string();
         self.slot_results.get(&n).cloned()
+    }
+
+    /// A `Result` holding `Ok(slot)` or an error: a local holding `m.get_mut(k).ok_or(e)`, or a
+    /// call of one of your functions declared `-> Result<&mut i32, E>`.
+    pub(super) fn result_slot_expr(&self, e: &ast::Expr) -> bool {
+        // (`r.map_err(f)` / `r.inspect(f)` of one hand the same `Ok(slot)` on.)
+        if let ast::Expr::MethodCallExpr(m) = strip_parens(e)
+            && m.name_ref()
+                .is_some_and(|x| matches!(x.text().to_string().as_str(), "map_err" | "inspect" | "inspect_err"))
+            && let Some(r) = m.receiver()
+        {
+            return self.result_slot_expr(&r);
+        }
+        self.result_slot_local(e).is_some()
+            || (self.fn_ret_slot(e) == Some(true)
+                && self
+                    .raw
+                    .get(&self.range(e.syntax()))
+                    .is_some_and(|t| matches!(self.zonk(t), Ty::Result(..))))
     }
 
     /// The shape of what an `Option` of an item holds: `it.next()`, `.nth(n)`, `.last()`, ..
@@ -1011,6 +1077,11 @@ impl Checker<'_> {
             }
             // Adapters that hand the same `Option<&mut T>` on.
             "filter" | "inspect" | "take_if" => self.option_slot_shape(&m.receiver()?),
+            // `v.pop()` of a local `Vec<(u8, &mut i32)>` of slots: the item as it was.
+            "pop" => match self.vec_slot_shape(&m.receiver()?)? {
+                s @ SlotShape::Tuple(_) => Some(s),
+                SlotShape::Slot => None,
+            },
             _ => None,
         }
     }
@@ -1022,6 +1093,11 @@ impl Checker<'_> {
             ast::Expr::TryExpr(t) => self.option_slot_shape(&t.expr()?),
             ast::Expr::MethodCallExpr(m) => match m.name_ref()?.text().to_string().as_str() {
                 "unwrap" | "expect" | "unwrap_or" => self.option_slot_shape(&m.receiver()?),
+                // `v.remove(i)` of a local `Vec<(u8, &mut i32)>` of slots: the item as it was.
+                "remove" | "swap_remove" => match self.vec_slot_shape(&m.receiver()?)? {
+                    s @ SlotShape::Tuple(_) => Some(s),
+                    SlotShape::Slot => None,
+                },
                 _ => None,
             },
             _ => None,
@@ -1217,10 +1293,23 @@ impl Checker<'_> {
                 self.slot_items.get(n.text().to_string().as_str()).cloned()
             }
             // `pick(&mut x).1` of your `fn pick(..) -> (u8, &mut i32)`.
-            e @ (ast::Expr::CallExpr(_) | ast::Expr::MethodCallExpr(_)) => {
-                self.call_tuple_slot_shape(&e)
-            }
+            e @ ast::Expr::CallExpr(_) => self.call_tuple_slot_shape(&e),
+            // (Or an item taken out of a `Vec<(u8, &mut i32)>` of slots by value: `v.pop()
+            // .unwrap()`, `v.remove(i)`, `it.next().unwrap()`.)
+            e @ ast::Expr::MethodCallExpr(_) => self.call_tuple_slot_shape(&e).or_else(|| {
+                match self.value_slot_shape(&e)? {
+                    s @ SlotShape::Tuple(_) => Some(s),
+                    SlotShape::Slot => None,
+                }
+            }),
             ast::Expr::FieldExpr(f) => {
+                // `h.t` with `t: (u8, &mut i32)` (a struct's field, or a tuple struct's `.0`).
+                let name = f.name_ref()?.text().to_string();
+                if let Some(rt) = self.raw.get(&self.range(f.expr()?.syntax()))
+                    && let Ty::Adt(adt, _) = self.zonk(rt)
+                {
+                    return self.tuple_slot_fields.get(&(adt, name)).cloned();
+                }
                 let i = f.name_ref()?.as_tuple_field()?;
                 match self.tuple_slot_shape(&f.expr()?)? {
                     SlotShape::Tuple(fields) => match fields.into_iter().nth(i)?? {
@@ -1266,6 +1355,39 @@ impl Checker<'_> {
             },
             ast::Type::TupleType(_) => self.written_slot_elem(t),
             _ => None,
+        }
+    }
+
+    /// Which of `f`'s parameters are written `&mut (usize, &mut i32)` over numbers, strings,
+    /// bools or `Option`s (a tuple holding slots, received by reference).
+    pub(super) fn whole_tuple_params(&mut self, f: &ast::Fn) -> Vec<bool> {
+        let Some(pl) = f.param_list() else {
+            return Vec::new();
+        };
+        pl.params()
+            .map(|p| {
+                matches!(p.ty(), Some(ast::Type::RefType(_)))
+                    && matches!(
+                        p.ty().and_then(|t| self.param_tuple_slot_shape(&t)),
+                        Some(SlotShape::Tuple(_))
+                    )
+            })
+            .collect()
+    }
+
+    /// `bump(&mut rs[1])` where that parameter is a `&mut (usize, &mut i32)` (`whole`) and `rs`
+    /// a `Vec<(usize, &mut i32)>` of slots: the item itself goes, its slots and all, so using it
+    /// whole is fine there. Before the arguments are checked.
+    pub(super) fn mark_whole_slot_args(&mut self, args: &[ast::Expr], whole: &[bool]) {
+        for (a, w) in args.iter().zip(whole) {
+            if *w
+                && let ast::Expr::RefExpr(re) = strip_parens(a)
+                && re.mut_token().is_some()
+                && let Some((ix, SlotShape::Tuple(_))) = self.slot_tuple_item(a)
+            {
+                let r = self.range(ix.syntax());
+                self.whole_slot_items.insert(r);
+            }
         }
     }
 
@@ -1349,7 +1471,7 @@ impl Checker<'_> {
     }
 
     /// `&mut T` → a slot; `(A, &mut T)` → a tuple with slots in those positions.
-    fn written_slot_elem(&mut self, t: &ast::Type) -> Option<SlotShape> {
+    pub(super) fn written_slot_elem(&mut self, t: &ast::Type) -> Option<SlotShape> {
         match t {
             ast::Type::RefType(r) if r.mut_token().is_some() => {
                 let ty = self.lower_type(&r.ty()?);

@@ -1779,6 +1779,7 @@ pub fn subst_method(m: &Method, sub: &HashMap<String, Ty>) -> Method {
         ret_mut_ref: m.ret_mut_ref,
         ret_slot: m.ret_slot,
         opt_slot_params: m.opt_slot_params.clone(),
+        whole_tuple_params: m.whole_tuple_params.clone(),
         cell_self: m.cell_self,
         trait_params: m.trait_params.clone(),
         slice_outputs: m.slice_outputs.clone(),

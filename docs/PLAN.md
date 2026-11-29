@@ -335,55 +335,18 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 **Whole items of a `Vec<(usize, &mut T)>` from `iter_mut()`** (over numbers, strings or bools;
 today a compile error that suggests binding the item):
 
-- [ ] **Passed as `&mut`:** `fn bump(t: &mut (usize, &mut i32))` called as `bump(&mut rs[1])`.
-  Importance: medium.
 - [ ] **Wrapped:** `Some(&mut rs[1])` given to an `Option<&mut (usize, &mut i32)>` parameter.
   Importance: low.
-
-**A `get_mut(..).ok_or(e)` `Result` kept in a local** (over numbers, strings or bools; today a
-compile error unless the local is matched, `?`-ed or unwrapped):
-
-- [ ] **Given to a combinator:** `r.map(|v| *v += 5)`, plus `and_then` / `map_err` / `is_ok_and`.
-  Importance: low.
-- [ ] **Printed:** `println!("{:?}", r)` (reads a copy). Importance: low.
-- [ ] **Passed on:** `add(r)` where `fn add(r: Result<&mut i32, &str>)`. Importance: low.
-- [ ] **Returned:** `m.get_mut(k).ok_or(..)` as the tail of a `-> Result<&'a mut i32, String>`
-  (the error is currently the plain `HashMap::get_mut` one). Importance: medium (a lookup helper
-  is a common shape).
 
 **A tuple holding a `&mut` to a number, string or bool, out of sight of where it's built**
 (silent today: writes through `.1` are lost):
 
-- [ ] **In a struct field:** `H { t: (1, &mut x) }`, then `*h.t.1 += 10`. Importance: low.
-- [ ] **Taken out of a collection by value:** `v.pop().unwrap()` from a
-  `Vec<(u8, &mut i32)>`, then `*last.1 += 100` (`*v[0].1 += 10` and `for (_, r) in v` already
-  write back). Also `remove(i)` and `into_iter().next()`. Importance: low.
-
-**`try_into()` from a slice or `Vec` to an array** (silent today: `Ok` of a copy whatever the
-length):
-
-- [ ] **Built into a struct field:** `v.as_slice().try_into().map(|a| S { a })` where
-  `struct S { a: [u8; 4] }`, and `S { a: v.try_into().unwrap() }`. Importance: low.
+- [ ] **In a `Vec` field or a generic struct's field:** `V { v: vec![(1, &mut x)] }` with
+  `v: Vec<(u8, &'a mut i32)>`, then `*s.v[0].1 += 10`; `G { g: (1u8, &mut y) }` with `g: T`,
+  then `*g.g.1 += 10`. (A field written `(u8, &'a mut i32)` keeps its slots.) Importance: low.
 
 **Seeded rand sequences** (silent today: different numbers than rand 0.8 for a seed):
 
-- [ ] **`Uniform::sample` over integers rejects with `gen_range`'s zone.** rand's
-  `Uniform::new` / `new_inclusive` keep their own zone (`ints_to_reject`); ours skips values
-  rand keeps. Seed 7: `Uniform::new_inclusive(-50i32, 50)` parts at the 7th sample,
-  `-50i64..=50`, `u64` and `usize` at the 4th. `gen_range` already matches for every type, and
-  `f32` / `f64` `Uniform` match. For 64-bit, check that the widening multiply is exact.
-  Importance: low.
-- [ ] **`chain`'s `size_hint` for `IteratorRandom::choose`.** Seed 7:
-  `(0..10).chain(20..30).choose(..)` is `Some(26)`, rand gives `Some(8)`. Importance: low.
-- [ ] **`chars().skip(n)`'s `size_hint` for `choose`.** Seed 7: `"hello world".chars().skip(2)`
-  gives `'r'`, rand gives `'o'`. Check the other adapters `choose` sees while here (`flat_map`
-  matched on its probe). Importance: low.
-- [ ] **`rand_distr::Normal` / `StandardNormal` via rand_distr's ziggurat** (then `LogNormal`,
-  which is built on it). Seed 7: `-0.0871`, rand gives `-1.0436`. Importance: low.
-- [ ] **`rand_distr::Exp` / `Exp1` via the ziggurat.** Seed 7: `0.1539`, rand gives `0.4902`.
-  Importance: low.
-- [ ] **`rand_distr::Poisson` via rand_distr's algorithm** (direct method under λ = 12,
-  rejection above). Seed 7, λ 3: `3`, rand gives `2`. Importance: low.
 - [ ] **The other `rand_distr` distributions**, one at a time (`Gamma` first, since `Beta`,
   `ChiSquared`, `StudentT` and friends build on it; then `Binomial`). Importance: low.
 
@@ -392,7 +355,14 @@ length):
 Found in passing and not fixed yet (checked against the current tree, 2026-11-28). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-None open.
+- **A write through a `&mut` in a generic struct's field asks for `mut` on the binding.**
+  `struct G<T> { g: T }`, `let g = G { g: (1u8, &mut y) }; *g.g.1 += 10;` is rejected with
+  "cannot borrow `g` as mutable, as it is not declared as mutable"; rustc accepts it (the write
+  goes through the `&mut`). With `let mut g` it compiles, but the write is lost (the gap above).
+  The same goes for a bare `&mut`: `let mut gw = G { g: &mut w }; *gw.g += 4;` leaves `w` as it
+  was. Slot fields are known per (struct, field) and `&mut` is erased from type arguments, so
+  `G<&mut i32>` can't be told from `G<i32>` after the literal; a fix needs per-local (or
+  per-instantiation) field slot shapes, like the tuple ones.
 
 ## Risks
 

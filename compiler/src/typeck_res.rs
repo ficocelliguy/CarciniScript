@@ -195,6 +195,13 @@ impl Checker<'_> {
         }
         let res = |t: Ty, e: Ty| Ty::Result(Box::new(t), Box::new(e));
         let opt = |t: Ty| Ty::Option(Box::new(t));
+        // `r.map(|v| *v += 1)` of a `Result` holding `Ok(slot)` (`m.get_mut(k).ok_or(e)`): the
+        // closure's parameter binds the slot, as for an `Option` of one.
+        if matches!(method, "map" | "and_then" | "is_ok_and" | "inspect")
+            && m.receiver().is_some_and(|r| self.result_slot_expr(&r))
+        {
+            self.closure_slots = vec![(0, super::slots::SlotShape::Slot)];
+        }
         Some(match method {
             "is_ok" | "is_err" => {
                 count(self, 0);
@@ -203,14 +210,14 @@ impl Checker<'_> {
             "unwrap" => {
                 count(self, 0);
                 // (`r.unwrap()` of a local holding `m.get_mut(k).ok_or(e)`: the slot.)
-                if m.receiver().is_some_and(|r| self.result_slot_local(&r).is_some()) {
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
                     self.mark_slot_yield(&ast::Expr::MethodCallExpr(m.clone()));
                 }
                 t
             }
             "expect" => {
                 count(self, 1);
-                if m.receiver().is_some_and(|r| self.result_slot_local(&r).is_some()) {
+                if m.receiver().is_some_and(|r| self.result_slot_expr(&r)) {
                     self.mark_slot_yield(&ast::Expr::MethodCallExpr(m.clone()));
                 }
                 if let Some(a) = a0 {

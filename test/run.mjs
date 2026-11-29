@@ -1317,7 +1317,7 @@ const rejected = [
   ],
   [
     "a kept `ok_or` of `get_mut` over numbers, used other than matched or unwrapped",
-    "let mut m: std::collections::HashMap<&str, i32> = std::collections::HashMap::new();\n    let r = m.get_mut(\"a\").ok_or(0);\n    let n = r.map(|v| *v);",
+    "let mut m: std::collections::HashMap<&str, i32> = std::collections::HashMap::new();\n    let r = m.get_mut(\"a\").ok_or(0);\n    let n = r.ok();",
     "4:13 a `Result` of `get_mut` over numbers, strings or bools kept in a local is only matched",
   ],
   [
@@ -1927,6 +1927,10 @@ const borrowRejected = [
   // `format_args!` borrows each argument as it goes, so a later one can't change an earlier one.
   ["a format argument changing an earlier one", "let mut n = 1;\n    println!(\"{} {}\", n, { n += 1; n });", "3:28 cannot assign to `n` because it is borrowed"],
   ["a format argument pushing to an earlier one", "let mut s = String::from(\"x\");\n    let t = format!(\"{} {}\", s, { s.push('a'); 1 });\n    println!(\"{}\", t);", "3:35 cannot borrow `s` as mutable because it is also borrowed as immutable"],
+  // A `&mut` parameter passed on by name is reborrowed (`&mut *v`) for as long as the result lives.
+  ["a `&mut` parameter passed on twice with the first result kept", "}\nfn get_m(v: &mut Vec<i32>) -> &mut i32 { &mut v[0] }\nfn m(v: &mut Vec<i32>) {\n    let a = get_m(v);\n    let b = get_m(v);\n    *b += 1;\n    *a += 1;", "6:19 cannot borrow `*v` as mutable more than once at a time"],
+  ["a `&mut` parameter passed on twice, `Option` results", "}\nfn get_m(v: &mut Vec<i32>) -> Option<&mut i32> { v.get_mut(0) }\nfn m(v: &mut Vec<i32>) {\n    let a = get_m(v);\n    let b = get_m(v);\n    if let Some(b) = b { *b += 1; }\n    if let Some(a) = a { *a += 1; }", "6:19 cannot borrow `*v` as mutable more than once at a time"],
+  ["a push through a `&mut` parameter while a result from it is held", "}\nfn get_m(v: &mut Vec<i32>) -> &mut i32 { &mut v[0] }\nfn m(v: &mut Vec<i32>) {\n    let a = get_m(v);\n    v.push(1);\n    *a += 1;", "6:5 cannot borrow `*v` as mutable more than once at a time"],
 ];
 for (const [label, body, want] of warned) {
   const name = `warns: ${label}`;
