@@ -202,6 +202,12 @@ pub fn shape(d: &mut Diagnostic, src: &str, idx: &LineIndex) {
     if s.code == Some("E0382") {
         d.spans.retain(|sp| !(sp.start == sp.end && s.notes.contains(&sp.label)));
     }
+    // (Each type of an E0072 cycle has its header as a primary span: the unlabeled ones.)
+    if s.code == Some("E0072") {
+        for sp in &mut d.spans {
+            sp.primary |= sp.label.is_empty();
+        }
+    }
     // (rustc leaves the label off a missing method when it suggests another.)
     if s.code == Some("E0599") && !hints.is_empty() && !s.helps.iter().any(|h| h.starts_with("items from traits")) && s.label.as_deref().is_some_and(|l| l.starts_with("method not found")) {
         s.label = None;
@@ -2201,8 +2207,8 @@ fn byte_col(line: &str, col16: u32) -> usize {
 
 /// A suggestion as rustc shows it: the lines it changes as they would read, with `+++` under
 /// what it inserts, or (when it removes or replaces text) the old lines marked `-` and the new
-/// ones `+`. Each edit's label is its replacement text. An edit that adds lines shows each
-/// changed line marked `~` and each new one `+`.
+/// ones `+`. Each edit's label is its replacement text. A suggestion over more than one line
+/// shows each changed line marked `~` and each new one `+`.
 fn suggestion(out: &mut String, lines: &[&str], edits: &[SubSpan], width: usize) {
     let pad = " ".repeat(width);
     out.push_str(&format!("{pad} |\n"));
@@ -2257,7 +2263,9 @@ fn suggestion(out: &mut String, lines: &[&str], edits: &[SubSpan], width: usize)
         new_lines.push(s);
         marks.push(m);
     }
-    if adds_lines {
+    // (rustc shows any suggestion whose new text covers more than one line this way, as when
+    // E0072's `Box<..>` goes into each type of a cycle.)
+    if adds_lines || new_lines.len() > 1 {
         // A line is new (`+`) unless it holds what was there: the first of each edited line, and
         // the last when text followed the edit.
         let mut n = first + 1;

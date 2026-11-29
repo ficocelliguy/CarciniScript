@@ -2184,6 +2184,12 @@
     "panic": null
   },
   {
+    "file": "option_map_assigns_field.rs",
+    "stdout": "Some(3) None\nSome(7) true\nSome(9) true\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "option_nan_cmp.rs",
     "stdout": "false false false false\nfalse false false false\nfalse true false\nNone None None\nSome(Less) Some(Greater)\ntrue true true true\nSome(Less) Some(Equal)\nfalse true false\nfalse false None\nSome(Greater)\nfalse true None\nNone\nSome(Less)\nfalse\nfalse false None Some(Less)\nfalse true\nfalse true\n",
     "exitCode": 0,
@@ -2430,6 +2436,12 @@
     "panic": null
   },
   {
+    "file": "ptr_field_reborrow.rs",
+    "stdout": "22\n123 ab 4\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "ptr_hash_keys.rs",
     "stdout": "true true false\n2 true\n6 7\ntrue false\n2\ntrue false true\n1\nb 42\n2 true\n",
     "exitCode": 0,
@@ -2444,12 +2456,6 @@
   {
     "file": "ptr_intrusive_list.rs",
     "stdout": "[0, 1, 2, 3]\n[0, 2]\n[0, 2, 3]\n[0, 2, 3]\n22\n",
-    "exitCode": 0,
-    "panic": null
-  },
-  {
-    "file": "ptr_field_reborrow.rs",
-    "stdout": "22\n123 ab 4\n",
     "exitCode": 0,
     "panic": null
   },

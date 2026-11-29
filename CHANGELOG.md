@@ -4,6 +4,20 @@ All notable changes to CarciniScript are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.1
+
+- **Unsafe code:** raw pointers, `NonNull`, and pointer reads and writes into fields, slices and
+  locals.
+- **Traits and generics:** more impls over types that share one JS representation, `Box<T>`
+  receivers, `SliceIndex` outputs, `impl Trait` arguments passed on to generic functions.
+- **`&mut` through containers:** `&mut` items kept in tuples, `Vec`s, struct fields and
+  `Result<&mut T, E>`, with writes going back to the original.
+- **`rand_distr`:** seeded sequences match the real crate for Poisson, Gamma, Beta, ChiSquared,
+  StudentT, Binomial and Geometric.
+- **Formatting:** `{:.N?}` precision and `{:#?}` of generic `impl Debug`.
+- **Fixes:** the borrow checker now accepts `self.x.map(|v| { self.x = None; v })`, E0072 for
+  cycles of more than one type now matches rustc's output, plus some silent output differences.
+
 ## 0.1.0
 
 The first public release on npm. CarciniScript compiles Rust to JavaScript ES modules, in the

@@ -703,16 +703,7 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 Found in passing and not fixed yet (checked against the current tree, 2026-11-29). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- **A closure given to `self.f.map(..)` that assigns `self.f` is a borrow error.** `struct S {
-  x: Option<u32> }` with `fn a(&mut self) -> Option<u32> { self.x.map(|v| { self.x = None; v })
-  }` is "cannot use `self.x` because it was mutably borrowed"; rustc accepts it, since
-  `Option<u32>` is `Copy` and `map` takes `self.x` by value before the closure runs. The same
-  goes for `Option<NonNull<T>>` and `Option<*mut T>` fields (found 2026-11-29 writing
-  `nonnull_linked_list.rs`, which copies the field to a local first).
-- **E0072 for a cycle of two or more types marks the later headers with `-`, not `^`.** `struct
-  A { b: Option<B> } struct B { a: (A, i32) }` is rejected with rustc's message and suggestion,
-  but rustc makes each type's header a primary span; `RawDiag` spans are always secondary
-  (found 2026-11-29).
+None open.
 
 ## Risks
 

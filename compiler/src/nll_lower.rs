@@ -449,6 +449,18 @@ impl<'e, 'a> Lower<'e, 'a> {
     }
 
     /// `dest = rvalue` into a fresh temporary.
+    /// A by-value method receiver. With arguments still to evaluate it's copied (or moved) into
+    /// a temporary first, as rustc does: `self.x.map(|v| { self.x = None; v })` reads `self.x`
+    /// before the closure borrows it.
+    fn value_recv(&mut self, ex: &Ex, args_follow: bool) -> Operand {
+        let op = self.operand(ex);
+        if !args_follow || !ex.is_place {
+            return op;
+        }
+        let t = self.assign_temp(ex.rty.clone(), Rvalue::Use(op), ex.span, Ctx::default());
+        Operand { place: t.place, moves: self.env.moves(&ex.rty), span: ex.span }
+    }
+
     fn assign_temp(&mut self, rty: RTy, rv: Rvalue, span: Span, ctx: Ctx) -> Ex {
         let t = if ctx.extend {
             self.extended_temp(rty.clone(), span)
@@ -2323,7 +2335,7 @@ impl<'e, 'a> Lower<'e, 'a> {
                     let st = st.clone();
                     self.env.relate(&mut self.body, &base, &st, span);
                     let ex = Ex { place: place.clone(), rty: base.clone(), span: recv.span, is_place: recv.is_place };
-                    (self.operand(&ex), None)
+                    (self.value_recv(&ex, !arg_exprs.is_empty()), None)
                 }
                 None => {
                     let ex = Ex { place: place.clone(), rty: base.clone(), span: recv.span, is_place: recv.is_place };
@@ -2364,7 +2376,7 @@ impl<'e, 'a> Lower<'e, 'a> {
             }
             Recv::Value => {
                 let ex = Ex { place: place.clone(), rty: base.clone(), span: recv.span, is_place: recv.is_place };
-                (self.operand(&ex), None)
+                (self.value_recv(&ex, !arg_exprs.is_empty()), None)
             }
         };
         let mut exs: Vec<Ex> = Vec::new();

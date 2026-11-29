@@ -1045,7 +1045,7 @@ impl Checker<'_> {
         let Some(def) = self.adts.defs.get(adt) else { return Vec::new() };
         let mut out = vec![false; def.type_params.len()];
         let Some(var) = def.variants.first().filter(|_| !def.is_enum) else { return out };
-        let mut mark = |field: usize, arg: &ast::Expr, out: &mut Vec<bool>| {
+        let mark = |field: usize, arg: &ast::Expr, out: &mut Vec<bool>| {
             if let Some(crate::ty::Ty::Param(p)) = var.fields.get(field).map(|f| &f.ty)
                 && let Some(k) = def.type_params.iter().position(|x| x == p)
                 && self.written_ref(arg).is_some()
