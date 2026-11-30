@@ -109,6 +109,9 @@ function ownType(name, p, file) {
 function classify(m, lineText, file) {
   const n = firstName(m), b = base(n);
   const thr = x => THREAD.has(x) || /^Atomic/.test(x);
+  // An error in a proc-macro crate's `mod` file, shown at its `mod` item (`gen.rs:3:5: ..`):
+  // that file's survey entry has it.
+  if (/^[^\s:]+\.rs:\d+:\d+: /.test(m)) return ["EXT", "in a mod file"];
   // External names: other crates, other files of this crate.
   if (/^unresolved import/.test(m)) return /std::(thread|sync)\b/.test(n) ? ["THREAD", n] : ["EXT", "import"];
   if (/^(file not found for module|circular modules|couldn't read)/.test(m)) return ["EXT", "module file"];

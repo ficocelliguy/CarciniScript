@@ -209,14 +209,22 @@ that afternoon on the same files. Most failing files that have only fixable gaps
 from another file or crate, not on a language feature. The gaps left are ranked in "Corpus gaps by
 files affected (2026-11-29)" below.
 
+On 2026-11-30 (`339347e` plus multi-file proc-macro crates) it was 89.4% (6,097 of 6,822): the
+61 "proc-macro API outside a proc-macro crate" files were `mod` files of proc-macro crates
+(serde_derive, defmt-macros, clap_derive, ..) and helper libraries. A proc-macro crate now inlines
+its `mod` files, and a file that `use`s `syn` / `quote` / `proc_macro2` compiles against the
+stand-ins: 60 of the 61 pass (the last is ra_ap_syntax's own `quote!` macro, imported from
+another file; RUST_GAPS "Macros from other files"). syn's own `token.rs` (3 versions) went from
+"external names only" to failing against the stand-ins. A crate root now takes its modules'
+time: about 3 s alone for clap_derive or serde_derive, 47 s for syn's `lib.rs`.
+
 **Not planned:** raw pointers and their methods (`as_ptr`, `as_mut_ptr`, `get_unchecked`,
 `set_len`) beyond the fat-pointer emulation that already compiles them (RUST_GAPS "Raw
-pointers"), casts between pointer types
-or to and from integers, `transmute`, `alloc`, `union`, `extern` blocks and their items, the
-proc-macro API outside a proc-macro crate, `asm!`, `is_x86_feature_detected!`. JS values have no
-memory layout. Also not planned: `super::` at the top of a module file (each file compiles on its
-own, and a `#[path]` file can have several parents; `#[path]` covers the shared-folder layout,
-see FEATURES.md).
+pointers"), casts between pointer types or to and from integers, `transmute`, `alloc`, `union`,
+`extern` blocks and their items, `asm!`, `is_x86_feature_detected!`. JS values have no memory
+layout. Also not planned: `super::` at the top of a module file (each file compiles on its own,
+and a `#[path]` file can have several parents; `#[path]` covers the shared-folder layout, see
+FEATURES.md).
 
 ### Crates for Bitburner scripts
 
@@ -281,8 +289,9 @@ survey file; for those the count is files using the construct, and none would fl
 - [ ] **Proc-macro API edges.** `syn::Expr` / `syn::Type` matched as enums (they are token lists
   here). Estimate: 1 day for a token-list-backed `Expr` enum with the common variants.
   Importance: low. Corpus: 37 files (proc-macro crates and syn itself) match `Expr::` / `Type::`
-  variants. None fail on it in the survey, since `syn` names count as another crate there (133
-  files report `Expr` / `Type` as unresolved).
+  variants. None fail on it in the 2026-11-29 survey, where `syn` names counted as another crate
+  (133 files reported `Expr` / `Type` as unresolved); since 2026-11-30 proc-macro `mod` files
+  compile against the stand-ins, and that count hasn't been redone.
 
 ## Corpus gaps by files affected (2026-11-29)
 
@@ -344,7 +353,6 @@ Files touching each bucket, files where that bucket is the only blocker, and cra
 | Threads / sync / atomics | 773 | 424 | 163 | `Arc`, `thread::spawn`, mpsc, `AtomicPtr` |
 | Raw memory / unsafe / pointers | 525 | 189 | 123 | unsafe/memory (337), `union` (130), "does not permit zero-initialization" (117), `MaybeUninit::as_mut_ptr` (24) |
 | OS / FFI / C types / `extern` | 384 | 195 | 40 | `extern` blocks (165 + 35 items), `c_void` (130), `RawFd` / `OwnedFd`, `CStr` |
-| Proc-macro API outside a proc-macro crate | 61 | 52 | 13 | |
 | Process / env / stdin | 53 | 27 | 37 | `env::var`, `env!`, `process::abort` |
 | Network | 51 | 23 | 9 | `TcpStream`, `TcpListener` |
 | Allocator | 45 | 12 | 19 | `alloc::Global`, `GlobalAlloc`, `Allocator` |

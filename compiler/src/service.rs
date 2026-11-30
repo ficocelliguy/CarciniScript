@@ -96,7 +96,7 @@ pub(crate) fn analyze(src: &str, filename: &str, resolver: Resolver) -> std::rc:
 fn analyze_uncached(src: &str, filename: &str, resolver: Resolver) -> Analysis {
     // (A proc-macro crate as it compiles; positions are unchanged.)
     let prepared;
-    let src = if crate::procmacro::is_proc_crate(src) {
+    let src = if crate::procmacro::is_proc_crate(src) || crate::procmacro::is_proc_helper(src) {
         prepared = crate::procmacro::prepared(src);
         prepared.as_str()
     } else {

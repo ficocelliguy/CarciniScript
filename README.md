@@ -219,9 +219,9 @@ is a proc-macro crate, used as in Rust: `use mac::{show, Show};`, then `show!(..
 `#[derive(Show)]`. Build the output with `format!(..).parse().unwrap()`, `quote!` and
 `format_ident!`, walk the token trees, or parse the input with `syn`
 (`parse_macro_input!(input as DeriveInput)`, or your own `impl Parse`). These are built-in
-stand-ins for `proc_macro2`, `quote` and the common parts of `syn`. The macro crate is compiled
-to JavaScript and run during the compile. A panic, or a loop running past 10,000,000 steps, is an
-error at the macro call.
+stand-ins for `proc_macro2`, `quote` and the common parts of `syn`. The macro crate can use `mod`
+files, and is compiled to JavaScript and run during the compile. A panic, or a loop running past
+10,000,000 steps, is an error at the macro call.
 
 ---
 

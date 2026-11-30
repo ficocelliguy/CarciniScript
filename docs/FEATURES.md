@@ -174,7 +174,10 @@ These work with no `Cargo.toml`. Most are diff-tested against the real crates.
 
 A file with `#[proc_macro]`, `#[proc_macro_derive]` or `#[proc_macro_attribute]` functions works
 as a proc-macro crate. It gets `TokenStream`, `quote!`, `format_ident!` and a `syn` subset
-(`DeriveInput`, `ItemFn`, `Parse`, `Punctuated`, `Token![..]`, `parse_macro_input!`, ...).
+(`DeriveInput`, `ItemFn`, `Parse`, `Punctuated`, `Token![..]`, `parse_macro_input!`, ...). It can
+split its code over `mod` files (`mod derives;` loads `mac/derives.rs` or `mac/derives/mod.rs`,
+like a crate's `src/`), and a file that only `use`s `syn`, `quote` or `proc_macro2` (such a `mod`
+file opened by itself) is checked against the same stand-ins.
 
 ```rust
 // mac.rs

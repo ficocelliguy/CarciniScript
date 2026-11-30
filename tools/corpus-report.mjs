@@ -20,7 +20,7 @@ const kind = f => KR.test(f) ? f.match(KR)[1].replace(/^test$/, "tests") : "src"
 const crateOf = f => f.split(/[\\/]/)[0];
 // Gaps folded into one row, and those not planned (JS values have no memory layout).
 const norm = w => w.startsWith("unsafe/memory") ? "unsafe/memory" : w.startsWith("generic bound on std trait") ? "generic bound on a std trait" : w.startsWith("item:") ? "other item kind" : w;
-const NOT_PLANNED = new Set(["unsafe/memory", "union", "extern block / FFI", "extern block items", "proc macro API outside proc-macro crate"]);
+const NOT_PLANNED = new Set(["unsafe/memory", "union", "extern block / FFI", "extern block items"]);
 
 const rows = [];
 let fixtures = 0;

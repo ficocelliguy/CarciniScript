@@ -211,6 +211,10 @@ pub fn module_candidates(filename: &str, n: &str, explicit: Option<&str>) -> Vec
             module_path(filename, &format!("{stem}/{n}")),
             format!("./{stem}/{n}.rs"),
         ));
+        out.push((
+            module_path(filename, &format!("{stem}/{n}/mod")),
+            format!("./{stem}/{n}/mod.rs"),
+        ));
     }
     out
 }

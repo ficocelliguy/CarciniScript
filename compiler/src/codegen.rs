@@ -895,8 +895,13 @@ fn compile_uncached(src: &str, filename: &str, resolver: typeck::Resolver) -> Co
 
 fn compile_files(src: &str, filename: &str, resolver: typeck::Resolver) -> CompileOutput {
     // A proc-macro crate: `use proc_macro::..` set aside and `TokenStream` a `String`.
-    if crate::procmacro::is_proc_crate(src) {
-        return compile_files(&crate::procmacro::prepared(src), filename, resolver);
+    // Its `mod` files inlined (it runs as one chunk of JS), their errors at the `mod` items. (A
+    // file of proc-macro code without macros, like one of those `mod` files, the same way.)
+    if crate::procmacro::is_proc_crate(src) || crate::procmacro::is_proc_helper(src) {
+        let (whole, segs) = crate::procmacro::with_modules(src, filename, resolver);
+        let mut out = compile_files(&crate::procmacro::prepared(&whole), filename, resolver);
+        crate::procmacro::map_module_diagnostics(&mut out.diagnostics, &segs, src);
+        return out;
     }
     // `macro_rules!` macros are expanded and inline modules flattened first; positions are
     // reported in `src`.

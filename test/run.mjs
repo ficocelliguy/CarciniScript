@@ -336,8 +336,12 @@ for (const dir of fs.readdirSync(path.join(here, "procmacro"))) {
       members.push(c);
       deps.push(`${c} = { path = "../${c}" }`);
       fs.mkdirSync(path.join(ws, c, "src"), { recursive: true });
+      // Its `mod` files: `<crate>/` next to `<crate>.rs`, its `src/` natively.
+      const modDir = path.join(root, c);
+      const modFiles = fs.existsSync(modDir) ? fs.readdirSync(modDir, { recursive: true }).filter((p) => p.endsWith(".rs")) : [];
+      if (modFiles.length) fs.cpSync(modDir, path.join(ws, c, "src"), { recursive: true });
       // The `quote` crate (and `proc_macro2`) when the macros use them: from cargo's cache.
-      const text = read(f);
+      const text = [read(f), ...modFiles.map((p) => fs.readFileSync(path.join(modDir, p), "utf8"))].join("\n");
       const crateDeps = [
         /\bquote\b/.test(text) ? 'quote = "1"' : "",
         /\bproc_macro2\b/.test(text) ? 'proc-macro2 = "1"' : "",
@@ -1511,6 +1515,23 @@ const rejectedFiles = [
     "5:16 cannot find value `name` in this scope",
   ],
   ["`quote!` outside a proc-macro crate", { "main.rs": "fn main() {\n    let t = quote!(x);\n}" }, "2:13 `quote!` works in proc-macro crates"],
+  [
+    "an error in a proc-macro crate's `mod` file, where the macro is used",
+    {
+      "main.rs": "fn main() {\n    mac::m!();\n}",
+      "mac.rs": "use proc_macro::TokenStream;\nmod gen;\n#[proc_macro]\npub fn m(input: TokenStream) -> TokenStream {\n    gen::make().into()\n}",
+      "gen.rs": "use proc_macro2::TokenStream;\nuse quote::quote;\npub fn make() -> TokenStream {\n    let n: i32 = \"x\";\n    quote!()\n}",
+    },
+    "2:5 the proc macro crate doesn't compile: gen.rs:4:18: mismatched types",
+  ],
+  [
+    "an error in a proc-macro crate's `mod` file, at its `mod` item",
+    {
+      "mac.rs": "use proc_macro::TokenStream;\nmod gen;\n#[proc_macro]\npub fn m(input: TokenStream) -> TokenStream {\n    gen::make().into()\n}",
+      "gen.rs": "use proc_macro2::TokenStream;\nuse quote::quote;\npub fn make() -> TokenStream {\n    let n: i32 = \"x\";\n    quote!()\n}",
+    },
+    "2:1 gen.rs:4:18: mismatched types",
+  ],
   [
     "a `syn::Error` from a derive",
     {

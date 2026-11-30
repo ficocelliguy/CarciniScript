@@ -2,6 +2,7 @@
 //! `#[proc_macro_derive(Name)]` or `#[proc_macro_attribute]` is a proc-macro crate, used as in
 //! Rust: `use mac::show;` then `show!(..)`, `mac::show!(..)`, `#[derive(mac::Show)]`,
 //! `#[mac::traced]`. There's no `mod mac;`: the crate is read from `mac.rs` next to the file.
+//! Its own `mod` files are inlined into it (`with_modules`).
 //!
 //! The crate is compiled to JS with `TokenStream` as a `String` (`input.to_string()`,
 //! `format!(..).parse().unwrap()`), and each invocation runs it through the host's
@@ -13,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use ra_ap_syntax::{
     AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextRange,
-    ast::{self, HasAttrs, HasName},
+    ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility},
 };
 
 use crate::mbe::OffsetMap;
@@ -231,6 +232,34 @@ pub(crate) fn is_proc_crate(text: &str) -> bool {
     text.contains("#[proc_macro") && !text.contains("// (proc-macro crate prelude)")
 }
 
+/// Whether `text` is a file of proc-macro code without macros of its own: a `mod` file of a
+/// proc-macro crate (checked by itself, as the editor does), or a library of helpers for proc
+/// macros. It `use`s `proc_macro`, `proc_macro2`, `quote` or `syn`, so it compiles as the crate
+/// would, against the prelude.
+pub(crate) fn is_proc_helper(text: &str) -> bool {
+    if text.contains("#[proc_macro") || text.contains("// (proc-macro crate prelude)") {
+        return false;
+    }
+    if !MACRO_CRATES
+        .iter()
+        .any(|c| text.contains(&format!("use {c}")) || text.contains(&format!("crate {c}")))
+    {
+        return false;
+    }
+    crate::macros::parse_tree(text).items().any(|i| {
+        let root = match &i {
+            ast::Item::Use(u) => u
+                .use_tree()
+                .and_then(|t| t.path())
+                .and_then(|p| p.first_segment())
+                .map(|s| s.syntax().text().to_string()),
+            ast::Item::ExternCrate(e) => e.name_ref().map(|n| n.text().to_string()),
+            _ => None,
+        };
+        root.is_some_and(|r| MACRO_CRATES.contains(&r.as_str()))
+    })
+}
+
 /// The proc macros `text` defines.
 fn read_crate(file: String, text: String) -> Crate {
     let parsed = crate::macros::parse_tree(&text);
@@ -311,10 +340,23 @@ pub(crate) fn prepared(text: &str) -> String {
                     {
                         syn_result = true;
                     }
-                    if let (Some(last), Some(new)) = (segs.last(), rename)
+                    if let (Some(last), Some(new)) = (segs.last(), rename.clone())
                         && matches!(last.as_str(), "TokenStream" | "Ident" | "Span" | "Literal")
                     {
                         aliases.push_str(&format!("type {new} = {last};\n"));
+                    }
+                    // `use syn::token::Comma;`: the prelude's token type.
+                    if segs.len() >= 2
+                        && segs[segs.len() - 2] == "token"
+                        && let Some(last) = segs.last()
+                        && let Some(ty) = TOKENS
+                            .iter()
+                            .find(|(n, _, _)| n == last)
+                            .map(|t| t.2)
+                            .or_else(|| DELIMITERS.iter().find(|(n, _)| n == last).map(|d| d.1))
+                    {
+                        let local = rename.clone().unwrap_or_else(|| last.clone());
+                        aliases.push_str(&format!("type {local} = {ty};\n"));
                     }
                 }
                 blank(&mut out, item.text_range());
@@ -349,10 +391,11 @@ pub(crate) fn prepared(text: &str) -> String {
         .filter_map(|e| e.into_token())
         .filter(|t| !t.kind().is_trivia())
         .collect();
-    // Rewrites that keep the text's length (padded with spaces), so positions hold.
+    // Rewrites that keep the text's length (padded with spaces), so positions hold. (Not in a
+    // `use` blanked above: `use syn::{parse::Result, token::Comma};` stays blank.)
     let put = |out: &mut String, r: TextRange, with: &str| {
         let (a, b) = (usize::from(r.start()), usize::from(r.end()));
-        if with.len() <= b - a && !out[a..b].contains('\n') {
+        if with.len() <= b - a && !out[a..b].contains('\n') && !out[a..b].trim().is_empty() {
             out.replace_range(a..b, &format!("{:<width$}", with, width = b - a));
         }
     };
@@ -425,10 +468,12 @@ pub(crate) fn prepared(text: &str) -> String {
             }
         }
     }
-    for w in toks.windows(2) {
+    for (i, w) in toks.windows(2).enumerate() {
         if w[0].kind() == SyntaxKind::IDENT
             && MACRO_CRATES.contains(&w[0].text())
             && w[1].kind() == SyntaxKind::COLON2
+            // (`syn::Result` is `SynResult` already.)
+            && !(w[0].text() == "syn" && toks.get(i + 2).is_some_and(|t| t.text() == "Result"))
             && !w[0]
                 .parent_ancestors()
                 .any(|a| ast::Use::can_cast(a.kind()) || ast::Attr::can_cast(a.kind()))
@@ -473,6 +518,149 @@ pub(crate) fn prepared(text: &str) -> String {
     out
 }
 
+/// A `mod` file of a proc-macro crate, inlined into the crate's text (the macro runner takes the
+/// crate as one JS chunk, so it can't import module files).
+pub(crate) struct ModSeg {
+    /// Where its text sits in the combined text.
+    start: usize,
+    end: usize,
+    file: String,
+    text: String,
+    /// The `mod name;` in the crate's own file that (maybe through other modules) loads it.
+    decl: (usize, usize),
+}
+
+/// The crate in `text` (the file `filename`) with its `mod name;` files inlined: each `mod`
+/// item is blanked (same length, so the crate's own positions hold) and the file's text appended
+/// as `mod name { .. use crate::*; }`, the glob standing for the `use proc_macro2::..`,
+/// `use syn::..` and `use quote::..` that `prepared` blanks (their names are the prelude's, at
+/// the crate root). Nested `mod` files go in their parent's block. A module whose file the
+/// resolver doesn't have stays a `mod name;`.
+pub(crate) fn with_modules(
+    text: &str,
+    filename: &str,
+    resolver: Resolver,
+) -> (String, Vec<ModSeg>) {
+    let mut out = String::new();
+    let mut segs = Vec::new();
+    let mut seen = vec![filename.to_string()];
+    inline_file(text, filename, None, resolver, &mut seen, &mut out, &mut segs);
+    (out, segs)
+}
+
+fn inline_file(
+    text: &str,
+    file: &str,
+    decl: Option<(usize, usize)>,
+    resolver: Resolver,
+    seen: &mut Vec<String>,
+    out: &mut String,
+    segs: &mut Vec<ModSeg>,
+) {
+    let parsed = crate::macros::parse_tree(text);
+    let mut own = text.to_string();
+    // (`#[cfg]`s and visibility kept, `#[path]` gone: the block's header; the file; the text;
+    // the item's range here.)
+    let mut children: Vec<(String, String, String, (usize, usize))> = Vec::new();
+    for item in parsed.items() {
+        let ast::Item::Module(m) = item else { continue };
+        if m.item_list().is_some() {
+            continue;
+        }
+        let Some(name) = m.name().map(|n| n.text().to_string()) else {
+            continue;
+        };
+        let explicit = crate::typeck::path_attr(&m);
+        let Some((path, child, _)) =
+            crate::typeck::find_module(file, &name, explicit.as_deref(), resolver)
+        else {
+            continue;
+        };
+        if seen.contains(&path) || seen.len() > 32 {
+            continue;
+        }
+        let mut header = String::new();
+        for a in m.attrs() {
+            if !a.syntax().text().to_string().starts_with("#[path") {
+                header.push_str(&a.syntax().text().to_string());
+                header.push('\n');
+            }
+        }
+        if let Some(v) = m.visibility() {
+            header.push_str(&v.syntax().text().to_string());
+            header.push(' ');
+        }
+        header.push_str("mod ");
+        header.push_str(&name);
+        let r = m.syntax().text_range();
+        let (a, b) = (usize::from(r.start()), usize::from(r.end()));
+        let blank: String = own[a..b]
+            .chars()
+            .map(|c| if c == '\n' { '\n' } else { ' ' })
+            .collect();
+        own.replace_range(a..b, &blank);
+        children.push((header, path, child, (a, b)));
+    }
+    let start = out.len();
+    out.push_str(&own);
+    if let Some(decl) = decl {
+        segs.push(ModSeg {
+            start,
+            end: out.len(),
+            file: file.to_string(),
+            text: text.to_string(),
+            decl,
+        });
+    }
+    for (header, path, child, at) in children {
+        out.push('\n');
+        out.push_str(&header);
+        out.push_str(" {\n");
+        seen.push(path.clone());
+        inline_file(&child, &path, Some(decl.unwrap_or(at)), resolver, seen, out, segs);
+        seen.pop();
+        out.push_str("\nuse crate::*;\n}\n");
+    }
+}
+
+/// Diagnostics in inlined module files (`with_modules`) moved to the crate's `mod` item, their
+/// file and position in the message; their warnings dropped.
+pub(crate) fn map_module_diagnostics(
+    diags: &mut Vec<crate::codegen::Diagnostic>,
+    segs: &[ModSeg],
+    root: &str,
+) {
+    if segs.is_empty() {
+        return;
+    }
+    let idx = crate::lineindex::LineIndex::new(root);
+    diags.retain_mut(|d| {
+        let Some(s) = segs.iter().find(|s| (s.start..s.end).contains(&d.start)) else {
+            return true;
+        };
+        if d.severity != "error" {
+            return false;
+        }
+        let (l, c) = crate::lineindex::LineIndex::new(&s.text).line_col(d.start - s.start);
+        d.message = format!("{}:{}:{}: {}", s.file, l + 1, c + 1, d.message);
+        let ((l0, c0), (l1, c1)) = (idx.line_col(s.decl.0), idx.line_col(s.decl.1));
+        (d.start, d.end) = s.decl;
+        (d.line, d.column, d.end_line, d.end_column) = (l0 + 1, c0 + 1, l1 + 1, c1 + 1);
+        d.spans.clear();
+        d.children.clear();
+        d.lint_attr = None;
+        true
+    });
+}
+
+/// Whether a diagnostic's message already starts with its place (`gen.rs:3:5: ..`, from
+/// `map_module_diagnostics`).
+fn located(message: &str) -> bool {
+    message
+        .split_once(": ")
+        .is_some_and(|(at, _)| !at.contains(' ') && at.contains(".rs:"))
+}
+
 impl Crate {
     /// The crate as JS, compiled on first use.
     fn js(&mut self, resolver: Resolver) -> Result<String, String> {
@@ -481,7 +669,13 @@ impl Crate {
         }
         // The editor compiles the calling file on every keystroke: the crate's JS is kept
         // between compiles (by its text, and the setting that changes the JS).
-        let key = format!("{}{}", crate::codegen::overflow_checks(), self.text);
+        // (Its `mod` files too: the editor's file watching, and the key.)
+        let (whole, segs) = with_modules(&self.text, &self.file, resolver);
+        DEPENDENCIES.with(|d| {
+            d.borrow_mut()
+                .extend(segs.iter().map(|s| s.file.clone()))
+        });
+        let key = format!("{}{}", crate::codegen::overflow_checks(), whole);
         if let Some(js) = COMPILED.with(|c| {
             c.borrow()
                 .iter()
@@ -497,8 +691,9 @@ impl Crate {
             Some(code) if !code.contains("\nimport ") && !code.starts_with("import ") => {
                 Ok(with_step_limit(&code))
             }
+            // (A `mod` whose file the resolver doesn't have was an error already.)
             Some(_) => Err(format!(
-                "the proc macro crate `{}` can't use `mod` files",
+                "the proc macro crate `{}` loads a module that isn't one of its files",
                 self.file
             )),
             None => {
@@ -506,7 +701,10 @@ impl Crate {
                     .diagnostics
                     .iter()
                     .find(|d| d.severity == "error")
-                    .map(|d| format!("{}:{}:{}: {}", self.file, d.line, d.column, d.message))
+                    .map(|d| match located(&d.message) {
+                        true => d.message.clone(),
+                        false => format!("{}:{}:{}: {}", self.file, d.line, d.column, d.message),
+                    })
                     .unwrap_or_default();
                 Err(format!("the proc macro crate doesn't compile: {e}"))
             }
