@@ -4,7 +4,7 @@ All notable changes to CarciniScript are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.3
 
 - **New bundled crates:** `base64`, `strsim`, `tap` and `static_assertions` (its assertions are
   compile errors; a `const` item's `assert!` is checked at compile time too).
