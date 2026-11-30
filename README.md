@@ -163,7 +163,8 @@ These crates are built in and need no `Cargo.toml` (`extern crate x;` also works
 `chrono`, `chrono-tz`, `tokio` and `futures` (run on the JavaScript event loop), `rayon` (runs
 on one thread), `clap`, `log` / `env_logger` / `simple_logger`, `num` / `num-traits` /
 `num-integer`, `petgraph`, `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`,
-`indexmap`, `ordered-float`, `strsim`, `tap`, `base64`, `hashbrown`, `rustc_hash`, `smallvec` and
+`indexmap`, `ordered-float`, `strsim`, `tap`, `base64`, `static_assertions`, `hashbrown`, `rustc_hash`,
+`smallvec` and
 `react` (`jsx!` and hooks).
 
 For JavaScript interop there are also `js` (below; `js_sys` is another name for it) and
@@ -302,6 +303,9 @@ Settings:
 - `setOverflowChecks(true)` panics on integer overflow, like a debug build (the default wraps,
   like a release build).
 - `setStrictBorrows(false)` turns borrow-check errors into warnings.
+- `setIterationGuards(true)` makes a `for` loop over a Vec, set or map panic when the collection
+  changes length while it runs (a borrow conflict that runs anyway with lax borrows), instead of
+  carrying on.
 - `setTestCodeChecks(false)` skips the second, test build that reports errors in test code.
 
 ### Generating host API bindings

@@ -889,10 +889,24 @@ impl Checker<'_> {
 
     /// The slot shape of the items of iterator expression `e`, if any hold slots.
     pub(super) fn iter_slot_shape(&self, e: &ast::Expr) -> Option<SlotShape> {
+        // `&m` / `&mut m` / `m` of a map of slots: `(k, slot)` items.
+        if self.map_of_slots(e) {
+            return Some(SlotShape::Tuple(vec![None, Some(SlotShape::Slot)]));
+        }
         match strip_parens(e) {
             ast::Expr::MethodCallExpr(m) => {
                 let name = m.name_ref()?.text().to_string();
                 let recv = m.receiver()?;
+                // A map of slots: its values are the slots themselves.
+                if self.map_of_slots(&recv) {
+                    return match name.as_str() {
+                        "values" | "values_mut" | "into_values" => Some(SlotShape::Slot),
+                        "iter" | "iter_mut" | "into_iter" | "drain" => {
+                            Some(SlotShape::Tuple(vec![None, Some(SlotShape::Slot)]))
+                        }
+                        _ => None,
+                    };
+                }
                 match name.as_str() {
                     // A map's `iter_mut()` yields `(k, slot)`.
                     "iter_mut" if self.slot_calls.contains(&self.range(m.syntax())) => {
@@ -1171,6 +1185,9 @@ impl Checker<'_> {
             s.js()
         } else if let Some(s) = self.vec_slot_shape(e) {
             format!("{{e: {}}}", s.js())
+        } else if self.map_of_slots(e) {
+            // (A map of slots: a copy with its values read.)
+            format!("{{m: {}}}", SlotShape::Slot.js())
         } else if let ast::Expr::PathExpr(p) = strip_parens(e)
             && let Some(n) = p.path().and_then(|p| p.as_single_name_ref())
             && let Some(js) = self.local_slot_read(n.text().to_string().as_str())
@@ -1393,6 +1410,12 @@ impl Checker<'_> {
         let ast::Expr::MethodCallExpr(m) = strip_parens(e) else {
             return None;
         };
+        // `m.get_mut(&k)` / `get` / `remove` / `insert` of a map of slots: `None` or the slot.
+        if m.name_ref().is_some_and(|n| matches!(&*n.text(), "get" | "get_mut" | "remove" | "insert"))
+            && m.receiver().is_some_and(|r| self.map_of_slots(&r))
+        {
+            return Some(SlotShape::Slot);
+        }
         match m.name_ref()?.text().to_string().as_str() {
             "next" | "next_back" | "nth" | "nth_back" | "last" | "find" | "max" | "min"
             | "max_by_key" | "min_by_key" | "max_by" | "min_by" => {
@@ -1453,6 +1476,7 @@ impl Checker<'_> {
     pub(super) fn note_slot_let(&mut self, name: &ast::Name, init: Option<&ast::Expr>) {
         let n = name.text().to_string();
         self.slot_locals.remove(&n);
+        self.slot_maps.remove(&n);
         self.slot_options.remove(&n);
         self.slot_results.remove(&n);
         self.slot_items.remove(&n);
@@ -1591,6 +1615,80 @@ impl Checker<'_> {
             return None;
         };
         self.written_slot_elem(&a.ty()?)
+    }
+
+    /// Whether `t` is written `HashMap<K, &mut T>` / `BTreeMap` / `IndexMap` (or `&mut` / `&`
+    /// one) with `T` kept in cells (a number, string, bool or `Option`): its values are slots.
+    pub(super) fn written_map_slots(&mut self, t: &ast::Type) -> bool {
+        use ra_ap_syntax::ast::HasGenericArgs;
+        let t = match t {
+            ast::Type::RefType(r) => match r.ty() {
+                Some(t) => t,
+                None => return false,
+            },
+            t => t.clone(),
+        };
+        let ast::Type::PathType(p) = &t else {
+            return false;
+        };
+        let Some(seg) = p.path().and_then(|p| p.segment()) else {
+            return false;
+        };
+        if !seg
+            .name_ref()
+            .is_some_and(|n| matches!(&*n.text(), "HashMap" | "BTreeMap" | "IndexMap"))
+        {
+            return false;
+        }
+        let Some(ast::GenericArg::TypeArg(v)) =
+            seg.generic_arg_list().and_then(|l| l.generic_args().nth(1))
+        else {
+            return false;
+        };
+        v.ty().and_then(|v| self.written_slot_elem(&v)) == Some(SlotShape::Slot)
+    }
+
+    /// Whether `e` is a map of slots (`slot_maps`): the local or parameter, or a reference to it.
+    pub(super) fn map_of_slots(&self, e: &ast::Expr) -> bool {
+        match strip_parens(e) {
+            ast::Expr::PathExpr(p) => p
+                .path()
+                .and_then(|p| p.as_single_name_ref())
+                .is_some_and(|n| self.slot_maps.contains(&*n.text())),
+            ast::Expr::RefExpr(r) => r.expr().is_some_and(|x| self.map_of_slots(&x)),
+            ast::Expr::PrefixExpr(pe) if pe.op_kind() == Some(UnaryOp::Deref) => {
+                pe.expr().is_some_and(|x| self.map_of_slots(&x))
+            }
+            // `r.m` with `m: HashMap<u8, &'a mut i32>` (a struct's field, or a tuple struct's `.0`).
+            ast::Expr::FieldExpr(f) => {
+                let Some(name) = f.name_ref().map(|n| n.text().to_string()) else {
+                    return false;
+                };
+                let Some(rt) = f.expr().and_then(|x| self.raw.get(&self.range(x.syntax()))) else {
+                    return false;
+                };
+                let Ty::Adt(adt, _) = self.zonk(rt) else { return false };
+                self.map_slot_fields.contains(&(adt, name))
+            }
+            _ => false,
+        }
+    }
+
+    /// `m.insert(k, &mut x)` into a local map whose type isn't written (`let mut m =
+    /// HashMap::new();`), `x` a number, string, bool or `Option`: a map of slots from here.
+    pub(super) fn note_map_slot_insert(&mut self, recv: &ast::Expr, a: &ast::Expr) {
+        let ast::Expr::PathExpr(p) = strip_parens(recv) else { return };
+        let Some(n) = p.path().and_then(|p| p.as_single_name_ref()) else { return };
+        let ast::Expr::RefExpr(r) = strip_parens(a) else { return };
+        if r.mut_token().is_none() {
+            return;
+        }
+        let Some(t) = r.expr().and_then(|x| self.raw.get(&self.range(x.syntax())).cloned()) else {
+            return;
+        };
+        if self.cellable(&t) {
+            self.slot_maps.insert(n.text().to_string());
+        }
     }
 
     /// `let t = (1, &mut x);` (or `let t: (usize, &mut i32) = ..`) of a number, string, bool or

@@ -1141,6 +1141,7 @@ pub(crate) const BUNDLED: &[&str] = &[
     "strsim",
     "tap",
     "base64",
+    "static_assertions",
     "petgraph",
     "rayon",
     "regex",

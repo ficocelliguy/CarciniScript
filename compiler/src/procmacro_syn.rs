@@ -816,11 +816,12 @@ impl Attribute {
 #[derive(Clone, Debug)]
 pub struct PathSegment {
     pub ident: Ident,
+    pub arguments: PathArguments,
 }
 
 impl PathSegment {
     pub fn __tt(&self) -> String {
-        self.ident.__tt()
+        format!("{}{}", self.ident.__tt(), self.arguments.__tt())
     }
 }
 
@@ -876,10 +877,23 @@ impl Visibility {
     }
 }
 
-/// A type, as its tokens.
+/// A type: syn's variants for the common shapes, each built from the type's tokens (and printed
+/// back as them); anything else is `Verbatim`.
 #[derive(Clone, Debug)]
-pub struct Type {
-    __text: String,
+pub enum Type {
+    Array(TypeArray),
+    BareFn(TypeBareFn),
+    ImplTrait(TypeImplTrait),
+    Infer(TypeInfer),
+    Never(TypeNever),
+    Paren(TypeParen),
+    Path(TypePath),
+    Ptr(TypePtr),
+    Reference(TypeReference),
+    Slice(TypeSlice),
+    TraitObject(TypeTraitObject),
+    Tuple(TypeTuple),
+    Verbatim(TokenStream),
 }
 
 impl Type {
@@ -888,14 +902,457 @@ impl Type {
     }
 
     pub fn __tt(&self) -> String {
-        self.__text.clone()
+        match self {
+            Type::Array(t) => t.__tt(),
+            Type::BareFn(t) => t.__text.clone(),
+            Type::ImplTrait(t) => t.__text.clone(),
+            Type::Infer(_) => "_".to_string(),
+            Type::Never(_) => "!".to_string(),
+            Type::Paren(t) => t.__tt(),
+            Type::Path(t) => t.__tt(),
+            Type::Ptr(t) => t.__tt(),
+            Type::Reference(t) => t.__tt(),
+            Type::Slice(t) => t.__tt(),
+            Type::TraitObject(t) => t.__text.clone(),
+            Type::Tuple(t) => t.__tt(),
+            Type::Verbatim(t) => t.__tt(),
+        }
     }
 }
 
-/// An expression, as its tokens.
+/// `<T as Trait>::` before a path.
 #[derive(Clone, Debug)]
-pub struct Expr {
+pub struct QSelf {
+    pub ty: Box<Type>,
+    pub position: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypePath {
+    pub qself: Option<QSelf>,
+    pub path: Path,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeReference {
+    pub and_token: TkAnd,
+    pub lifetime: Option<Lifetime>,
+    pub mutability: Option<TkMut>,
+    pub elem: Box<Type>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypePtr {
+    pub star_token: TkStar,
+    pub const_token: Option<TkConst>,
+    pub mutability: Option<TkMut>,
+    pub elem: Box<Type>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeTuple {
+    pub paren_token: TkParen,
+    pub elems: Punctuated<Type, TkComma>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeArray {
+    pub bracket_token: TkBracket,
+    pub elem: Box<Type>,
+    pub semi_token: TkSemi,
+    pub len: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeSlice {
+    pub bracket_token: TkBracket,
+    pub elem: Box<Type>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeParen {
+    pub paren_token: TkParen,
+    pub elem: Box<Type>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeNever {
+    pub bang_token: TkNot,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeInfer {
+    pub underscore_token: TkUnder,
+}
+
+/// `impl Trait + ..`, as its tokens.
+#[derive(Clone, Debug)]
+pub struct TypeImplTrait {
+    pub impl_token: TkImpl,
     __text: String,
+}
+
+/// `dyn Trait + ..`, as its tokens.
+#[derive(Clone, Debug)]
+pub struct TypeTraitObject {
+    pub dyn_token: Option<TkDyn>,
+    __text: String,
+}
+
+/// `fn(A) -> B`, as its tokens.
+#[derive(Clone, Debug)]
+pub struct TypeBareFn {
+    __text: String,
+}
+
+/// A path segment's generic arguments: `<T, U>`, `(A) -> B`, or nothing.
+#[derive(Clone, Debug)]
+pub enum PathArguments {
+    None,
+    AngleBracketed(AngleBracketedGenericArguments),
+    Parenthesized(ParenthesizedGenericArguments),
+}
+
+impl PathArguments {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            PathArguments::None => true,
+            PathArguments::AngleBracketed(a) => a.args.is_empty(),
+            PathArguments::Parenthesized(_) => false,
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        matches!(self, PathArguments::None)
+    }
+
+    pub fn __tt(&self) -> String {
+        match self {
+            PathArguments::None => String::new(),
+            PathArguments::AngleBracketed(a) => a.__tt(),
+            PathArguments::Parenthesized(p) => p.__tt(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AngleBracketedGenericArguments {
+    pub colon2_token: Option<TkPathSep>,
+    pub lt_token: TkLt,
+    pub args: Punctuated<GenericArgument, TkComma>,
+    pub gt_token: TkGt,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParenthesizedGenericArguments {
+    pub paren_token: TkParen,
+    pub inputs: Punctuated<Type, TkComma>,
+    pub output: ReturnType,
+}
+
+/// One of `<..>`'s arguments.
+#[derive(Clone, Debug)]
+pub enum GenericArgument {
+    Lifetime(Lifetime),
+    Type(Type),
+    Const(Expr),
+    AssocType(AssocType),
+}
+
+impl GenericArgument {
+    pub fn __tt(&self) -> String {
+        match self {
+            GenericArgument::Lifetime(l) => l.__tt(),
+            GenericArgument::Type(t) => t.__tt(),
+            GenericArgument::Const(e) => e.__tt(),
+            GenericArgument::AssocType(a) => format!("{} = {}", a.ident.__tt(), a.ty.__tt()),
+        }
+    }
+}
+
+/// `Item = T` in `Iterator<Item = T>`.
+#[derive(Clone, Debug)]
+pub struct AssocType {
+    pub ident: Ident,
+    pub eq_token: TkEq,
+    pub ty: Type,
+}
+
+/// The index of the `>` closing the `<` at `open`, or the end.
+fn __close_angle(toks: &[TokenTree], open: usize) -> usize {
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < toks.len() {
+        let arrow = k > 0 && __is_p(&toks[k], '>') && __is_p(&toks[k - 1], '-');
+        if __is_p(&toks[k], '<') {
+            depth += 1;
+        } else if __is_p(&toks[k], '>') && !arrow {
+            depth -= 1;
+            if depth == 0 {
+                return k;
+            }
+        }
+        k += 1;
+    }
+    toks.len()
+}
+
+fn __generic_arg(toks: &[TokenTree]) -> GenericArgument {
+    if toks.len() >= 2 && __is_p(&toks[0], '\'') {
+        if let TokenTree::Ident(i) = &toks[1] {
+            return GenericArgument::Lifetime(Lifetime { ident: i.clone() });
+        }
+    }
+    if toks.len() >= 3 && __is_p(&toks[1], '=') && !__is_p(&toks[2], '=') {
+        if let TokenTree::Ident(i) = &toks[0] {
+            return GenericArgument::AssocType(AssocType {
+                ident: i.clone(),
+                eq_token: TkEq,
+                ty: __type_of(&toks[2..]),
+            });
+        }
+    }
+    let lit_or_block = match toks.first() {
+        Some(TokenTree::Literal(_)) => true,
+        Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
+        _ => __is_p(&toks[0], '-'),
+    };
+    if lit_or_block {
+        return GenericArgument::Const(__expr_of(toks));
+    }
+    GenericArgument::Type(__type_of(toks))
+}
+
+/// A path with its segments' generic arguments (`std::vec::Vec<u8>`, `Fn(u8) -> u8`).
+fn __path_with_args(toks: &[TokenTree]) -> Path {
+    let mut segments = Punctuated::new();
+    let mut k = 0;
+    if k + 1 < toks.len() && __is_p(&toks[k], ':') && __is_p(&toks[k + 1], ':') {
+        k += 2;
+    }
+    while k < toks.len() {
+        let ident = match &toks[k] {
+            TokenTree::Ident(i) => i.clone(),
+            _ => break,
+        };
+        k += 1;
+        // `Vec<u8>` and `Vec::<u8>`.
+        let mut colon2 = false;
+        if k + 2 < toks.len() && __is_p(&toks[k], ':') && __is_p(&toks[k + 1], ':') && __is_p(&toks[k + 2], '<') {
+            colon2 = true;
+            k += 2;
+        }
+        let mut arguments = PathArguments::None;
+        if k < toks.len() && __is_p(&toks[k], '<') {
+            let close = __close_angle(toks, k);
+            let inner = &toks[k + 1..close.min(toks.len())];
+            let mut args = Punctuated::new();
+            for part in __split_commas(inner) {
+                if !part.is_empty() {
+                    args.push(__generic_arg(&part));
+                }
+            }
+            let end = (close + 1).min(toks.len());
+            arguments = PathArguments::AngleBracketed(AngleBracketedGenericArguments {
+                colon2_token: if colon2 { Some(TkPathSep) } else { None },
+                lt_token: TkLt,
+                args,
+                gt_token: TkGt,
+            });
+            k = end;
+        } else if k < toks.len() {
+            if let TokenTree::Group(g) = &toks[k] {
+                if g.delimiter() == Delimiter::Parenthesis {
+                    let start = k;
+                    let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                    let mut inputs = Punctuated::new();
+                    for part in __split_commas(&inner) {
+                        if !part.is_empty() {
+                            inputs.push(__type_of(&part));
+                        }
+                    }
+                    k += 1;
+                    let mut output = ReturnType::Default;
+                    if k + 1 < toks.len() && __is_p(&toks[k], '-') && __is_p(&toks[k + 1], '>') {
+                        let rest = &toks[k + 2..];
+                        let mut stop = rest.len();
+                        let mut j = 0;
+                        while j + 1 < rest.len() {
+                            if __is_p(&rest[j], ':') && __is_p(&rest[j + 1], ':') {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        if j + 1 < rest.len() {
+                            stop = j;
+                        }
+                        output = ReturnType::Type(TkRArrow, Box::new(__type_of(&rest[..stop])));
+                        k += 2 + stop;
+                    }
+                    arguments = PathArguments::Parenthesized(ParenthesizedGenericArguments {
+                        paren_token: TkParen,
+                        inputs,
+                        output,
+                    });
+                }
+            }
+        }
+        segments.push(PathSegment { ident, arguments });
+        if k + 1 < toks.len() && __is_p(&toks[k], ':') && __is_p(&toks[k + 1], ':') {
+            k += 2;
+        } else {
+            break;
+        }
+    }
+    Path {
+        __text: __join(toks),
+        segments,
+    }
+}
+
+/// A type from its tokens.
+fn __type_of(toks: &[TokenTree]) -> Type {
+    let text = __join(toks);
+    let verbatim = || Type::Verbatim(TokenStream { __text: __join(toks) });
+    let Some(first) = toks.first() else {
+        return verbatim();
+    };
+    if toks.len() == 1 && __is_p(first, '!') {
+        return Type::Never(TypeNever { bang_token: TkNot });
+    }
+    if toks.len() == 1 && __is_i(first, "_") {
+        return Type::Infer(TypeInfer { underscore_token: TkUnder });
+    }
+    // `&'a mut T` (and `&&T`, a reference to one).
+    if __is_p(first, '&') {
+        let mut k = 1;
+        let mut lifetime = None;
+        if toks.len() > k + 1 && __is_p(&toks[k], '\'') {
+            if let TokenTree::Ident(i) = &toks[k + 1] {
+                lifetime = Some(Lifetime { ident: i.clone() });
+                k += 2;
+            }
+        }
+        let mut mutability = None;
+        if k < toks.len() && __is_i(&toks[k], "mut") {
+            mutability = Some(TkMut);
+            k += 1;
+        }
+        return Type::Reference(TypeReference {
+            and_token: TkAnd,
+            lifetime,
+            mutability,
+            elem: Box::new(__type_of(&toks[k..])),
+        });
+    }
+    if __is_p(first, '*') && toks.len() > 2 {
+        let const_token = if __is_i(&toks[1], "const") { Some(TkConst) } else { None };
+        let mutability = if __is_i(&toks[1], "mut") { Some(TkMut) } else { None };
+        return Type::Ptr(TypePtr {
+            star_token: TkStar,
+            const_token,
+            mutability,
+            elem: Box::new(__type_of(&toks[2..])),
+        });
+    }
+    if __is_i(first, "impl") {
+        return Type::ImplTrait(TypeImplTrait { impl_token: TkImpl, __text: text });
+    }
+    if __is_i(first, "dyn") {
+        return Type::TraitObject(TypeTraitObject { dyn_token: Some(TkDyn), __text: text });
+    }
+    if __is_i(first, "fn") || __is_i(first, "unsafe") || __is_i(first, "extern") || __is_i(first, "for") {
+        return Type::BareFn(TypeBareFn { __text: text });
+    }
+    if toks.len() == 1 {
+        if let TokenTree::Group(g) = first {
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            if g.delimiter() == Delimiter::Parenthesis {
+                let parts = __split_commas(&inner);
+                if inner.is_empty() || parts.len() > 1 {
+                    let mut elems = Punctuated::new();
+                    for part in parts {
+                        if !part.is_empty() {
+                            elems.push(__type_of(&part));
+                        }
+                    }
+                    return Type::Tuple(TypeTuple { paren_token: TkParen, elems });
+                }
+                return Type::Paren(TypeParen {
+                    paren_token: TkParen,
+                    elem: Box::new(__type_of(&inner)),
+                });
+            }
+            if g.delimiter() == Delimiter::Bracket {
+                let semi = inner.iter().position(|t| __is_p(t, ';'));
+                return match semi {
+                    Some(s) => Type::Array(TypeArray {
+                        bracket_token: TkBracket,
+                        elem: Box::new(__type_of(&inner[..s])),
+                        semi_token: TkSemi,
+                        len: __expr_of(&inner[s + 1..]),
+                    }),
+                    None => Type::Slice(TypeSlice {
+                        bracket_token: TkBracket,
+                        elem: Box::new(__type_of(&inner)),
+                    }),
+                };
+            }
+        }
+    }
+    // A path: idents and `::`, each segment maybe with `<..>` or `(..) -> ..`. A trailing `+ ..`
+    // makes it a bare trait object; a `!` a macro.
+    let path_start = matches!(first, TokenTree::Ident(_)) || __is_p(first, ':');
+    if path_start && !toks.iter().any(|t| __is_p(t, '!')) {
+        let mut depth = 0i32;
+        let mut k = 0;
+        let mut plus = false;
+        while k < toks.len() {
+            let arrow = k > 0 && __is_p(&toks[k], '>') && __is_p(&toks[k - 1], '-');
+            if __is_p(&toks[k], '<') {
+                depth += 1;
+            } else if __is_p(&toks[k], '>') && !arrow {
+                depth -= 1;
+            } else if __is_p(&toks[k], '+') && depth == 0 {
+                plus = true;
+            }
+            k += 1;
+        }
+        if plus {
+            return Type::TraitObject(TypeTraitObject { dyn_token: None, __text: text });
+        }
+        return Type::Path(TypePath {
+            qself: None,
+            path: __path_with_args(toks),
+        });
+    }
+    verbatim()
+}
+
+/// A type from its text (`Type { .. }` built from text the prelude has).
+fn __type_str(text: &str) -> Type {
+    __type_of(&__lex(text))
+}
+
+/// An expression: syn's variants for the common shapes, each built from the expression's tokens
+/// (and printed back as them); control flow, closures, blocks, macros, ranges, assignments and
+/// struct literals are `Verbatim`.
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Array(ExprArray),
+    Binary(ExprBinary),
+    Call(ExprCall),
+    Cast(ExprCast),
+    Field(ExprField),
+    Index(ExprIndex),
+    Lit(ExprLit),
+    MethodCall(ExprMethodCall),
+    Paren(ExprParen),
+    Path(ExprPath),
+    Reference(ExprReference),
+    Tuple(ExprTuple),
+    Unary(ExprUnary),
+    Verbatim(TokenStream),
 }
 
 impl Expr {
@@ -904,7 +1361,781 @@ impl Expr {
     }
 
     pub fn __tt(&self) -> String {
-        self.__text.clone()
+        match self {
+            Expr::Array(e) => e.__tt(),
+            Expr::Binary(e) => e.__tt(),
+            Expr::Call(e) => e.__tt(),
+            Expr::Cast(e) => e.__tt(),
+            Expr::Field(e) => e.__tt(),
+            Expr::Index(e) => e.__tt(),
+            Expr::Lit(e) => e.lit.__tt(),
+            Expr::MethodCall(e) => e.__tt(),
+            Expr::Paren(e) => e.__tt(),
+            Expr::Path(e) => e.path.__tt(),
+            Expr::Reference(e) => e.__tt(),
+            Expr::Tuple(e) => e.__tt(),
+            Expr::Unary(e) => e.__tt(),
+            Expr::Verbatim(t) => t.__tt(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprLit {
+    pub attrs: Vec<Attribute>,
+    pub lit: Lit,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprPath {
+    pub attrs: Vec<Attribute>,
+    pub qself: Option<QSelf>,
+    pub path: Path,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprArray {
+    pub attrs: Vec<Attribute>,
+    pub bracket_token: TkBracket,
+    pub elems: Punctuated<Expr, TkComma>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprTuple {
+    pub attrs: Vec<Attribute>,
+    pub paren_token: TkParen,
+    pub elems: Punctuated<Expr, TkComma>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprParen {
+    pub attrs: Vec<Attribute>,
+    pub paren_token: TkParen,
+    pub expr: Box<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprUnary {
+    pub attrs: Vec<Attribute>,
+    pub op: UnOp,
+    pub expr: Box<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprReference {
+    pub attrs: Vec<Attribute>,
+    pub and_token: TkAnd,
+    pub mutability: Option<TkMut>,
+    pub expr: Box<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprBinary {
+    pub attrs: Vec<Attribute>,
+    pub left: Box<Expr>,
+    pub op: BinOp,
+    pub right: Box<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprCast {
+    pub attrs: Vec<Attribute>,
+    pub expr: Box<Expr>,
+    pub as_token: TkAs,
+    pub ty: Box<Type>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprCall {
+    pub attrs: Vec<Attribute>,
+    pub func: Box<Expr>,
+    pub paren_token: TkParen,
+    pub args: Punctuated<Expr, TkComma>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprMethodCall {
+    pub attrs: Vec<Attribute>,
+    pub receiver: Box<Expr>,
+    pub dot_token: TkDot,
+    pub method: Ident,
+    pub paren_token: TkParen,
+    pub args: Punctuated<Expr, TkComma>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprField {
+    pub attrs: Vec<Attribute>,
+    pub base: Box<Expr>,
+    pub dot_token: TkDot,
+    pub member: Member,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExprIndex {
+    pub attrs: Vec<Attribute>,
+    pub expr: Box<Expr>,
+    pub bracket_token: TkBracket,
+    pub index: Box<Expr>,
+}
+
+/// A field: `.name` or `.0`.
+#[derive(Clone, Debug)]
+pub enum Member {
+    Named(Ident),
+    Unnamed(Index),
+}
+
+#[derive(Clone, Debug)]
+pub struct Index {
+    pub index: u32,
+}
+
+/// `-x`, `!x`, `*x`.
+#[derive(Clone, Copy, Debug)]
+pub enum UnOp {
+    Deref(TkStar),
+    Not(TkNot),
+    Neg(TkMinus),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BinOp {
+    Add(TkPlus),
+    Sub(TkMinus),
+    Mul(TkStar),
+    Div(TkSlash),
+    Rem(TkPercent),
+    And(TkAndAnd),
+    Or(TkOrOr),
+    BitXor(TkCaret),
+    BitAnd(TkAnd),
+    BitOr(TkOr),
+    Shl(TkShl),
+    Shr(TkShr),
+    Eq(TkEqEq),
+    Lt(TkLt),
+    Le(TkLe),
+    Ne(TkNe),
+    Ge(TkGe),
+    Gt(TkGt),
+}
+
+/// The binary operator at `toks[k]` (with its length and precedence), when the token before it
+/// ends an operand.
+fn __bin_op(toks: &[TokenTree], k: usize) -> Option<(usize, u8, BinOp)> {
+    if k == 0 {
+        return None;
+    }
+    let prev = &toks[k - 1];
+    let operand_end = match prev {
+        TokenTree::Punct(p) => p.as_char() == '?',
+        TokenTree::Ident(i) => !matches!(i.__tt().as_str(), "as" | "return" | "break" | "in" | "if" | "match" | "while"),
+        _ => true,
+    };
+    if !operand_end {
+        return None;
+    }
+    let TokenTree::Punct(p) = &toks[k] else {
+        return None;
+    };
+    let c = p.as_char();
+    let next = toks.get(k + 1).and_then(|t| match t {
+        TokenTree::Punct(q) if p.spacing() == Spacing::Joint => Some(q.as_char()),
+        _ => None,
+    });
+    let third_eq = toks.get(k + 2).is_some_and(|t| __is_p(t, '=')) && next.is_some();
+    let two = |op: BinOp, prec: u8| Some((2, prec, op));
+    match (c, next) {
+        // (Assignments, `..` and `=>` end the classification: the caller makes those Verbatim.)
+        ('=', Some('=')) => two(BinOp::Eq(TkEqEq), 5),
+        ('!', Some('=')) => two(BinOp::Ne(TkNe), 5),
+        ('<', Some('=')) => two(BinOp::Le(TkLe), 5),
+        ('>', Some('=')) => two(BinOp::Ge(TkGe), 5),
+        ('&', Some('&')) => two(BinOp::And(TkAndAnd), 4),
+        ('|', Some('|')) => two(BinOp::Or(TkOrOr), 3),
+        ('<', Some('<')) if !third_eq => two(BinOp::Shl(TkShl), 9),
+        ('>', Some('>')) if !third_eq => two(BinOp::Shr(TkShr), 9),
+        ('<', Some('<')) | ('>', Some('>')) => None,
+        (_, Some('=')) => None,
+        ('+', _) => Some((1, 10, BinOp::Add(TkPlus))),
+        ('-', _) => Some((1, 10, BinOp::Sub(TkMinus))),
+        ('*', _) => Some((1, 11, BinOp::Mul(TkStar))),
+        ('/', _) => Some((1, 11, BinOp::Div(TkSlash))),
+        ('%', _) => Some((1, 11, BinOp::Rem(TkPercent))),
+        ('^', _) => Some((1, 7, BinOp::BitXor(TkCaret))),
+        ('&', _) => Some((1, 8, BinOp::BitAnd(TkAnd))),
+        ('|', _) => Some((1, 6, BinOp::BitOr(TkOr))),
+        ('<', _) => Some((1, 5, BinOp::Lt(TkLt))),
+        ('>', _) => Some((1, 5, BinOp::Gt(TkGt))),
+        _ => None,
+    }
+}
+
+/// Comma-separated expressions.
+fn __exprs_of(toks: &[TokenTree]) -> Punctuated<Expr, TkComma> {
+    let mut out = Punctuated::new();
+    for part in __split_commas(toks) {
+        if !part.is_empty() {
+            out.push(__expr_of(&part));
+        }
+    }
+    out
+}
+
+/// An expression from its tokens.
+fn __expr_of(toks: &[TokenTree]) -> Expr {
+    let text = __join(toks);
+    let verbatim = Expr::Verbatim(TokenStream { __text: text.clone() });
+    let Some(first) = toks.first() else {
+        return verbatim;
+    };
+    if __is_p(first, '#') || __is_p(first, '|') {
+        return verbatim;
+    }
+    if let TokenTree::Ident(i) = first {
+        let s = i.__tt();
+        if matches!(
+            s.as_str(),
+            "if" | "match" | "loop" | "while" | "for" | "unsafe" | "async" | "move" | "return"
+                | "break" | "continue" | "let" | "const" | "static"
+        ) {
+            return verbatim;
+        }
+    }
+    // The loosest binary operator outside groups, the rightmost of equals (left-associative).
+    // `<` after `::` opens a turbofish; an `as` cast binds tighter than all of them.
+    let mut best: Option<(usize, usize, u8, BinOp)> = None;
+    let mut cast: Option<usize> = None;
+    let mut turbofish = 0i32;
+    let mut k = 0;
+    while k < toks.len() {
+        let t = &toks[k];
+        if __is_p(t, '<') && k >= 2 && __is_p(&toks[k - 1], ':') && __is_p(&toks[k - 2], ':') {
+            turbofish += 1;
+            k += 1;
+            continue;
+        }
+        if turbofish > 0 {
+            if __is_p(t, '<') {
+                turbofish += 1;
+            } else if __is_p(t, '>') {
+                turbofish -= 1;
+            }
+            k += 1;
+            continue;
+        }
+        // Assignments, ranges and `=>`: not modelled.
+        let joint_next = |c: char| {
+            matches!(t, TokenTree::Punct(p) if p.spacing() == Spacing::Joint) && toks.get(k + 1).is_some_and(|n| __is_p(n, c))
+        };
+        if __is_p(t, '.') && joint_next('.') {
+            return verbatim;
+        }
+        if __is_p(t, '=') && !joint_next('=') && !(k > 0 && matches!(&toks[k - 1], TokenTree::Punct(p) if p.spacing() == Spacing::Joint && matches!(p.as_char(), '=' | '!' | '<' | '>'))) {
+            return verbatim;
+        }
+        if __is_i(t, "as") && cast.is_none() {
+            cast = Some(k);
+        }
+        if let Some((len, prec, op)) = __bin_op(toks, k) {
+            // (A `=` after the operator is a compound assignment.)
+            let assign = toks.get(k + len).is_some_and(|n| __is_p(n, '='))
+                && matches!(&toks[k + len - 1], TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
+            if assign {
+                return verbatim;
+            }
+            let looser = match &best {
+                Some(b) => prec <= b.2,
+                None => true,
+            };
+            if looser {
+                best = Some((k, len, prec, op));
+            }
+            k += len;
+            continue;
+        }
+        k += 1;
+    }
+    if let Some((at, len, _, op)) = best {
+        if at + len < toks.len() {
+            return Expr::Binary(ExprBinary {
+                attrs: Vec::new(),
+                left: Box::new(__expr_of(&toks[..at])),
+                op,
+                right: Box::new(__expr_of(&toks[at + len..])),
+            });
+        }
+        return verbatim;
+    }
+    if let Some(at) = cast {
+        if at > 0 && at + 1 < toks.len() {
+            return Expr::Cast(ExprCast {
+                attrs: Vec::new(),
+                expr: Box::new(__expr_of(&toks[..at])),
+                as_token: TkAs,
+                ty: Box::new(__type_of(&toks[at + 1..])),
+            });
+        }
+        return verbatim;
+    }
+    // Prefix operators.
+    if toks.len() > 1 {
+        let op = if __is_p(first, '-') {
+            Some(UnOp::Neg(TkMinus))
+        } else if __is_p(first, '!') {
+            Some(UnOp::Not(TkNot))
+        } else if __is_p(first, '*') {
+            Some(UnOp::Deref(TkStar))
+        } else {
+            None
+        };
+        if let Some(op) = op {
+            // (`-1` is a literal in syn only when quoted that way; `- 1` parses as `Neg` of `1`.)
+            return Expr::Unary(ExprUnary {
+                attrs: Vec::new(),
+                op,
+                expr: Box::new(__expr_of(&toks[1..])),
+            });
+        }
+        if __is_p(first, '&') && !matches!(first, TokenTree::Punct(p) if p.spacing() == Spacing::Joint && toks.get(1).is_some_and(|n| __is_p(n, '&'))) {
+            let (mutability, from) = if __is_i(&toks[1], "mut") { (Some(TkMut), 2) } else { (None, 1) };
+            return Expr::Reference(ExprReference {
+                attrs: Vec::new(),
+                and_token: TkAnd,
+                mutability,
+                expr: Box::new(__expr_of(&toks[from..])),
+            });
+        }
+    }
+    // A primary expression, then calls, method calls, fields and indexes.
+    let mut k = 0;
+    let mut cur: Expr = match first {
+        TokenTree::Literal(_) => {
+            k = 1;
+            match __parse_all::<Lit>(TokenStream { __text: first.__tt() }) {
+                Ok(lit) => Expr::Lit(ExprLit { attrs: Vec::new(), lit }),
+                Err(_) => return verbatim,
+            }
+        }
+        TokenTree::Ident(i) if i.__tt() == "true" || i.__tt() == "false" => {
+            k = 1;
+            Expr::Lit(ExprLit {
+                attrs: Vec::new(),
+                lit: Lit::Bool(LitBool { value: i.__tt() == "true" }),
+            })
+        }
+        TokenTree::Group(g) => {
+            k = 1;
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            let gtext = first.__tt();
+            match g.delimiter() {
+                Delimiter::Parenthesis => {
+                    let parts = __split_commas(&inner);
+                    if inner.is_empty() || parts.len() > 1 {
+                        Expr::Tuple(ExprTuple {
+                            attrs: Vec::new(),
+                            paren_token: TkParen,
+                            elems: __exprs_of(&inner),
+                        })
+                    } else {
+                        Expr::Paren(ExprParen {
+                            attrs: Vec::new(),
+                            paren_token: TkParen,
+                            expr: Box::new(__expr_of(&inner)),
+                        })
+                    }
+                }
+                Delimiter::Bracket => {
+                    if inner.iter().any(|t| __is_p(t, ';')) {
+                        return verbatim;
+                    }
+                    Expr::Array(ExprArray {
+                        attrs: Vec::new(),
+                        bracket_token: TkBracket,
+                        elems: __exprs_of(&inner),
+                    })
+                }
+                _ => return verbatim,
+            }
+        }
+        _ => {
+            // A path: idents, `::` and turbofish `::<..>`.
+            let mut j = 0;
+            while j < toks.len() {
+                let t = &toks[j];
+                if matches!(t, TokenTree::Ident(_)) || __is_p(t, ':') {
+                    j += 1;
+                } else if __is_p(t, '<') && j >= 2 && __is_p(&toks[j - 1], ':') {
+                    j = __close_angle(toks, j) + 1;
+                } else {
+                    break;
+                }
+            }
+            if j == 0 {
+                return verbatim;
+            }
+            // `name!(..)` and `S { .. }`.
+            if toks.get(j).is_some_and(|t| __is_p(t, '!'))
+                || matches!(toks.get(j), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
+            {
+                return verbatim;
+            }
+            k = j.min(toks.len());
+            Expr::Path(ExprPath {
+                attrs: Vec::new(),
+                qself: None,
+                path: __path_with_args(&toks[..k]),
+            })
+        }
+    };
+    while k < toks.len() {
+        let so_far = __join(&toks[..k + 1]);
+        match &toks[k] {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
+                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                cur = Expr::Call(ExprCall {
+                    attrs: Vec::new(),
+                    func: Box::new(cur),
+                    paren_token: TkParen,
+                    args: __exprs_of(&inner),
+                });
+                k += 1;
+            }
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
+                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                cur = Expr::Index(ExprIndex {
+                    attrs: Vec::new(),
+                    expr: Box::new(cur),
+                    bracket_token: TkBracket,
+                    index: Box::new(__expr_of(&inner)),
+                });
+                k += 1;
+            }
+            t if __is_p(t, '.') => {
+                match toks.get(k + 1) {
+                    Some(TokenTree::Ident(m)) if m.__tt() != "await" => {
+                        if let Some(TokenTree::Group(g)) = toks.get(k + 2) {
+                            if g.delimiter() == Delimiter::Parenthesis {
+                                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                                cur = Expr::MethodCall(ExprMethodCall {
+                                    attrs: Vec::new(),
+                                    receiver: Box::new(cur),
+                                    dot_token: TkDot,
+                                    method: m.clone(),
+                                    paren_token: TkParen,
+                                    args: __exprs_of(&inner),
+                                });
+                                k += 3;
+                                continue;
+                            }
+                        }
+                        cur = Expr::Field(ExprField {
+                            attrs: Vec::new(),
+                            base: Box::new(cur),
+                            dot_token: TkDot,
+                            member: Member::Named(m.clone()),
+                        });
+                        k += 2;
+                    }
+                    Some(TokenTree::Literal(l)) => {
+                        let Ok(index) = l.__tt().parse::<u32>() else {
+                            return verbatim;
+                        };
+                        cur = Expr::Field(ExprField {
+                            attrs: Vec::new(),
+                            base: Box::new(cur),
+                            dot_token: TkDot,
+                            member: Member::Unnamed(Index { index }),
+                        });
+                        k += 2;
+                    }
+                    _ => return verbatim,
+                }
+            }
+            _ => return verbatim,
+        }
+    }
+    cur
+}
+
+/// An expression from its text.
+fn __expr_str(text: &str) -> Expr {
+    __expr_of(&__lex(text))
+}
+
+fn __tts<T, P>(items: &Punctuated<T, P>, f: fn(&T) -> String) -> String {
+    items.iter().map(f).collect::<Vec<String>>().join(", ")
+}
+
+impl TypePath {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        match &self.qself {
+            Some(q) => format!("< {} > :: {}", q.ty.__tt(), self.path.__tt()),
+            None => self.path.__tt(),
+        }
+    }
+}
+
+impl TypeReference {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        let lt = match &self.lifetime {
+            Some(l) => format!("{} ", l.__tt()),
+            None => String::new(),
+        };
+        let m = if self.mutability.is_some() { "mut " } else { "" };
+        format!("& {lt}{m}{}", self.elem.__tt())
+    }
+}
+
+impl TypePtr {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        let k = if self.mutability.is_some() { "mut" } else { "const" };
+        format!("* {k} {}", self.elem.__tt())
+    }
+}
+
+impl TypeTuple {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        let comma = if self.elems.len() == 1 { "," } else { "" };
+        format!("({}{comma})", __tts(&self.elems, Type::__tt))
+    }
+}
+
+impl TypeArray {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("[{} ; {}]", self.elem.__tt(), self.len.__tt())
+    }
+}
+
+impl TypeSlice {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("[{}]", self.elem.__tt())
+    }
+}
+
+impl TypeParen {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("({})", self.elem.__tt())
+    }
+}
+
+impl AngleBracketedGenericArguments {
+    pub fn __tt(&self) -> String {
+        let c = if self.colon2_token.is_some() { ":: " } else { "" };
+        format!("{c}< {} >", __tts(&self.args, GenericArgument::__tt))
+    }
+}
+
+impl ParenthesizedGenericArguments {
+    pub fn __tt(&self) -> String {
+        format!("({}) {}", __tts(&self.inputs, Type::__tt), self.output.__tt())
+    }
+}
+
+impl UnOp {
+    pub fn __tt(&self) -> String {
+        match self {
+            UnOp::Deref(_) => "*",
+            UnOp::Not(_) => "!",
+            UnOp::Neg(_) => "-",
+        }
+        .to_string()
+    }
+}
+
+impl BinOp {
+    pub fn __tt(&self) -> String {
+        match self {
+            BinOp::Add(_) => "+",
+            BinOp::Sub(_) => "-",
+            BinOp::Mul(_) => "*",
+            BinOp::Div(_) => "/",
+            BinOp::Rem(_) => "%",
+            BinOp::And(_) => "&&",
+            BinOp::Or(_) => "||",
+            BinOp::BitXor(_) => "^",
+            BinOp::BitAnd(_) => "&",
+            BinOp::BitOr(_) => "|",
+            BinOp::Shl(_) => "<<",
+            BinOp::Shr(_) => ">>",
+            BinOp::Eq(_) => "==",
+            BinOp::Lt(_) => "<",
+            BinOp::Le(_) => "<=",
+            BinOp::Ne(_) => "!=",
+            BinOp::Ge(_) => ">=",
+            BinOp::Gt(_) => ">",
+        }
+        .to_string()
+    }
+}
+
+impl Member {
+    pub fn __tt(&self) -> String {
+        match self {
+            Member::Named(i) => i.__tt(),
+            Member::Unnamed(i) => i.index.to_string(),
+        }
+    }
+}
+
+impl ExprLit {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        self.lit.__tt()
+    }
+}
+
+impl ExprPath {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        self.path.__tt()
+    }
+}
+
+impl ExprArray {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("[{}]", __tts(&self.elems, Expr::__tt))
+    }
+}
+
+impl ExprTuple {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        let comma = if self.elems.len() == 1 { "," } else { "" };
+        format!("({}{comma})", __tts(&self.elems, Expr::__tt))
+    }
+}
+
+impl ExprParen {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("({})", self.expr.__tt())
+    }
+}
+
+impl ExprUnary {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{} {}", self.op.__tt(), self.expr.__tt())
+    }
+}
+
+impl ExprReference {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        let m = if self.mutability.is_some() { "mut " } else { "" };
+        format!("& {m}{}", self.expr.__tt())
+    }
+}
+
+impl ExprBinary {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{} {} {}", self.left.__tt(), self.op.__tt(), self.right.__tt())
+    }
+}
+
+impl ExprCast {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{} as {}", self.expr.__tt(), self.ty.__tt())
+    }
+}
+
+impl ExprCall {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{}({})", self.func.__tt(), __tts(&self.args, Expr::__tt))
+    }
+}
+
+impl ExprMethodCall {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{}.{}({})", self.receiver.__tt(), self.method.__tt(), __tts(&self.args, Expr::__tt))
+    }
+}
+
+impl ExprField {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{}.{}", self.base.__tt(), self.member.__tt())
+    }
+}
+
+impl ExprIndex {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
+    pub fn __tt(&self) -> String {
+        format!("{}[{}]", self.expr.__tt(), self.index.__tt())
     }
 }
 
@@ -1053,6 +2284,10 @@ pub struct TypeGenerics {
 }
 
 impl TypeGenerics {
+    pub fn span(&self) -> Span {
+        Span
+    }
+
     pub fn __tt(&self) -> String {
         self.__text.clone()
     }
@@ -1739,7 +2974,10 @@ fn __path_of(toks: &[TokenTree]) -> Path {
     let mut segments = Punctuated::new();
     for t in toks {
         if let TokenTree::Ident(i) = t {
-            segments.push(PathSegment { ident: i.clone() });
+            segments.push(PathSegment {
+                ident: i.clone(),
+                arguments: PathArguments::None,
+            });
         }
     }
     Path {
@@ -1779,7 +3017,7 @@ fn __generic_param(toks: &[TokenTree]) -> GenericParam {
         };
         return GenericParam::Const(ConstParam {
             ident,
-            ty: Type { __text: ty },
+            ty: __type_str(&ty),
             __default: default,
         });
     }
@@ -1820,9 +3058,7 @@ fn __named_fields(stream: TokenStream) -> SynResult<FieldsNamed> {
             });
         }
         c.pos += 1;
-        let ty = Type {
-            __text: __join(&c.rest()),
-        };
+        let ty = __type_of(&c.rest());
         named.push(Field {
             attrs,
             vis,
@@ -1841,9 +3077,7 @@ fn __unnamed_fields(stream: TokenStream) -> FieldsUnnamed {
         let mut c = __Cur::new(part);
         let attrs = c.attrs();
         let vis = c.vis();
-        let ty = Type {
-            __text: __join(&c.rest()),
-        };
+        let ty = __type_of(&c.rest());
         unnamed.push(Field {
             attrs,
             vis,
@@ -1876,9 +3110,7 @@ fn __variants(stream: TokenStream) -> SynResult<Punctuated<Variant, TkComma>> {
             c.pos += 1;
             Some((
                 TkEq,
-                Expr {
-                    __text: __join(&c.rest()),
-                },
+                __expr_of(&c.rest()),
             ))
         } else {
             None
@@ -2058,18 +3290,14 @@ fn __fn_arg(toks: Vec<TokenTree>) -> FnArg {
             pat: Box::new(Pat {
                 __text: __join(&rest[..k]),
             }),
-            ty: Box::new(Type {
-                __text: __join(&rest[k + 1..]),
-            }),
+            ty: Box::new(__type_of(&rest[k + 1..])),
         }),
         None => FnArg::Typed(PatType {
             attrs,
             pat: Box::new(Pat {
                 __text: __join(&rest),
             }),
-            ty: Box::new(Type {
-                __text: "_".to_string(),
-            }),
+            ty: Box::new(Type::Infer(TypeInfer { underscore_token: TkUnder })),
         }),
     }
 }
@@ -2136,9 +3364,7 @@ impl Parse for ItemFn {
             }
             ReturnType::Type(
                 TkRArrow,
-                Box::new(Type {
-                    __text: __join(&c.toks[start..c.pos]),
-                }),
+                Box::new(__type_of(&c.toks[start..c.pos])),
             )
         } else {
             ReturnType::Default
@@ -2331,9 +3557,7 @@ impl Parse for Type {
                 __msg: format!("expected type, {}", input.__found_text()),
             });
         }
-        Ok(Type {
-            __text: __join(&toks),
-        })
+        Ok(__type_of(&toks))
     }
 }
 
@@ -2345,9 +3569,7 @@ impl Parse for Expr {
                 __msg: format!("expected an expression, {}", input.__found_text()),
             });
         }
-        Ok(Expr {
-            __text: __join(&toks),
-        })
+        Ok(__expr_of(&toks))
     }
 }
 

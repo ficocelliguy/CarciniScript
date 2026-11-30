@@ -53,7 +53,7 @@ crates, and the JS-specific additions. Smaller gaps, each with a workaround, are
 ### Planned
 
 - Re-exporting a `mod` file's item from an inline module (`mod prelude { pub use crate::geo::Point; }`).
-- Proc macros: `syn::Expr` / `syn::Type` as enums (they're token lists). (`Span`s carry no source positions.)
+- Proc macros: `Span`s with source positions (they carry none).
 - Borrow checking beyond NLL: Polonius, drop-check, `dyn Trait + 'a` defaults, `T: 'a` on struct
   definitions. Borrows returned by functions from other modules or bundled crates aren't tracked.
 - Two impls that look identical in JS but have different bodies, in a few remaining cases
@@ -132,7 +132,9 @@ what it points at. Details are in [RUST_GAPS.md](RUST_GAPS.md#raw-pointers).
 - `DefaultHasher` is FNV-1a, not SipHash. Custom `BuildHasher`s are accepted but ignored; keys
   compare by value.
 - `size_hint()` on std iterators is exact.
-- `const { .. }` blocks are evaluated when they're reached, not at compile time.
+- `const { .. }` blocks are evaluated when they're reached, not at compile time. A `const` item's
+  `assert!` (`const _: () = assert!(N > 2);`) is checked at compile time when its condition is a
+  constant integer or `bool` expression.
 - An array's length isn't part of its runtime type. Slice-to-array conversions check the length
   only when the target type is written out.
 - `#[inline]`, `#[repr]`, `#[non_exhaustive]`, `#[track_caller]` and similar attributes are accepted
@@ -165,6 +167,7 @@ These work with no `Cargo.toml`. Most are diff-tested against the real crates.
 | `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`, `indexmap`, `ordered-float`, `strsim` | |
 | `tap` | `Tap`, `Pipe`, `Conv`, `TapOptional`, `TapFallible`; not `TryConv` |
 | `base64` | The `general_purpose` engines and the `prelude`'s `BASE64_*` names: `encode`, `decode`, `encode_string`, `decode_vec`, base64's `DecodeError`s; not custom alphabets or engines |
+| `static_assertions` | Checked at compile time; `assert_not_impl_*!`, `assert_impl_any!` / `assert_impl_one!`, `assert_type_ne_all!`, `assert_trait_*_all!` and `assert_cfg!` are accepted unchecked |
 | `hashbrown`, `rustc_hash`, `smallvec` | Backed by std's `HashMap` / `HashSet` / `Vec` |
 | `react` | `jsx!` and hooks; see below |
 

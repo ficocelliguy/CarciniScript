@@ -1211,6 +1211,11 @@ impl Checker<'_> {
                             self.vec_slot_fields
                                 .insert((variant_name.to_string(), name.clone()), s);
                         }
+                        // `m: HashMap<u8, &'a mut i32>`: a map of slots.
+                        if f.ty().is_some_and(|t| self.written_map_slots(&t)) {
+                            self.map_slot_fields
+                                .insert((variant_name.to_string(), name.clone()));
+                        }
                         if let Some(t) = f.ty()
                             && super::is_ptr_type(&t)
                         {
@@ -1281,6 +1286,11 @@ impl Checker<'_> {
                         {
                             self.vec_slot_fields
                                 .insert((variant_name.to_string(), i.to_string()), s);
+                        }
+                        // `m: HashMap<u8, &'a mut i32>`: a map of slots.
+                        if f.ty().is_some_and(|t| self.written_map_slots(&t)) {
+                            self.map_slot_fields
+                                .insert((variant_name.to_string(), i.to_string()));
                         }
                         Field {
                             name: i.to_string(),
@@ -4080,7 +4090,17 @@ impl Checker<'_> {
                 }
                 _ => continue,
             };
-            let Some(name) = name else { continue };
+            // (`const _: () = assert!(..);`, static_assertions' shape: checked and evaluated,
+            // never named.)
+            let Some(name) = name else {
+                if let ast::Item::Const(k) = &item
+                    && k.underscore_token().is_some()
+                {
+                    let ty = k.ty().map(|t| self.lower_type(&t)).unwrap_or(Ty::Unknown);
+                    bodies.push((body, ty));
+                }
+                continue;
+            };
             let ty = match ty {
                 Some(t) => {
                     let lowered = self.lower_type(&t);
@@ -4107,6 +4127,57 @@ impl Checker<'_> {
             self.in_async = false;
             self.check(&e, &ty);
             self.resolve_collects();
+            self.const_asserts(&e);
+        }
+    }
+
+    /// rustc evaluates every `const` item: an `assert!` in one (`const _: () = assert!(N > 2);`,
+    /// or a block of them) whose condition is a constant `false` is
+    /// a compile error. Closures and nested items in the body aren't evaluated.
+    fn const_asserts(&mut self, body: &ast::Expr) {
+        let mut calls = Vec::new();
+        let mut stack = vec![body.syntax().clone()];
+        while let Some(n) = stack.pop() {
+            if let Some(mc) = ast::MacroCall::cast(n.clone()) {
+                calls.push(mc);
+                continue;
+            }
+            if ast::ClosureExpr::can_cast(n.kind()) || ast::Item::can_cast(n.kind()) {
+                continue;
+            }
+            stack.extend(n.children());
+        }
+        for mc in calls {
+            let name = mc
+                .path()
+                .and_then(|p| p.segment())
+                .and_then(|s| s.name_ref())
+                .map(|n| n.text().to_string());
+            if name.as_deref() != Some("assert") {
+                continue;
+            }
+            let args = crate::macros::split_args(self.src, self.base, &mc);
+            let Some(cond) = args.first() else { continue };
+            let (Some(expr), _) = crate::macros::parse_arg(cond) else { continue };
+            if self.eval_const(&expr) != Some(crate::consteval::CVal::Bool(false)) {
+                continue;
+            }
+            let msg = args
+                .get(1)
+                .and_then(crate::macros::format_string)
+                .filter(|_| args.len() == 2)
+                .unwrap_or_else(|| {
+                    // (Without the parentheses a macro expansion marks an `expr` capture with.)
+                    let mut t = cond.text.trim();
+                    while let Some(s) = t.strip_prefix("(/*expr*/").and_then(|s| s.strip_suffix(')')) {
+                        t = s;
+                    }
+                    format!("assertion failed: {t}")
+                });
+            self.error(
+                mc.syntax(),
+                format!("evaluation panicked: {msg}"),
+            );
         }
     }
 

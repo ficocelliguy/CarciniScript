@@ -16,6 +16,7 @@ import {
   setNsBindings,
   setOverflowChecks,
   setStrictBorrows,
+  setIterationGuards,
   hover,
   completions,
   signatureHelp,
@@ -1033,6 +1034,11 @@ function decodeMappings(mappings) {
 // --- diagnostics: programs rustc rejects, and the error each must produce (line:col prefix).
 // The `fn main` wrapper is added; bodies start on line 2.
 const rejected = [
+  ["a false `assert!` in a `const`", "}\nconst N: usize = 4;\nconst _: () = assert!(N > 5, \"too small\");\nfn f() {", "4:15 evaluation panicked: too small"],
+  ["a false `const_assert!`", "}\nuse static_assertions::const_assert;\nconst N: usize = 4;\nconst_assert!(N > 5);\nfn f() {", "5:1 evaluation panicked: assertion failed: N > 5"],
+  ["`assert_eq_size!` of different sizes", "}\nuse static_assertions::*;\nassert_eq_size!(u32, u64);\nfn f() {", "4:1 evaluation panicked: assertion failed: ::std::mem::size_of::<u32>() == ::std::mem::size_of::<u64>()"],
+  ["`assert_impl_all!` of a missing trait", "}\n#[macro_use] extern crate static_assertions;\nstruct S;\nassert_impl_all!(S: Clone);\nfn f() {", "5:1 the trait bound `S: Clone` is not satisfied"],
+  ["`assert_fields!` of a missing field", "}\nuse static_assertions::assert_fields;\nstruct S { n: u8 }\nassert_fields!(S: m);\nfn f() {", "5:19 no field `m` on type `S`"],
   ["assign to immutable", "let x = 1;\n    x = 2;", "3:5 cannot assign twice to immutable variable `x`"],
   ["one trait for one tuple type twice", "}\ntrait K { fn k(&self) -> u8; }\nimpl K for (u8, u8) { fn k(&self) -> u8 { 1 } }\nimpl K for (u8, u8) { fn k(&self) -> u8 { 2 } }\nfn g() {", "5:6 conflicting implementations of trait `K` for type `(u8, u8)`"],
   ["one trait for a generic tuple and a concrete one", "}\ntrait K { fn k(&self) -> u8; }\nimpl<A, B> K for (A, B) { fn k(&self) -> u8 { 1 } }\nimpl K for (u8, String) { fn k(&self) -> u8 { 2 } }\nfn g() {", "5:6 conflicting implementations of trait `K` for type `(u8, String)`"],
@@ -2137,6 +2143,39 @@ if (wanted("rendered ptr_layout_errors")) {
   ) {
     pass("lax borrows: a conflict is a warning");
   } else fail("lax borrows: a conflict is a warning", JSON.stringify(out.diagnostics));
+}
+// `setIterationGuards(true)` with lax borrows: a push inside a loop over the Vec panics; loops that
+// leave the length alone (also by index, over a map or a set) run as before.
+{
+  setStrictBorrows(false);
+  setIterationGuards(true);
+  const src = (body) =>
+    `use std::collections::{HashMap, HashSet};\nfn main() {\n    let mut v = vec![1, 2, 3];\n    let mut m: HashMap<i32, i32> = HashMap::new();\n    m.insert(1, 2);\n    let mut s: HashSet<i32> = HashSet::new();\n    s.insert(5);\n${body}\n    println!("{:?} {:?} {:?}", v, m, s);\n}\n`;
+  const cases = [
+    ["a push in a loop over the Vec", "    for x in &v { if *x == 2 { v.push(9); } }", "x.rs:8:5"],
+    ["an insert in a loop over the map", "    for (k, _) in &m { m.insert(k + 1, 0); }", "x.rs:8:5"],
+    ["an insert in a loop over the set", "    for x in &s { s.insert(x + 1); }", "x.rs:8:5"],
+    ["a pop in an index loop", "    for x in v.iter_mut() { *x += 1; v.pop(); }", "x.rs:8:5"],
+    ["loops that change nothing", "    for x in v.iter_mut() { *x += 1; }\n    for (_, x) in m.iter_mut() { *x += 1; }\n    let mut n = 0;\n    for x in &s { n += x; }\n    for x in &v { n += x; }\n    v.push(n);", null],
+  ];
+  const outs = cases.map(([, body]) => compile(src(body), "x.rs"));
+  setIterationGuards(false);
+  setStrictBorrows(true);
+  for (let k = 0; k < cases.length; k++) {
+    const [what, , loc] = cases[k];
+    const name = `iteration guards: ${what}`;
+    const out = outs[k];
+    if (out.code === null) {
+      fail(name, JSON.stringify(out.diagnostics));
+      continue;
+    }
+    const jsPath = path.join(outDir, `guards-${k}.mjs`);
+    fs.writeFileSync(jsPath, out.code);
+    const r = await runJs(jsPath);
+    const want = loc ? `panicked at ${loc}:\ncollection changed while a loop` : null;
+    if (want ? r.panic?.includes(want) : r.panic === null && r.code === 0) pass(name);
+    else fail(name, JSON.stringify(r));
+  }
 }
 const quiet = [
   ["loop that awaits", "pub async fn main(ns: NS) {\n    loop {\n        ns.sleep(10.0).await;\n    }\n}\n"],

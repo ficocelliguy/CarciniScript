@@ -12,6 +12,7 @@ const {
   setNsBindings,
   setOverflowChecks,
   setStrictBorrows,
+  setIterationGuards,
   setTestCodeChecks,
   version,
 } = require("./pkg-node/carciniscript.js");
@@ -36,6 +37,7 @@ exports.rename = (source, filename, line, column, newName, resolve, others = [])
 exports.setNsBindings = (text) => JSON.parse(setNsBindings(text));
 exports.setOverflowChecks = (on) => setOverflowChecks(on);
 exports.setStrictBorrows = (on) => setStrictBorrows(on);
+exports.setIterationGuards = (on) => setIterationGuards(on);
 exports.setTestCodeChecks = (on) => setTestCodeChecks(on);
 exports.formatDiagnostics = (source, filename, diagnostics) =>
   formatDiagnosticsJson(source, filename, JSON.stringify(diagnostics));

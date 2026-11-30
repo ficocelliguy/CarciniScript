@@ -234,6 +234,13 @@ export function setOverflowChecks(on: boolean): void;
 export function setStrictBorrows(on: boolean): void;
 
 /**
+ * Iteration guards for the compiles that follow: a `for` loop over a Vec, set or map panics when the
+ * collection changes length while the loop runs (a borrow conflict rustc rejects, which can run when
+ * `setStrictBorrows(false)` makes conflicts warnings), instead of carrying on. Off by default.
+ */
+export function setIterationGuards(on: boolean): void;
+
+/**
  * Errors in test code (`#[test]` functions, `#[cfg(test)]` modules) come from a second, test build
  * of the file and are reported as warnings; `false` skips that build for the compiles that follow.
  */

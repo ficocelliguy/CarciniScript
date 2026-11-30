@@ -603,6 +603,12 @@ impl Codegen<'_> {
             (Ty::Map(..) | Ty::Set(_), "drain") => out(call("drain", vec![])),
             (Ty::Map(..), "keys" | "into_keys") => out(call("keys", vec![])),
             (Ty::Map(..), "values" | "into_values") => out(call("values", vec![])),
+            // A map of slots (`HashMap<u8, &mut i32>`): the values are slots already.
+            (Ty::Map(..), "values_mut" | "iter_mut")
+                if self.types.slot_map_iters.contains(&self.range_of(m.syntax())) =>
+            {
+                out(call(if method == "iter_mut" { "entries" } else { "values" }, vec![]))
+            }
             // Slots over numbers, strings and bools; over JS objects, the values themselves.
             (Ty::Map(..), "values_mut" | "iter_mut")
                 if self.types.slot_calls.contains(&self.range_of(m.syntax())) =>

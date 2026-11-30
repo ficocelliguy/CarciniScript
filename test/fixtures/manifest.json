@@ -54,6 +54,12 @@
     "panic": null
   },
   {
+    "file": "array_default_written.rs",
+    "stdout": "[0, 0, 0]\n[0.0, 0.0]\nS { a: [0, 0], b: [0, 0, 0] } 5\n[0, 0, 0]\n[false, false]\n([0, 0], \"\")\n[0, 0] \n[[0, 0], [0, 0]]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "array_from_fn.rs",
     "stdout": "[0, 1, 4, 9, 16]\n[1, 2, 3]\n[\"s0\", \"s1\"]\n[[0, 1], [2, 3]]\n",
     "exitCode": 0,
@@ -152,6 +158,12 @@
   {
     "file": "assoc_type_iterator_bound.rs",
     "stdout": "12 Some(1) 3 [1, 2, 3]\n12 None 4 [0, 1, 2, 3]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "assoc_type_self.rs",
+    "stdout": "[K(5), K(5), K(5)] 3 [K(5), K(6)]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -300,6 +312,18 @@
     "panic": null
   },
   {
+    "file": "bufread_slice_impl.rs",
+    "stdout": "\"ab\\n\" 3\n\"cd\" 5\n\"xy\\n\" [122, 10, 10, 119] 7\n[122, 10] [10, 119]\n[\"w\"]\n[\"1\", \"2\", \"3\"]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "byte_ascii_case.rs",
+    "stdout": "[65, 66, 67, 45, 49] [97, 98, 99, 45, 49]\n[88, 89] [89]\nHelLO\n[81, 82]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "byte_readers.rs",
     "stdout": "3\n4\n4\n[104, 105, 10, 33]\n3\nalpha beta\nOk([120, 121])\ntrue\n[\"alpha\", \"beta\", \"gamma\"]\n6\n[alpha beta]\n[gamma]\n\"hi\\n\"\n",
     "exitCode": 0,
@@ -384,8 +408,20 @@
     "panic": null
   },
   {
+    "file": "char_range_values.rs",
+    "stdout": "'a'..'d'\n'a'..='c' true\nfalse true\n['a', 'b', 'c'] \"cba\"\nabc\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "char_slice_patterns.rs",
     "stdout": "[hello, world]\n[hello, world]\n[hello, world]\n[hello, world,, ]\n[ ,hello, worl]\n[\"a\", \"b\", \"c\", \"d\"]\n[\"a\", \"b\", \"c\"]\nSome(1) None\na b c\na+b+c\ntrue false\ntrue\nSome((\"k\", \"v=w\"))\n[\"c\", \"b\", \"a\"]\ntrue true false\ntrue false\ntrue false\ntrue true false\ntrue true\n[\"a\", \"b\", \"\", \"c\"]\n5\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "chunks_into_remainder.rs",
+    "stdout": "[0, 2, 0, 4, 9]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -534,6 +570,12 @@
     "panic": null
   },
   {
+    "file": "const_struct_builders.rs",
+    "stdout": "6 15 10 9 7\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "consts.rs",
     "stdout": "0.25 64 n00dles hello\n[21, 22, 80] 3 (7, 'z')\nPoint { x: 5, y: 0 } Point { x: 0, y: 0 } false\n0 zero\n16 base\n64 limit\n3 other\n250\n123\n",
     "exitCode": 0,
@@ -627,6 +669,12 @@
     "file": "crate_anyhow.rs",
     "stdout": "a -> 8080\nb failed: reading b\nreading b\n\nCaused by:\n    0: port \"nope\" isn't a number\n    1: invalid digit found in string\n  0: reading b\n  1: port \"nope\" isn't a number\n  2: invalid digit found in string\n  root: invalid digit found in string\nc failed: reading c\nreading c\n\nCaused by:\n    port 70000 out of range\n  0: reading c\n  1: port 70000 out of range\n  root: port 70000 out of range\nd failed: reading d\nreading d\n\nCaused by:\n    port must be positive, got 0\n  0: reading d\n  1: port must be positive, got 0\n  root: port must be positive, got 0\ne failed: missing key\nmissing key\n  0: missing key\n  root: missing key\nSome(1)\ny not found / y not found\nCondition failed: `n % 2 == 0 && n > 0`\nouter\nz not found\ntop\n\nCaused by:\n    0: mid\n    1: deep\n",
     "exitCode": 1,
+    "panic": null
+  },
+  {
+    "file": "crate_base64.rs",
+    "stdout": "\"\"    \n\"f\" Zg== Zg Zg== Zg\n\"fo\" Zm8= Zm8 Zm8= Zm8\n\"foo\" Zm9v Zm9v Zm9v Zm9v\n\"foob\" Zm9vYg== Zm9vYg Zm9vYg== Zm9vYg\n\"fooba\" Zm9vYmE= Zm9vYmE Zm9vYmE= Zm9vYmE\n\"foobar\" Zm9vYmFy Zm9vYmFy Zm9vYmFy Zm9vYmFy\n\"ÿþ>?\" w7/Dvj4/ w7/Dvj4/ w7_Dvj4_ w7_Dvj4_\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==\ntrue\n\"Zm9vYmFy\": Ok(\"foobar\") | Ok(\"foobar\") | Ok(\"foobar\")\n\"Zm9vYg==\": Ok(\"foob\") | Err(InvalidPadding / Invalid padding) | Ok(\"foob\")\n\"Zm9vYg\": Err(InvalidPadding / Invalid padding) | Ok(\"foob\") | Err(InvalidPadding / Invalid padding)\n\"Zm9vYh==\": Err(InvalidLastSymbol(5, 104) / Invalid last symbol 104, offset 5.) | Err(InvalidPadding / Invalid padding) | Err(InvalidLastSymbol(5, 104) / Invalid last symbol 104, offset 5.)\n\"Zm9v\\n\": Err(InvalidByte(4, 10) / Invalid symbol 10, offset 4.) | Err(InvalidByte(4, 10) / Invalid symbol 10, offset 4.) | Err(InvalidByte(4, 10) / Invalid symbol 10, offset 4.)\n\"Z\": Err(InvalidLength(1) / Invalid input length: 1) | Err(InvalidLength(1) / Invalid input length: 1) | Err(InvalidLength(1) / Invalid input length: 1)\n\"Zm9=\": Err(InvalidLastSymbol(2, 57) / Invalid last symbol 57, offset 2.) | Err(InvalidPadding / Invalid padding) | Err(InvalidLastSymbol(2, 57) / Invalid last symbol 57, offset 2.)\n\"Zm=v\": Err(InvalidByte(2, 61) / Invalid symbol 61, offset 2.) | Err(InvalidByte(2, 61) / Invalid symbol 61, offset 2.) | Err(InvalidByte(2, 61) / Invalid symbol 61, offset 2.)\n\"=m9v\": Err(InvalidByte(0, 61) / Invalid symbol 61, offset 0.) | Err(InvalidByte(0, 61) / Invalid symbol 61, offset 0.) | Err(InvalidByte(0, 61) / Invalid symbol 61, offset 0.)\n\"Zm9vY===\": Err(InvalidByte(5, 61) / Invalid symbol 61, offset 5.) | Err(InvalidByte(5, 61) / Invalid symbol 61, offset 5.) | Err(InvalidByte(5, 61) / Invalid symbol 61, offset 5.)\n\"Zm!v\": Err(InvalidByte(2, 33) / Invalid symbol 33, offset 2.) | Err(InvalidByte(2, 33) / Invalid symbol 33, offset 2.) | Err(InvalidByte(2, 33) / Invalid symbol 33, offset 2.)\n\"Zm9vYg=\": Err(InvalidPadding / Invalid padding) | Err(InvalidPadding / Invalid padding) | Err(InvalidPadding / Invalid padding)\n\"Zm-_\": Err(InvalidByte(2, 45) / Invalid symbol 45, offset 2.) | Err(InvalidByte(2, 45) / Invalid symbol 45, offset 2.) | Ok(\"fo�\")\n\"Zm+/\": Ok(\"fo�\") | Ok(\"fo�\") | Err(InvalidByte(2, 43) / Invalid symbol 43, offset 2.)\nx=aGk= [1, 104, 105]\nInvalid padding\n",
+    "exitCode": 0,
     "panic": null
   },
   {
@@ -996,6 +1044,12 @@
     "panic": null
   },
   {
+    "file": "enumerate_own_into_iter_mut.rs",
+    "stdout": "[1, 3, 5]\n[P { x: 10, name: \"a0\" }, P { x: 22, name: \"b1\" }]\n[\"x\", \"y1\"]\n(0, 1)\n(1, 3)\n[1, 3] [\"a!\", \"b!\"]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "enums.rs",
     "stdout": "Circle(1.0) 3 true\nRect { w: 2.0, h: 3.0 } 6 false\nEmpty 0 false\nRect { w: 4.0, h: 6.0 } true\n27\nw 4\n5 11 Low\ntrue Some(High)\nEast 1 true\nsay hi\nwait 5\nwait 1 for coffee\n(-5, 3)\nMove { dir: North, steps: 3 }\n[(North, 2), (East, 1), (West, 1)]\nwest\nNorth\nSouth\nSome(High) None\n",
     "exitCode": 0,
@@ -1062,8 +1116,20 @@
     "panic": null
   },
   {
+    "file": "fmt_debug_width_per_leaf.rs",
+    "stdout": "P { x:        1, name: \"ab\" }\nWr { v: [    1,     2], o: Some(  1.5), s: \"q\" }\n[\"hi\"]\n['c']\n[  true]\n[    ()]\n[[  true,  false]]\n[Some(  ())]\n[A]\n[[A, B(   3)]]\n[C { s: \"x\", c: 'y' }]\n[[+1, -2]]\n[[ +1.0,  -2.5]]\n[[-0001, 00002]]\n[(   1   , \"a\")]\n[U(()  )]\n[{  1:   2}]\n[[  1.00,   2.56]]\n[   1..   3]\n[[\n       1,\n       2,\n]]\n[[   NaN,    inf,   -inf,   1e20]]\n[[Some(***1), None]]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "fmt_error_type.rs",
     "stdout": "Ok(()) Err(Error) n=1n=12\nErr(Error) Err(Error(0)) Ok(4)\nan error occurred when formatting an argument Error\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "fmt_radix_traits.rs",
+    "stdout": "26 1A 1a 32 11010\n[      1A] [0x001a] [32    ]\n300 12C 12c 454 100101100\n[     12C] [0x012c] [454   ]\nFlags(0xbeef) BEEF flags:beef 137357 1011111011101111\n[    BEEF] [flags:beef] [137357]\nFF 0x000000FF 101\n1.2345e3 m 3.21e-3 m\nFF 0x80\na:none b:left c:right d:center\n",
     "exitCode": 0,
     "panic": null
   },
@@ -1100,6 +1166,12 @@
   {
     "file": "fn_ptr_impls.rs",
     "stdout": "2 4 2\nfnptr -> 2\n4\n60 80\n9\n20\n8\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "for_mut_ref_iter.rs",
+    "stdout": "[0, 2, 0, 4, 5]\n1\nSome(2)\n",
     "exitCode": 0,
     "panic": null
   },
@@ -1398,6 +1470,18 @@
     "panic": null
   },
   {
+    "file": "if_let_else_mut_ref.rs",
+    "stdout": "2\n2 0\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "iflet_mut_number_slot.rs",
+    "stdout": "Some(5)\nSome(8)\nSome(5)\nSome(6)\nSome(7)\nSome(2)\n11 12\nSome(12) Some(\"xx\")\nSome(6)\nNone\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "impl_arg_class.rs",
     "stdout": "1\n7\n1 u8 5\n7 S\n7 S\n",
     "exitCode": 0,
@@ -1626,6 +1710,18 @@
     "panic": null
   },
   {
+    "file": "into_arg_cast.rs",
+    "stdout": "18\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "into_iter_mut_ref_prims.rs",
+    "stdout": "[2, 3]\n[4, 6]\n[\"a!\", \"b!\"]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "into_iter_param_bounds.rs",
     "stdout": "Some(1) Some(2)\n[7]\n9 Right([4, 5])\n2\n[9, 8]\n[4, 3]\n913\n603\n3\n[4, 6]\n[1, 2, 3] [1, 2, 3]\n[9]\n0 6 0 5\n",
     "exitCode": 0,
@@ -1712,6 +1808,12 @@
   {
     "file": "iter_mut_element.rs",
     "stdout": "Some(\"b\") Some(\"a\") None\n[Slot { host: \"a\", free: 5.5 }, Slot { host: \"b\", free: 1.0 }, Slot { host: \"c!\", free: 16.0 }]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "iter_mut_into_slice.rs",
+    "stdout": "[102, 3, 4] 3\n[11, 102, 3, 4, 6]\n[\"a\", \"b!\"]\n[P(1), P(7), P(3)]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -1914,6 +2016,12 @@
     "panic": null
   },
   {
+    "file": "macro_path_same_name.rs",
+    "stdout": "1 1 A\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "macro_recursion_limit.rs",
     "stdout": "count 150\nshown 2\nshown 3\nvalue 12\narrow home\ncomma 7\nplus 7\ntype u64\n[5, 4, 3, 2, 1]\n3\n",
     "exitCode": 0,
@@ -1982,6 +2090,12 @@
   {
     "file": "map_impl_param_calls.rs",
     "stdout": "Vec<u8> of 2\nString / Map<String, u8> / 1\nu8: 1\n[Vec<u8> of 2] [String / Map<String, u8> / 1] [u8: 1]\n[u8=4]\nVec<u8>! Cell<u8>! u8!\nMap<u8, String>!\n[7, 8] Some(9) [None, Some(5), Some(6)]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "map_of_mut_refs.rs",
+    "stdout": "[10, 20, 30]\n106\n106\n106 106\n{\"a\": 2, \"b\": 3}\n5\na 2\nb 3\nv 2\nv 3\nmax 6\n{\"a\": 10} 1\n1004 5 10\n[-5, -6]\n2 hi!\nReg { m: {1: 7} }\n7\n7\n0\n{1: 5}\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2058,6 +2172,12 @@
     "panic": null
   },
   {
+    "file": "mut_none_arg.rs",
+    "stdout": "2 0\n4 10\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "mut_place_writeback.rs",
     "stdout": "9\n9 109\nOk(117) Err(ParseIntError { kind: InvalidDigit }) 118\n6\n359 120\n45 [4, 3, 3] 20 [12, 9, 9]\n0 91\n0 91\n(true, false) Some(4)\n[8, 2, 3] [7, 1] 2 1\n12 2 1\nk 3\n8\n16 16 15\n33 33\n",
     "exitCode": 0,
@@ -2070,6 +2190,12 @@
     "panic": null
   },
   {
+    "file": "mut_ref_bindings_no_mut.rs",
+    "stdout": "[P { n: 11 }, P { n: 12 }]\n3 11 [P { n: 1 }, P { n: 0 }, P { n: 2 }] [P { n: 2 }, P { n: 1 }]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "mut_ref_enum_record_field.rs",
     "stdout": "B { n: 6 }\n6\n4\n",
     "exitCode": 0,
@@ -2078,6 +2204,12 @@
   {
     "file": "mut_ref_some_bindings.rs",
     "stdout": "3\nst\n31 st! None\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "mut_ref_swap_replace.rs",
+    "stdout": "2 1\n1 2\n[2, 1]\nb a\n1\n50\n[2, 11, 3]\n2 1\nn Some(4) None [1] S { name: \"\", v: [], o: Some(9) }\nS { name: \"\", v: [], o: None } S { name: \"\", v: [], o: Some(9) }\n\"q\" \"\"\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2102,6 +2234,12 @@
   {
     "file": "mutex_guard_patterns.rs",
     "stdout": "60\nabcd\n[1, 2]\nname\n25 6\ntrue\n6\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "needs_drop_generic.rs",
+    "stdout": "dropped one by one 0\nfalse true\ntrue\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2574,6 +2712,12 @@
     "panic": null
   },
   {
+    "file": "qualified_build_hasher.rs",
+    "stdout": "true\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "qualified_calls.rs",
     "stdout": "captain 7 up 7\npilot wizard\nup 7\nhello cat HELLO\ncat [\"hello cat\", \"hello cat\"]\n",
     "exitCode": 0,
@@ -2682,6 +2826,18 @@
     "panic": null
   },
   {
+    "file": "range_default_take.rs",
+    "stdout": "2..5 0..0 3\n0..0 true\nT { r: 0..0, name: \"\" } x\n3.. ..4 1..4 [1, 2, 3]\n6\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "range_from_user_impl.rs",
+    "stdout": "1..3 1..3 0..2\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "range_into_from.rs",
     "stdout": "ValueRange { lo: 1, hi: 3 } ValueRange { lo: 2, hi: 5 } ValueRange { lo: 0, hi: 1 }\n5\n",
     "exitCode": 0,
@@ -2730,8 +2886,20 @@
     "panic": null
   },
   {
+    "file": "reader_mut_ref_generic.rs",
+    "stdout": "ab\n9\nxy\n6\n[1, 2] [3, 4] 4\nP { n: 1 } P { n: 5 }\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "rebind_mut_ref.rs",
     "stdout": "[0, 1, 7] [5, 7]\n[10, 0] [11, 0] [12, 0]\nSome([1, 3]) None [3]\nSome(5) [0, 1, 7, 9, 8] Some(3) None hi!\n[\">a\", \"b++\"]\n[42, 3, 2]\n[\"x!\", \"y!\"] [65, 66, 67]\n[1, 2, 2, 3, 3, 4]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "reborrow_cell_local.rs",
+    "stdout": "xy\n15\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2756,6 +2924,12 @@
   {
     "file": "ref_mut_blanket_impls.rs",
     "stdout": "1 2\nshared unique\nshared 1\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "ref_mut_generic_option.rs",
+    "stdout": "Some(2)\nSome(\"ab\")\nSome(P { x: 7 })\nNone\nSome(5.0)\nSome([1, 2])\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2862,8 +3036,20 @@
     "panic": null
   },
   {
+    "file": "serde_skip_alias_deny.rs",
+    "stdout": "{\"o\":null}\n{\n  \"v\": [\n    1\n  ],\n  \"s\": \"x\",\n  \"m\": {\n    \"k\": 1\n  },\n  \"n\": 2,\n  \"b\": true,\n  \"i\": {\n    \"v\": [\n      1\n    ]\n  },\n  \"j\": {\n    \"v\": [\n      2\n    ]\n  }\n}\n{\"t\":\"A\",\"y\":1}\n{\"t\":\"A\",\"x\":2,\"y\":1}\nS { v: [], s: \"\", m: {}, n: 0, b: false, o: None, i: Inner { v: [] }, j: Inner { v: [] } }\n{\"y\":1}\nErr(Error(\"unknown field `z`, expected one of `x`, `y`, `yy`, `yyy`\", line: 1, column: 11))\nErr(Error(\"unknown field `zz`, expected one of `x`, `y`, `yy`, `yyy`\", line: 2, column: 6))\nErr(Error(\"unknown field `q`, expected `a`\", line: 1, column: 4))\nErr(Error(\"unknown field `q`, expected one of `a`, `b`, `c`\", line: 1, column: 4))\nErr(Error(\"unknown field `q`, there are no fields\", line: 1, column: 4))\nErr(Error(\"duplicate field `y`\", line: 1, column: 11))\nOk(A { x: None, y: 7 })\nOk(Lenient { v: 1 })\nErr(Error(\"unknown field `b`, expected `a`\", line: 1, column: 15))\nOk(W(3))\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "serde_tagged.rs",
     "stdout": "{\"type\":\"Ping\"} -> Ping true\n{\"type\":\"Hack\",\"target\":\"n00dles\",\"threads\":12} -> Hack { target: \"n00dles\", threads: 12 } true\n{\"type\":\"grow\",\"host\":\"joesguns\",\"threads\":3} -> Grow(Target { host: \"joesguns\", threads: 3 }) true\n{\"type\":\"Report\",\"totalMoney\":1500000.0,\"servers\":[\"a\",\"b\"]} -> Report { total_money: 1500000.0, servers: [\"a\", \"b\"] } true\n[\n  {\n    \"type\": \"Ping\"\n  },\n  {\n    \"type\": \"Hack\",\n    \"target\": \"n00dles\",\n    \"threads\": 12\n  },\n  {\n    \"type\": \"grow\",\n    \"host\": \"joesguns\",\n    \"threads\": 3\n  },\n  {\n    \"type\": \"Report\",\n    \"totalMoney\": 1500000.0,\n    \"servers\": [\n      \"a\",\n      \"b\"\n    ]\n  }\n]\n{\"kind\":\"started\"} -> Started true\n{\"kind\":\"scanned\",\"data\":[\"home\",\"n00dles\"]} -> Scanned([\"home\", \"n00dles\"]) true\n{\"kind\":\"money\",\"data\":[10.0,2.5]} -> Money(10.0, 2.5) true\n{\"kind\":\"done\",\"data\":{\"ok\":true}} -> Done { ok: true } true\n[\n  {\n    \"kind\": \"started\"\n  },\n  {\n    \"kind\": \"scanned\",\n    \"data\": [\n      \"home\",\n      \"n00dles\"\n    ]\n  },\n  {\n    \"kind\": \"money\",\n    \"data\": [\n      10.0,\n      2.5\n    ]\n  },\n  {\n    \"kind\": \"done\",\n    \"data\": {\n      \"ok\": true\n    }\n  }\n]\n{\"type\":\"Config\",\"name\":\"x\",\"retries\":3} -> Config { name: \"x\", retries: 3 } true\n{\"id\":7,\"host\":\"home\",\"threads\":1,\"delay\":250,\"port\":1} -> Envelope { id: 7, target: Target { host: \"home\", threads: 1 }, extra: {\"delay\": 250, \"port\": 1} } true\n{\"seq\":1,\"type\":\"Ping\"} -> Tagged { seq: 1, message: Ping, retry: None } true\n{\"seq\":2,\"type\":\"Hack\",\"target\":\"n00dles\",\"threads\":2,\"after\":500,\"max\":9} -> Tagged { seq: 2, message: Hack { target: \"n00dles\", threads: 2 }, retry: Some(Retry { after: 500, max: 9 }) } true\n{\n  \"seq\": 3,\n  \"type\": \"grow\",\n  \"host\": \"j\",\n  \"threads\": 1\n}\nOk(Hack { target: \"foodnstuff\", threads: 4 })\nOk(Ping)\nErr(\"invalid type: string \\\"2\\\", expected u32\")\nErr(\"missing field `threads`\")\nErr(\"missing field `threads`\")\nErr(\"missing field `type` at line 1 column 13\")\nErr(\"unknown variant `Nuke`, expected one of `Ping`, `Hack`, `grow`, `Report` at line 1 column 14\")\nErr(\"invalid type: integer `5`, expected variant identifier at line 1 column 9\")\nErr(\"invalid type: string \\\"Ping\\\", expected internally tagged enum Message at line 1 column 6\")\nErr(\"invalid type: integer `1`, expected variant identifier at line 1 column 2\")\nOk(Scanned([\"a\"]))\nOk(Started)\nOk(Started)\nErr(\"invalid type: integer `1`, expected unit variant Event::Started at line 1 column 26\")\nErr(\"missing field `data` at line 1 column 15\")\nErr(\"invalid length 1, expected tuple variant Event::Money with 2 elements at line 1 column 28\")\nOk(Done { ok: false })\nErr(\"missing field `kind` at line 1 column 21\")\nErr(\"unknown variant `finished`, expected one of `started`, `scanned`, `money`, `done` at line 1 column 18\")\nErr(\"invalid type: integer `7`, expected adjacently tagged enum Event at line 1 column 1\")\nOk(Envelope { id: 1, target: Target { host: \"h\", threads: 2 }, extra: {\"a\": 1, \"b\": 2} })\nErr(\"missing field `threads` at line 1 column 25\")\nErr(\"missing field `id` at line 1 column 24\")\nOk(Tagged { seq: 1, message: Ping, retry: None })\nOk(Tagged { seq: 1, message: Hack { target: \"t\", threads: 1 }, retry: Some(Retry { after: 5, max: 1 }) })\nOk(Tagged { seq: 1, message: Hack { target: \"t\", threads: 1 }, retry: None })\nOk(Tagged { seq: 1, message: Ping, retry: None })\nErr(\"missing field `type` at line 1 column 9\")\nErr(\"missing field `target` at line 1 column 23\")\nOk(Config { name: \"n\", retries: 1 })\nOk(Config { name: \"n\", retries: 1 })\nOk(Config { name: \"n\", retries: 1 })\nErr(\"invalid length 1, expected tuple variant Plain::Money with 2 elements at line 1 column 14\")\nErr(\"invalid type: integer `1`, expected unit at line 1 column 9\")\nErr(\"invalid type: string \\\"x\\\", expected u8 at line 1 column 17\")\nErr(\"missing field `a` at line 1 column 11\")\nErr(\"trailing characters at line 1 column 19\")\nOk(Unit)\n{\"target\":\"t\",\"threads\":1,\"type\":\"Hack\"} Hack { target: \"t\", threads: 1 }\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "serde_transparent_from_into.rs",
+    "stdout": "{\"name\":\"a\",\"dist\":2.5,\"tags\":[\"x\",\"y\"]}\nTrip { name: \"a\", dist: Meters(2.5), tags: Tags { items: [\"x\", \"y\"] } }\nMeters(7.0) 7.0\ninvalid type: string \"x\", expected f64 at line 1 column 3\n[1,9]\n[Wrapped { level: Low }, Wrapped { level: High }, Wrapped { level: Low }]\nPort(8080) \":8080\"\nport 70000 out of range\nport 0 out of range at line 1 column 7\nport 0 out of range at line 1 column 4\nport 0 out of range at line 1 column 7\nport 99999 out of range at line 2 column 12\n{\"p\":\":5\",\"q\":\":6\"}\nCooked { high: true } {\"high\":true}\n",
     "exitCode": 0,
     "panic": null
   },
@@ -2912,6 +3098,12 @@
   {
     "file": "size_of_val.rs",
     "stdout": "20\n500\n24\n12\n12\n8\n24\nPoint occupies 16 bytes on the stack\nRectangle occupies 32 bytes on the stack\nBoxed point occupies 8 bytes on the stack\nBoxed rectangle occupies 8 bytes on the stack\nBoxed box occupies 8 bytes on the stack\nUnboxed point occupies 16 bytes on the stack\n8 4\n0 1\n16 12\n16 16\n4\n2\n16\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "slice_from_mut_cells.rs",
+    "stdout": "16\nab\n[1, 9] Some(4)\ntrue\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3072,6 +3264,12 @@
     "panic": null
   },
   {
+    "file": "slot_tuple_item_push.rs",
+    "stdout": "1\n[(0, 1), (1, 12), (2, 26)]\n[1, 12, 26]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "slot_tuple_item_pushed.rs",
     "stdout": "1 1\n[1, 70, 3]\n",
     "exitCode": 0,
@@ -3162,6 +3360,12 @@
     "panic": null
   },
   {
+    "file": "static_assertions.rs",
+    "stdout": "P { x: 1, y: 2 } 3\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "std_array_patterns.rs",
     "stdout": "52 18\n1 2 3 4\n1 2\n3 4\n3\n7\n1 2 3\n4 5 6\n14 16\n",
     "exitCode": 0,
@@ -3182,6 +3386,24 @@
   {
     "file": "std_collections.rs",
     "stdout": "[0, 1, 2, 3] len=4 front=Some(0) back=Some(3)\nSome(0) Some(3) 2\n[9, 2] remove=Some(1) remove_oob=None\n[9, 2, 7] [] contains9=true sum=18\n[2, 7, 9] [4, 14, 18] eq=true\nNone None true\n[9, 6, 5, 4, 1, 3, 2, 1] peek=Some(9) len=8\nafter 3 pops: [4, 2, 3, 1, 1]\n[9, 6, 5, 4, 3, 2, 1, 1]\n[9, 5, 8, 1, 3, 2]\n[9, 6, 8, 5, 3, 2, 7, 1, 4]\n[13, 11, 12, 5, 9, 10, 7, 1, 4, 3, 6, 2, 8] []\n[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]\n[\"apple\", \"fig\", \"pear\"]\n{\"amy\": 16, \"kim\": 5, \"zed\": 3}\nSome((\"amy\", 16)) Some((\"zed\", 3)) 5\n[\"amy\", \"bob\", \"kim\"] [16, 1, 5]\namy=16 bob=1 kim=5 \nSome((\"amy\", 16)) {\"bob\": 1, \"kim\": 5}\n{1: 1, 2: 4, 3: 9, 4: 16} true\n{1: 'a', 2: 'b', 3: 'c'} Some('b')\n{1, 3, 4, 5, 9} first=Some(1) last=Some(9)\n[0, 1, 3, 4, 5, 9, 10]\n[3, 4]\n[1, 5, 9]\nSome(9) Some(1) {3, 4, 5}\n{'a', 'b', 'n'} abn\nInventory { counts: {\"ore\": 2}, tags: {'a', 'z'}, queue: [1] }\n[\"home\", \"n00dles\", \"foodnstuff\", \"sigma\", \"zer0\", \"max-hardware\", \"silver-helix\"]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "std_fn_paths_hash_epoch.rs",
+    "stdout": "true\na\\n\\x01\\\"\\'\\\\~\\x7f\\xff\ntrue\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "std_fn_paths_tryfrom.rs",
+    "stdout": "true\ntrue\nOk(30)\nOk(3)\n[1, 2]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "std_fn_paths_zip_from_mut.rs",
+    "stdout": "P { x: 3 }\n1 x\n2 y\n[(3, 'a'), (4, 'b')]\n6\n8\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3230,6 +3452,12 @@
   {
     "file": "std_iter_struct_types.rs",
     "stdout": "Some(\"a\")\n[\"a\", \"b\", \"c\"]\n[10, 20, 30]\n3\n[\"a\", \"b\", \"c\"]\n3 [1, 3, 5]\n[10, 20, 30] 0\n[1, 3, 5]\nSome(9)\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "std_iter_type_names.rs",
+    "stdout": "[1, 2] 3 [2, 4]\n[7, 8]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3378,6 +3606,12 @@
     "panic": null
   },
   {
+    "file": "strsim_metrics.rs",
+    "stdout": "\"kitten\" \"sitting\": lev 3 osa 3 dl 3 nlev 0.571429 ndl 0.571429 jaro 0.746032 jw 0.746032 dice 0.363636 ham Err(DifferentLengthArgs)\n\"\" \"\": lev 0 osa 0 dl 0 nlev 1.000000 ndl 1.000000 jaro 1.000000 jw 1.000000 dice 1.000000 ham Ok(0)\n\"\" \"abc\": lev 3 osa 3 dl 3 nlev 0.000000 ndl 0.000000 jaro 0.000000 jw 0.000000 dice 0.000000 ham Err(DifferentLengthArgs)\n\"ab\" \"bca\": lev 3 osa 3 dl 2 nlev 0.000000 ndl 0.333333 jaro 0.000000 jw 0.000000 dice 0.000000 ham Err(DifferentLengthArgs)\n\"cheeseburger\" \"cheese fries\": lev 4 osa 4 dl 4 nlev 0.666667 ndl 0.666667 jaro 0.777778 jw 0.866667 dice 0.476190 ham Ok(4)\n\"Friedrich Nietzsche\" \"Jean-Paul Sartre\": lev 16 osa 16 dl 16 nlev 0.157895 ndl 0.157895 jaro 0.391886 jw 0.391886 dice 0.000000 ham Err(DifferentLengthArgs)\n\"levenshtein\" \"löwenbräu\": lev 8 osa 8 dl 8 nlev 0.272727 ndl 0.272727 jaro 0.535354 jw 0.535354 dice 0.100000 ham Err(DifferentLengthArgs)\n\"feris\" \"ferris\": lev 1 osa 1 dl 1 nlev 0.833333 ndl 0.833333 jaro 0.944444 jw 0.961111 dice 0.888889 ham Err(DifferentLengthArgs)\n\"n00dles\" \"noodles\": lev 2 osa 2 dl 2 nlev 0.714286 ndl 0.714286 jaro 0.809524 jw 0.828571 dice 0.500000 ham Ok(2)\n\"joesguns\" \"joes-guns\": lev 1 osa 1 dl 1 nlev 0.888889 ndl 0.888889 jaro 0.962963 jw 0.977778 dice 0.800000 ham Err(DifferentLengthArgs)\n\"a b c\" \"abc\": lev 2 osa 2 dl 2 nlev 0.600000 ndl 0.600000 jaro 0.688889 jw 0.688889 dice 1.000000 ham Err(DifferentLengthArgs)\n3\n2\n0.555556 0.555556\nOk(1)\nDiffering length arguments provided / DifferentLengthArgs\nSome(\"n00dles\") Some(\"joesguns\")\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "structs.rs",
     "stdout": "Point { x: 3.0, y: 4.0 } Point { x: 0.0, y: 0.0 } 5\nPoint { x: 3.0, y: 4.0 } Point { x: 8.0, y: 3.0 }\nPoint { x: 3.0, y: 9.5 } Point { x: 9.5, y: 3.0 } true\nPoint { x: 0.0, y: 0.0 }\nVersion(1, 2, 3) true 11 Less\n[Version(1, 2, 0), Version(1, 2, 3), Version(1, 10, 0), Version(2, 0, 0)]\nSome(Version(2, 0, 0))\n1 0\nMarker true\n2 11 25 Point { x: 0.0, y: 0.0 }\nInventory { owner: \"ada\", items: [\"sword\", \"shield\"], gold: 25, origin: Point { x: 0.0, y: 0.0 } }\n[\"foodnstuff\", \"sigma\"]\n3\n[4, 16] [\"foodnstuff\", \"sigma\"]\nfoodnstuff\non the x axis at 2\non the y axis\non the diagonal\nsomewhere\n[Point { x: 11.0, y: -1.0 }, Point { x: 12.0, y: 2.0 }]\n",
     "exitCode": 0,
@@ -3420,6 +3654,18 @@
     "panic": null
   },
   {
+    "file": "tap_crate.rs",
+    "stdout": "sorted [1, 2, 3]\nsome 4\nwas none\nerr bad\n[1, 2, 3] 11 hi! P { x: 11 } 3 [1, 2] 7 3 true Ok(30) Some(4) None Some(2) Err(\"bad\") Ok(10) 9\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "to_owned_impl.rs",
+    "stdout": "NameBuf { s: \"AB\" }\nNode { v: 4 }\nhi [1, 2]\nx\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "trait_arg_consts.rs",
     "stdout": "1000 1000 1000.5\n1001\n1000.5\n1.5\n1000.5 1000 1000\n1\n1000.5 1000 1\n",
     "exitCode": 0,
@@ -3434,6 +3680,12 @@
   {
     "file": "trait_arg_params.rs",
     "stdout": "(1, 2, 0.0) (3, 4, \"\")\n[(1, 2, 0), (2, 3, 0)]\n[(1, 2, \"\")]\n[(1, 2, 7)]\n(4, \"\") (4, []) (30, false)\n[0.0, 0.0]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "trait_default_assoc_default.rs",
+    "stdout": "0 \"\" [0, 0, 0]\n0 \"\" [0, 0, 0]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3516,10 +3768,34 @@
     "panic": null
   },
   {
+    "file": "try_into_closure_param.rs",
+    "stdout": "true Some(2) true None false true\nfalse None false Some(3) true false\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "try_into_closure_types.rs",
+    "stdout": "true\nNone\n([2, 3], 1)\n[2, 3]\n[[1, 2], [2, 3]]\ntrue\n3\n18\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "try_into_len_fields_closures.rs",
+    "stdout": "[[1, 2, 3, 4], [5, 6, 7, 8]] 1\n0\n[true, true, false]\n0\nOk([[1, 2, 3, 4, 5], [6, 7, 8, 9, 10]])\ntrue\nOk([1, 2, 3, 4])\nErr(\"need 4 bytes, got 2\")\nOk([1, 2])\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "try_into_len_followed.rs",
     "stdout": "Ok(1)\ntrue\nSome([1, 2])\nNone\n[4, 5]\nSome(S { a: [7, 8] })\nNone\nOk(G { tag: 1, g: [1, 2, 3] })\nErr(\"bad\")\nG { tag: 2, g: [1, 2, 3, 4] }\ntrue\n9\n[1, 2]\ntrue\nNone\n",
     "exitCode": 101,
     "panic": "thread 'main' panicked at try_into_len_followed.rs:78:57:\ncalled `Result::unwrap()` on an `Err` value: TryFromSliceError(())"
+  },
+  {
+    "file": "try_into_pushed_len.rs",
+    "stdout": "[[1, 2]] []\n[[2, 3, 4]] {[1]} {0: [1, 2, 3, 4]}\ntrue false [[1, 2]]\n",
+    "exitCode": 0,
+    "panic": null
   },
   {
     "file": "try_into_struct_field_array.rs",
@@ -3542,6 +3818,12 @@
   {
     "file": "try_param_from.rs",
     "stdout": "Ok(3)\nErr(E3(\"<9>\"))\nOk(42) Err(Parse(\"invalid digit found in string\"))\nOk(\"1a\")\nErr(One(9))\nErr(Four('z'))\nOne(4) Four('q')\n[Ok(3), Err(E3(\"<5>\"))]\n[Ok(6), Err(One(9))]\nErr(One(7))\nOk([1, 2])\nOk(3) Err(E3(\"<8>\"))\nErr(One(7))\nOk(102) Err(E3(\"<5>\"))\nErr(One(6))\nOk(3)\nErr(E3(\"<7>\"))\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "try_rfold.rs",
+    "stdout": "Some(6)\nOk(\"cba\")\nNone\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3648,6 +3930,12 @@
     "panic": null
   },
   {
+    "file": "unwrap_or_eager_default.rs",
+    "stdout": "fresh 1\nfresh 2\nblock\n7 2 7 k 14 2\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
     "file": "use_renames.rs",
     "stdout": "a=3;b=2;c=1;\n1 [0, 1] {4, 9}\n1-2\n[Square(1), Square(5)] [Small, Big]\n{1: \"one\", 2: \"two\"}\n",
     "exitCode": 0,
@@ -3674,6 +3962,12 @@
   {
     "file": "user_op_named_trait.rs",
     "stdout": "7\n8\n9\n6\n11\n19\n-5 -5\n34 62\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "usize_underflow_index_panics.rs",
+    "stdout": "index: Err(\"index out of bounds: the len is 3 but the index is 18446744073709551615\")\nassign: Err(\"index out of bounds: the len is 3 but the index is 18446744073709551615\")\nremove: Err(\"removal index (is 18446744073709551615) should be < len (is 3)\")\ninsert: Err(\"insertion index (is 18446744073709551615) should be <= len (is 3)\")\nswap_remove: Err(\"swap_remove index (is 18446744073709551615) should be < len (is 3)\")\nsplit_off: Err(\"`at` split index (is 18446744073709551615) should be <= len (is 3)\")\nslice from: Err(\"range start index 18446744073709551615 out of range for slice of length 3\")\nslice to: Err(\"range end index 18446744073709551615 out of range for slice of length 3\")\nmut slice: Err(\"range start index 18446744073709551615 out of range for slice of length 3\")\nstr slice: Err(\"start byte index 18446744073709551615 is out of bounds for string of length 3\")\n[1, 2, 3]\n",
     "exitCode": 0,
     "panic": null
   },
@@ -3722,6 +4016,12 @@
   {
     "file": "vec_set_len_reserve.rs",
     "stdout": "[0, 1, 4, 9, 16, 25] 6\n[1, 2, 3, 4, 5]\n[1, 2] 2\n[\"x\", \"y\", \"z\"]\n[7, 8, 9, 11]\n",
+    "exitCode": 0,
+    "panic": null
+  },
+  {
+    "file": "vecdeque_insert.rs",
+    "stdout": "[0, 1, 2]\n[1, 5]\n",
     "exitCode": 0,
     "panic": null
   },

@@ -2885,6 +2885,28 @@
     $panic(message, location) {
       throw new CarciniPanic(message, location);
     },
+    // Iteration guards (`setIterationGuards`): a loop over a collection that changes length
+    // while it runs, which rustc rejects as a borrow conflict.
+    $guardPanic(location) {
+      throw new CarciniPanic("collection changed while a loop was iterating over it (rustc rejects this: cannot borrow it as mutable because it is also borrowed as immutable)", location);
+    },
+    *$guard(c, location) {
+      const size = () => (Array.isArray(c) ? c.length : c.$len());
+      const n = size();
+      for (const x of c) {
+        if (size() !== n) rt.$guardPanic(location);
+        yield x;
+      }
+      if (size() !== n) rt.$guardPanic(location);
+    },
+    *$guardSlots(m, location) {
+      const n = m.$len();
+      for (const slot of m.$slots()) {
+        if (m.$len() !== n) rt.$guardPanic(location);
+        yield slot;
+      }
+      if (m.$len() !== n) rt.$guardPanic(location);
+    },
     $assertEq(a, b, location, debug, message) {
       if (!eq(a, b)) assertFailed("==", a, b, location, debug, message);
     },
@@ -4342,7 +4364,7 @@
     },
     // `{:?}` of a `Vec<&mut i32>` / `Vec<(usize, &mut i32)>` of slots or an item of one: a copy
     // with each slot read. `shape` is `1` for a slot, a tuple's fields (`0`: no slot) or `{e}`
-    // for a Vec's items, `{o}` for an `Option` of one (`None` kept), `{r}` for a `Result` (`Err` kept).
+    // for a Vec's items, `{o}` for an `Option` of one (`None` kept), `{r}` for a `Result` (`Err` kept), `{m}` for a map's values.
     $readSlots(x, shape) {
       if (shape === 1) return x[1];
       if (shape.o !== undefined) return x == null ? null : rt.$readSlots(x, shape.o);
@@ -4351,6 +4373,12 @@
       if (shape.f !== undefined) {
         const c = Object.assign(Object.create(Object.getPrototypeOf(x)), x);
         for (const k in shape.f) c[k] = rt.$readSlots(x[k], shape.f[k]);
+        return c;
+      }
+      // A map of slots (`HashMap<u8, &mut i32>`): a copy with its values read.
+      if (shape.m !== undefined) {
+        const c = new x.constructor();
+        for (const [k, v] of x.$slots()) c.$insert(k, rt.$readSlots(v, shape.m));
         return c;
       }
       if (Array.isArray(shape)) return x.map((f, i) => (shape[i] ? rt.$readSlots(f, shape[i]) : f));

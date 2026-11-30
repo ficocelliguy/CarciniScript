@@ -115,6 +115,14 @@ pub fn set_overflow_checks(on: bool) {
     codegen::set_overflow_checks(on);
 }
 
+/// Iteration guards for the compiles that follow: a `for` loop over a Vec, set or map panics when
+/// the collection changes length while the loop runs (a borrow conflict rustc rejects, which can run
+/// when `setStrictBorrows(false)` makes conflicts warnings), instead of carrying on.
+#[wasm_bindgen(js_name = setIterationGuards)]
+pub fn set_iteration_guards(on: bool) {
+    codegen::set_iteration_guards(on);
+}
+
 /// Borrow conflicts rustc rejects (a `push` while a reference into the Vec is still used, ..) are
 /// errors by default, as in rustc; `false` makes them warnings for the compiles that follow (the
 /// program still runs).

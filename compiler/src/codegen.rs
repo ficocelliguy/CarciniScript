@@ -788,6 +788,18 @@ pub(crate) fn overflow_checks() -> bool {
     OVERFLOW_CHECKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static ITER_GUARDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Iteration guards: a loop over a Vec, set or map panics when the collection changes length
+/// while it runs (which rustc rejects as a borrow conflict), instead of carrying on.
+pub fn set_iteration_guards(on: bool) {
+    ITER_GUARDS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn iteration_guards() -> bool {
+    ITER_GUARDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static TEST_CODE_CHECKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether `compile_with` also compiles a file with test code as a test build, for that code's
@@ -3800,11 +3812,20 @@ impl<'a> Codegen<'a> {
                 t
             };
             let i = self.temp();
+            // (With iteration guards, the length at the start, checked on each pass.)
+            let guard = iteration_guards().then(|| (self.temp(), js_string(&self.location(f.syntax()))));
+            let len = match &guard {
+                Some((n, _)) => format!(", {n} = {place}.length"),
+                None => String::new(),
+            };
             self.line(Frag::mapped(
                 start,
-                format!("{label}for (let {i} = 0; {i} < {place}.length; {i}++) {{"),
+                format!("{label}for (let {i} = 0{len}; {i} < {place}.length; {i}++) {{"),
             ));
             self.out.indent += 1;
+            if let Some((n, loc)) = &guard {
+                self.line(Frag::text(format!("if ({place}.length !== {n}) κσ.$guardPanic({loc});")));
+            }
             let element = self.index_place(&source, &place, &i);
             let mut pc = PatCode::default();
             match (&pat, enumerate) {
@@ -3851,6 +3872,12 @@ impl<'a> Codegen<'a> {
                 "let"
             } else {
                 "const"
+            };
+            let sf = if iteration_guards() && matches!(st, Ty::Vec(_) | Ty::Set(_)) {
+                let loc = js_string(&self.location(f.syntax()));
+                sf.wrap("κσ.$guard(", &format!(", {loc})"))
+            } else {
+                sf
             };
             let mut head = Frag::mapped(start, format!("{label}for ("));
             head.append(Frag::mapped(var_off, format!("{kw} {var}")))
@@ -10234,7 +10261,12 @@ impl<'a> Codegen<'a> {
         let Some(pat) = f.pat() else { return };
         let slot = self.temp();
         let mut head = Frag::mapped(start, format!("{label}for (const {slot} of "));
-        head.append(mf).push(".$slots()) {");
+        if iteration_guards() {
+            let loc = js_string(&self.location(f.syntax()));
+            head.push("κσ.$guardSlots(").append(mf).push(format!(", {loc})) {{"));
+        } else {
+            head.append(mf).push(".$slots()) {");
+        }
         self.line(head);
         self.scopes.push(HashMap::new());
         self.out.indent += 1;

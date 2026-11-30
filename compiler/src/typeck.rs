@@ -142,6 +142,9 @@ pub struct Types {
     /// `get_mut` / `first_mut` / `last_mut` calls on numbers, strings or bools, where the result
     /// is matched or unwrapped: they yield the element's slot (value at `[1]`), so writes stick.
     pub slot_calls: std::collections::HashSet<(usize, usize)>,
+    /// `values_mut()` / `iter_mut()` of a map of slots (`HashMap<u8, &mut i32>`): its values, which
+    /// are slots already.
+    pub slot_map_iters: std::collections::HashSet<(usize, usize)>,
     /// Bindings of such a slot (`Some(x)` in `if let`/`match`): `x` reads and writes `x[1]`.
     pub slot_bindings: std::collections::HashSet<(usize, usize)>,
     /// `c[ix]` with `c` of a type parameter bounded `Index<Ix>` / `IndexMut<Ix>`: indexed at run
@@ -464,6 +467,7 @@ impl<'a> Checker<'a> {
             into_targets: HashMap::new(),
             nested_ok: Default::default(),
             slot_locals: HashMap::new(),
+            slot_maps: Default::default(),
             closure_slots: Vec::new(),
             slot_options: HashMap::new(),
             slot_results: HashMap::new(),
@@ -477,6 +481,7 @@ impl<'a> Checker<'a> {
             temp_cells: Default::default(),
             into_args: Default::default(),
             slot_calls: Default::default(),
+            slot_map_iters: Default::default(),
             slot_bindings: Default::default(),
             param_indexes: Default::default(),
             slice_param_indexes: Default::default(),
@@ -548,6 +553,7 @@ impl<'a> Checker<'a> {
             mut_ref_fields: Default::default(),
             tuple_slot_fields: Default::default(),
             vec_slot_fields: Default::default(),
+            map_slot_fields: Default::default(),
             mut_borrow_fields: Default::default(),
             class_dispatch: Default::default(),
             self_assoc_dicts: Default::default(),
@@ -922,6 +928,7 @@ pub fn check(
     let temp_cells = std::mem::take(&mut c.temp_cells);
     let into_args = std::mem::take(&mut c.into_args);
     let slot_calls = std::mem::take(&mut c.slot_calls);
+    let slot_map_iters = std::mem::take(&mut c.slot_map_iters);
     let slot_bindings = std::mem::take(&mut c.slot_bindings);
     let param_indexes = std::mem::take(&mut c.param_indexes);
     let slice_param_indexes = std::mem::take(&mut c.slice_param_indexes);
@@ -952,6 +959,7 @@ pub fn check(
     // (A `Vec<(u8, &mut i32)>` field reads as a Vec of those.)
     let tuple_slot_fields = c.tuple_slot_fields.iter().map(|(k, s)| (k.clone(), s.js()))
         .chain(c.vec_slot_fields.iter().map(|(k, s)| (k.clone(), format!("{{e: {}}}", s.js()))))
+        .chain(c.map_slot_fields.iter().map(|k| (k.clone(), "{m: 1}".to_string())))
         .collect();
     let class_dispatch = std::mem::take(&mut c.class_dispatch);
     let self_assoc_dicts = std::mem::take(&mut c.self_assoc_dicts);
@@ -997,6 +1005,7 @@ pub fn check(
             temp_cells,
             into_args,
             slot_calls,
+            slot_map_iters,
             slot_bindings,
             param_indexes,
             slice_param_indexes,
@@ -1135,6 +1144,9 @@ struct Checker<'a> {
     /// Locals holding an iterator of slots (`false`) or a Vec of them (`true`), by name, with
     /// their items' shape (see `typeck_slots.rs`).
     slot_locals: HashMap<String, (bool, slots::SlotShape)>,
+    /// Locals and parameters written `HashMap<K, &mut i32>` (`BTreeMap`, `IndexMap`) over
+    /// numbers, strings, bools or `Option`s: the map's values are slots.
+    slot_maps: std::collections::HashSet<String>,
     /// The parameters of the next closure checked that receive slot items (`it.filter(|x| ..)`
     /// over a slot iterator): (parameter index, shape).
     closure_slots: Vec<(usize, slots::SlotShape)>,
@@ -1165,6 +1177,7 @@ struct Checker<'a> {
     temp_cells: std::collections::HashSet<(usize, usize)>,
     into_args: std::collections::HashSet<(usize, usize)>,
     slot_calls: std::collections::HashSet<(usize, usize)>,
+    slot_map_iters: std::collections::HashSet<(usize, usize)>,
     slot_bindings: std::collections::HashSet<(usize, usize)>,
     param_indexes: std::collections::HashSet<(usize, usize)>,
     slice_param_indexes: std::collections::HashSet<(usize, usize)>,
@@ -1290,6 +1303,8 @@ struct Checker<'a> {
     /// Struct fields written as a Vec of slots (`v: Vec<(u8, &'a mut i32)>`, `rs: Vec<&'a mut
     /// i32>`), by type and field: the item shape, as a local `slot_locals` Vec's.
     pub(super) vec_slot_fields: HashMap<(String, String), slots::SlotShape>,
+    /// Struct fields written as a map of slots (`m: HashMap<u8, &'a mut i32>`), by type and field.
+    pub(super) map_slot_fields: std::collections::HashSet<(String, String)>,
     /// Every field written `&mut T` (`table: &'a mut Table`), by (struct, field): a write
     /// through one needs no `mut` on the binding that holds the struct.
     pub(super) mut_borrow_fields: std::collections::HashSet<(String, String)>,
@@ -3194,6 +3209,7 @@ impl<'a> Checker<'a> {
         self.in_async = is_async;
         self.scopes = vec![HashMap::new()];
         self.slot_locals.clear();
+        self.slot_maps.clear();
         self.mut_ref_opts.clear();
         self.slot_options.clear();
         self.slot_results.clear();
@@ -3301,6 +3317,10 @@ impl<'a> Checker<'a> {
                     // `v: Vec<(u8, &mut i32)>` / `v: &mut Vec<&mut i32>`: a Vec of slots.
                     if let Some(Some(s)) = vec_slot_params.get(i) {
                         self.slot_locals.insert(n.text().to_string(), (true, s.clone()));
+                    }
+                    // `m: &mut HashMap<u8, &mut i32>`: a map of slots.
+                    if p.ty().is_some_and(|t| self.written_map_slots(&t)) {
+                        self.slot_maps.insert(n.text().to_string());
                     }
                     // `o: Option<&mut (usize, &mut i32)>`: `if let Some(t) = o` binds the shape.
                     if let Some(s) = p.ty().and_then(|t| self.opt_param_tuple_slot_shape(&t)) {
@@ -3895,6 +3915,10 @@ impl<'a> Checker<'a> {
             }
             // `let mut refs: Vec<&mut i32> = Vec::new();` / `let tagged: Vec<(usize, &mut i32)> =
             // vec![(0, &mut c)];`: a Vec of slots, filled by `push` or the literal.
+            // `let mut m: HashMap<u8, &mut i32> = HashMap::new();`: a map of slots.
+            if l.ty().is_some_and(|t| self.written_map_slots(&t)) {
+                self.slot_maps.insert(name.text().to_string());
+            }
             if let Some(t) = l.ty()
                 && let Some(shape) = self.written_slot_shape(&t)
             {
@@ -10518,8 +10542,30 @@ impl<'a> Checker<'a> {
                     elem: Box::new(elem),
                     mutable,
                 };
+                // A map of slots (`HashMap<u8, &mut i32>`): its values are slots, kept as
+                // they are put in and handed out as they are.
+                let slot_map = self.map_of_slots(&recv);
+                if slot_map && matches!(m2, "values_mut" | "iter_mut") {
+                    let r = self.range(m.syntax());
+                    self.slot_map_iters.insert(r);
+                }
                 match m2 {
-                    "insert" => sig(self, &[k, v.clone()], opt(v)),
+                    "insert" => {
+                        let t = sig(self, &[k, v.clone()], opt(v));
+                        if !slot_map && let Some(a) = args.get(1) {
+                            self.note_map_slot_insert(&recv, a);
+                        }
+                        if self.map_of_slots(&recv) && let Some(a) = args.get(1) {
+                            self.keep_slot(a);
+                        }
+                        t
+                    }
+                    "get_mut" if slot_map => {
+                        let key = self.lookup_key(&k, args.first());
+                        sig(self, &[key], opt(v))
+                    }
+                    "values_mut" if slot_map => sig(self, &[], iter(v, true)),
+                    "iter_mut" if slot_map => sig(self, &[], iter(Ty::Tuple(vec![k, v]), true)),
                     "get" | "remove" => {
                         let key = self.lookup_key(&k, args.first());
                         sig(self, &[key], opt(v))
@@ -10710,6 +10756,11 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
         let mut bt = self.infer(&base, None);
+        // `*m[&k]` with `m: HashMap<u8, &mut i32>`: its values are slots.
+        if self.map_of_slots(&base) {
+            let r = self.range(ix.syntax());
+            self.slot_values.insert(r);
+        }
         // `*refs[1] = 9` with `refs: Vec<&mut i32>`: its items are slots over the elements.
         match self.vec_slot_shape(&base) {
             Some(slots::SlotShape::Slot) => {

@@ -1565,12 +1565,91 @@ fn bundled_macros(src: &str) -> String {
     if src.contains("izip!") || src.contains("iproduct!") {
         out.push_str(&own_macros_left_out(ITERTOOLS_MACROS, src));
     }
+    if src.contains("static_assertions") {
+        out.push_str(&own_macros_left_out(STATIC_ASSERT_MACROS, src));
+    }
     // `std::pin::pin!(fut)` / `futures::pin_mut!(fut)`: pinning is nothing in JS.
     if src.contains("pin!") || src.contains("pin_mut!") {
         out.push_str(&own_macros_left_out(PIN_MACROS, src));
     }
     out
 }
+
+/// static_assertions 1.1's macros, as compile-time checks over `const _` items (which the
+/// checker evaluates and type-checks). The `not` / `any` / `one` / `type_ne` / trait-hierarchy
+/// forms and `assert_cfg!` can't be put as a bound or a constant and are accepted unchecked.
+const STATIC_ASSERT_MACROS: &str = r#"
+macro_rules! const_assert {
+    ($x:expr $(,)?) => { const _: () = assert!($x); };
+}
+macro_rules! const_assert_eq {
+    ($x:expr, $y:expr $(,)?) => { const _: () = assert!($x == $y); };
+}
+macro_rules! const_assert_ne {
+    ($x:expr, $y:expr $(,)?) => { const _: () = assert!($x != $y); };
+}
+macro_rules! assert_eq_size {
+    ($x:ty, $($xs:ty),+ $(,)?) => {
+        $(const _: () = assert!(::std::mem::size_of::<$x>() == ::std::mem::size_of::<$xs>());)+
+    };
+}
+macro_rules! assert_eq_align {
+    ($x:ty, $($xs:ty),+ $(,)?) => {
+        $(const _: () = assert!(::std::mem::align_of::<$x>() == ::std::mem::align_of::<$xs>());)+
+    };
+}
+macro_rules! assert_impl_all {
+    ($type:ty: $($trait:path),+ $(,)?) => {
+        const _: fn() = || {
+            fn assert_impl_all<T: ?Sized $(+ $trait)+>() {}
+            assert_impl_all::<$type>();
+        };
+    };
+}
+macro_rules! assert_impl_one {
+    ($x:ty: $($t:path),+ $(,)?) => {};
+}
+macro_rules! assert_impl_any {
+    ($x:ty: $($t:path),+ $(,)?) => {};
+}
+macro_rules! assert_not_impl_all {
+    ($x:ty: $($t:path),+ $(,)?) => {};
+}
+macro_rules! assert_not_impl_any {
+    ($x:ty: $($t:path),+ $(,)?) => {};
+}
+macro_rules! assert_type_eq_all {
+    ($x:ty, $($xs:ty),+ $(,)?) => { $(const _: fn($x) -> $xs = |x: $x| x;)+ };
+}
+macro_rules! assert_type_ne_all {
+    ($x:ty, $($xs:ty),+ $(,)?) => {};
+}
+macro_rules! assert_fields {
+    ($t:ident::$v:ident: $($f:ident),+) => {
+        const _: fn() = || {
+            $(let _ = |v: &$t| { if let $t::$v { $f: _, .. } = v {} };)+
+        };
+    };
+    ($t:path: $($f:ident),+) => {
+        const _: fn() = || {
+            $(let _ = |v: &$t| { let _ = &v.$f; };)+
+        };
+    };
+}
+macro_rules! assert_obj_safe {
+    ($($xs:path),+ $(,)?) => { $(const _: Option<&dyn $xs> = None;)+ };
+}
+macro_rules! assert_trait_sub_all {
+    ($sub:path: $($sup:path),+ $(,)?) => {};
+}
+macro_rules! assert_trait_super_all {
+    ($sup:path: $($sub:path),+ $(,)?) => {};
+}
+macro_rules! assert_cfg {
+    ($($cfg:meta)+ $(,)?) => {};
+    ($cfg:meta, $msg:expr $(,)?) => {};
+}
+"#;
 
 const PIN_MACROS: &str = r#"
 macro_rules! pin {
@@ -1755,11 +1834,11 @@ fn foreign_path(segs: &[String]) -> bool {
 /// would otherwise expand itself forever). The bundled definitions are left out then.
 fn bundled_crate_path(segs: &[String], def: &ast::MacroRules) -> bool {
     let [first, _, ..] = segs else { return false };
-    if !matches!(first.as_str(), "log" | "anyhow" | "tokio" | "futures" | "itertools") {
+    if !matches!(first.as_str(), "log" | "anyhow" | "tokio" | "futures" | "itertools" | "static_assertions") {
         return false;
     }
     let d = def.syntax().text().to_string();
-    ![PIN_MACROS, LOG_MACROS, ANYHOW_MACROS, TOKIO_MACROS, ITERTOOLS_MACROS]
+    ![PIN_MACROS, LOG_MACROS, ANYHOW_MACROS, TOKIO_MACROS, ITERTOOLS_MACROS, STATIC_ASSERT_MACROS]
         .iter()
         .any(|m| m.contains(d.as_str()))
 }

@@ -12,6 +12,7 @@ import init, {
   setNsBindings as setNsBindingsJson,
   setOverflowChecks as setOverflowChecksWasm,
   setStrictBorrows as setStrictBorrowsWasm,
+  setIterationGuards as setIterationGuardsWasm,
   setTestCodeChecks as setTestCodeChecksWasm,
   version,
 } from "./pkg/carciniscript.js";
@@ -123,6 +124,16 @@ export { version };
 export function setOverflowChecks(on) {
   if (!ready) throw new Error("CarciniScript is not initialized; call initCarciniScript() first");
   setOverflowChecksWasm(on);
+}
+
+/**
+ * Iteration guards for the compiles that follow: a `for` loop over a Vec, set or map panics when the
+ * collection changes length while the loop runs (a borrow conflict rustc rejects, which can run when
+ * `setStrictBorrows(false)` makes conflicts warnings), instead of carrying on. Off by default.
+ */
+export function setIterationGuards(on) {
+  if (!ready) throw new Error("CarciniScript is not initialized; call initCarciniScript() first");
+  setIterationGuardsWasm(on);
 }
 
 /**

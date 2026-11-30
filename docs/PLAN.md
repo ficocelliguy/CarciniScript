@@ -123,8 +123,10 @@ the dominant maintenance cost, the fallback is a `Ty::Ref` in the type checker, 
 confirmed against rustc) with the expected message and position, and programs rustc accepts that
 must stay quiet. Keep rustc's exact wording, since the editor shows it.
 
-- [ ] Optional debug mode: RefCell-style runtime guards on collections (mutate-while-iterating
-  panics instead of silently misbehaving).
+Iteration guards (`setIterationGuards(true)`) are the run-time backstop: a `for` loop over a Vec,
+set or map panics when the collection changes length while it runs (which only a borrow conflict
+the checker missed, or one let through by lax borrows, can do). Changes that keep the length
+(`v[0] = x` from inside a loop over `v`) and iterator chains (`v.iter().map(..)`) aren't watched.
 
 ## NS bindings
 
@@ -166,77 +168,6 @@ The codegen writer tracks output line/column and records a mapping at each state
 expression back to the Rust byte offset, converted to line + UTF-16 column. The `sourcemap` crate
 encodes v3 JSON. Bitburner's existing inlining in `NetscriptJSEvaluator.ts` is unchanged.
 
-## Real-world corpus survey
-
-Every `.rs` file in the local cargo registry (235 crates, 5,428 files after dropping parser and
-compile-fail fixtures) is compiled file by file, and each error is sorted into "missing crate or
-module", "thread", "std library", or "language". Errors from names in other crates or other files of
-the same crate, and from threads, `Arc`, `Mutex` and atomics, don't count. Unresolved names don't
-hide later errors, so this is a fair per-file check. To run it: `npm run corpus` (5 to 10 minutes,
-most of it the classifying and the AST step's release build; results in the OS temp dir). Its steps:
-- `tools/corpus-classify.mjs [root] [out.jsonl]` compiles each file and sorts each error (another
-  crate or file, thread, std, language, parse, or uncategorized), with its byte range. A crate's
-  own types and traits with std names (`syn::Path`, anyhow's `Chain`) don't count as std ones.
-- `compiler/examples/corpus_ast.rs` parses each file with rust-analyzer's parser and adds the
-  Rust features it uses (about 90 syntactic detectors, so a feature counts even where an
-  unresolved name stops the compiler first), the construct each error is on, and the names
-  from other crates or files in that construct, its statement, its function's signature
-  (parameters, return type, generic bounds, `where` clause) and its `impl`'s header (self type
-  and bounds). A name counts as from elsewhere when it is capitalized and the file doesn't
-  define it, when a non-std `use` brings it in, or when it is a module path whose root the
-  file neither declares nor imports from std (`anstream::AutoStream`, `fmt::Builder`). Each
-  feature has a probe program (all accepted by rustc, 2021 edition); a feature whose probe
-  doesn't compile is missing. `--probes` prints just those results.
-- `tools/corpus-report.mjs` reclassifies an uncategorized error as downstream of another crate
-  or file when such names are involved, or as a language gap when it's on a missing feature
-  or is a `#[cfg]`'d item defined twice, then prints the verdicts, language gaps, every feature
-  with its use and probe result, what's still uncategorized by message and construct, and the
-  crates that pass in every file, and writes a per-file CSV.
-- `tools/corpus-uncategorized.mjs` (optional, after the report) sorts what the report leaves
-  uncategorized into finer buckets: by message, construct and a look at the source file (is the
-  method, type or trait the error names defined in this file? is the error inside a macro
-  expansion?), so each bucket says whether it is a real gap or downstream of another file. Re-run
-  it after a survey to refresh the buckets.
-
-The classifier keys on the compiler's message wording, so a reworded diagnostic silently moves
-its files into "uncategorized" (it has happened twice, moving 800 and 1,000 files). When the
-uncategorized count jumps, check the report's top messages before reading anything else into
-the numbers.
-
-The last run (2026-11-29 evening, `1ab179e` plus the uncommitted work in the tree) had language
-features all supported in 88.5% of files (6,031 of 6,812; 77.6% counting std gaps), up from 86.9%
-that afternoon on the same files. Most failing files that have only fixable gaps fail on names
-from another file or crate, not on a language feature. The gaps left are ranked in "Corpus gaps by
-files affected (2026-11-29)" below.
-
-On 2026-11-30 (`339347e` plus multi-file proc-macro crates) it was 89.4% (6,097 of 6,822): the
-61 "proc-macro API outside a proc-macro crate" files were `mod` files of proc-macro crates
-(serde_derive, defmt-macros, clap_derive, ..) and helper libraries. A proc-macro crate now inlines
-its `mod` files, and a file that `use`s `syn` / `quote` / `proc_macro2` compiles against the
-stand-ins: 60 of the 61 pass (the last is ra_ap_syntax's own `quote!` macro, imported from
-another file; RUST_GAPS "Macros from other files"). syn's own `token.rs` (3 versions) went from
-"external names only" to failing against the stand-ins. A crate root now takes its modules'
-time: about 3 s alone for clap_derive or serde_derive, 47 s for syn's `lib.rs`.
-
-**Not planned:** raw pointers and their methods (`as_ptr`, `as_mut_ptr`, `get_unchecked`,
-`set_len`) beyond the fat-pointer emulation that already compiles them (RUST_GAPS "Raw
-pointers"), casts between pointer types or to and from integers, `transmute`, `alloc`, `union`,
-`extern` blocks and their items, `asm!`, `is_x86_feature_detected!`. JS values have no memory
-layout. Also not planned: `super::` at the top of a module file (each file compiles on its own,
-and a `#[path]` file can have several parents; `#[path]` covers the shared-folder layout, see
-FEATURES.md).
-
-### Crates for Bitburner scripts
-
-A crate is bundled when two or more registry crates import it and it means something in a
-script, or when players reach for it (the list is in FEATURES.md).
-
-- [ ] Marginal candidate: `static_assertions` (not in the offline cargo cache, so the native
-  side of a fixture can't build it).
-- Not useful in a script: proc-macro, test and bench tooling (criterion, quickcheck, proptest,
-  insta), system and FFI crates, zero-copy and binary serialization, thread crates, and
-  networking.
-
 ## React and `jsx!` (for `ns.printRaw` / `tprintRaw`)
 
 Bitburner scripts draw tail windows and terminal widgets with React 17 (`React` and `ReactDOM`
@@ -275,153 +206,13 @@ node's `--cpu-prof`, which keeps the wasm's function names.
 - **Source maps:** assert specific Rust lines map to the expected JS.
 - **Bitburner:** RAM cost and import integration tests.
 
-## Gaps from the feature chart (2026-11-26)
-
-What FEATURES.md still marks ⬜ or calls out as missing, each confirmed against the current tree
-with a small probe, in order of how often a script would hit it.
-
-"Corpus" on each item estimates how many of the 5,568 registry files it touches (2026-11-27
-survey, `f758cc2`). It comes from the survey's error messages plus source patterns over the same
-files (comments and strings stripped; `gapscan.mjs` and `msgq.mjs` in the 2026-11-27 session
-scratchpad). Most of these items skip a check rather than reject a program, so they can't fail a
-survey file; for those the count is files using the construct, and none would flip.
-
-- [ ] **Proc-macro API edges.** `syn::Expr` / `syn::Type` matched as enums (they are token lists
-  here). Estimate: 1 day for a token-list-backed `Expr` enum with the common variants.
-  Importance: low. Corpus: 37 files (proc-macro crates and syn itself) match `Expr::` / `Type::`
-  variants. None fail on it in the 2026-11-29 survey, where `syn` names counted as another crate
-  (133 files reported `Expr` / `Type` as unresolved); since 2026-11-30 proc-macro `mod` files
-  compile against the stand-ins, and that count hasn't been redone.
-
-## Corpus gaps by files affected (2026-11-29)
-
-Re-run on the evening of 2026-11-29 at `1ab179e` plus the uncommitted work in the tree (same
-registry as the morning and afternoon runs: 6,812 non-fixture files in 254 crates). 88.5% are
-language-OK (6,031, up from 5,920 that afternoon) and 77.6% are OK counting std gaps (was 76.5%).
-Most of the 111-file gain is the classifier change in the tree: `size_of` / `align_of` / zeroing of
-a type from another file or crate is now filed as an external name (87 files went from "language
-gap" to "only external names", 28 to "std gap only"). 1,026 files compile clean and 3,890 only name
-things from another crate or file. 1,896 have a blocking gap: 1,521 of them touch something that
-can't run in a browser (1,211 have nothing else blocking), and 375 are blocked by fixable gaps
-alone.
-
-"Files" counts the corpus files that hit the gap. "Flips" counts the files where it is the only
-blocker and nothing browser-only is present, so it is how many more files would compile once the
-gap is fixed. Each item below has a single-file probe that rustc accepts and the compiler rejects.
-The evening probes are `r3/*.rs` (`probe.mjs` runs rustc and then the main tree's compiler over
-them). The afternoon's outputs are in `prev3/` and the morning's in `prev2/`. The tools are
-`browser.mjs` (the browser split and the portable ranking), `solo3.mjs <ast> MSGREGEX` (files whose
-only in-file blockers match), `zero.mjs <ast> REGEX` (files per message), `why.mjs` / `errs.mjs`
-(examples) and `vdiff.mjs` (verdict diffs). All of them are in
-`%TEMP%\carciniscript-probes-2026-11-29\`.
-
-No portable gap reaches 20 files any more. The real ones below add up to about 70 files and 20
-flips. The big portable buckets are cross-file (see the first item), and threads, unsafe memory and
-FFI account for 80% of the files that still fail.
-
-### Fixable gaps, by files affected
-
-- [ ] **Cross-file buckets (same-file probes pass).** These need a type or impl from another
-  module. "type annotations needed" (`.into()` / `Into::into` / `Default::default()` needing an
-  expected type): 66 files, 29 solo (+17 for "type annotations needed for _"). "unsupported
-  construct" (mostly `.0` / `.1` on a value of unknown type): 81 files, 25 solo. Generic
-  "mismatched types": 113 files, 36 solo. Of the 36 solo files, the same-file shapes were
-  `Range` built and converted into (aho-corasick, regex-automata) and an `as u64` argument to a
-  `T: Into<u128>` method (foldhash, 2 files), both fixed since. The rest are other
-  files' types or `cfg(feature)` artifacts: serde's `type ErrorImpl` is `()` with the features
-  off, so `&self.err` as `&str` is a mismatch under rustc's cfg too. "the trait bound .. is not
-  satisfied" (43 files) and "references into containers" (10, heck's `transform` closures whose
-  `Formatter` parameter type comes from `lib.rs`) are cross-file as well. So are the 14 `.entry(..)`
-  files, the flate2 `impl Read / Write / BufRead for ..` hits (13 + 11 + 2 files; `Read` comes
-  through `use crate::io::{..}`; the same impls written against `std::io` compile, probe
-  `s1_impl_read_write.rs`; the classifier now files them as external names), and the `HashSet |= &other` hits in hashbrown benches (hashbrown's own
-  set; std's `HashSet` has no `|=`). Importance: medium, but the place to look is cross-file
-  resolution, not a std gap.
-
-### Survey misfiles to fix in the classifier
-
-- **`#[cfg(feature = ..)]` type aliases** pick the featureless definition (serde `ErrorImpl = ()`),
-  which turns into mismatched types downstream. This is the known "features are off" limit, now
-  visible in the solo "mismatched types" files.
-
-### Doesn't translate to the browser
-
-Files touching each bucket, files where that bucket is the only blocker, and crates:
-
-| Bucket | Files | Only | Crates | Main shapes |
-|---|---|---|---|---|
-| Threads / sync / atomics | 773 | 424 | 163 | `Arc`, `thread::spawn`, mpsc, `AtomicPtr` |
-| Raw memory / unsafe / pointers | 525 | 189 | 123 | unsafe/memory (337), `union` (130), "does not permit zero-initialization" (117), `MaybeUninit::as_mut_ptr` (24) |
-| OS / FFI / C types / `extern` | 384 | 195 | 40 | `extern` blocks (165 + 35 items), `c_void` (130), `RawFd` / `OwnedFd`, `CStr` |
-| Process / env / stdin | 53 | 27 | 37 | `env::var`, `env!`, `process::abort` |
-| Network | 51 | 23 | 9 | `TcpStream`, `TcpListener` |
-| Allocator | 45 | 12 | 19 | `alloc::Global`, `GlobalAlloc`, `Allocator` |
-| Inline asm / arch intrinsics | 23 | 6 | 13 | `asm!`, aarch64 NEON |
-| Filesystem | 15 | 9 | 3 | `Permissions` |
-| Panic hooks / backtrace | 4 | 2 | 4 | |
-
-Raw memory fell from 678 files to 525 since the afternoon, almost all of it the classifier now
-filing `size_of` / `align_of` / zeroing of a type from another file as an external name (unsafe/memory
-444 -> 337 files, zero-initialization 171 -> 117). What is left there is about layout: `transmute`,
-pointer casts between pointee types and to and from integers, `union` type punning, the `alloc`
-API.
-
-## Corpus gaps by files affected (2026-11-27)
-
-The 2026-11-27 survey (HEAD `f758cc2`, clean worktree) left 1,766 files not language-OK. 967 of
-them need memory, FFI, the filesystem, threads or unions and are out of scope; of the other 799,
-the three biggest buckets (`.into()` inference, `.0` on an unknown type, `matches!` on an enum)
-are still almost entirely types or impls from another file. Everything else was triaged with
-single-file probes that rustc accepts and the compiler rejects (about 150 of them, in
-`%TEMP%\carciniscript-probes-2026-11-27\`, folders `agentA..E` and `mine`; `probe.mjs` there runs
-rustc and then the compiler over a file). "Files" is how many corpus files hit the gap, "flips"
-how many it is the only blocker in; both skip browser-impossible files. Ordered by files.
-
-### Language gaps
-
-- [ ] **Impls over types that are one type in JS that behave differently, remaining shapes.**
-  Still conflicts: `Cell<*mut T>` beside `Cell<u8>` (radium; a raw pointer lowers to what it
-  points at, so nothing tells it from a number); std's iterators (all one `Iter`) with
-  different bodies (itertools `peeking_take_while.rs`: `as_slice()` for `vec::IntoIter`,
-  `as_str()` for `string::Drain`, a clone for the rest; nothing at run time says which std
-  iterator a value is); `[u8; N]` vs `[u8]` with bodies that differ other than by forwarding
-  (arrays are `Vec`s before type checking; phf's real impl forwards and compiles).
-  Importance: low.
-
-### Survey tooling notes
-
-- 84.1% language-OK (4,684 of 5,568; the registry gained 140 files since 11-26). The std figure
-  fell from 72.5% to 71.5% because the classifier fixes below moved 63 files with primitive
-  path calls from "external names" to "std gap"; the uncategorized hits fell from 953 to 846. The flip counts above say what each fix buys in the corpus; the
-  shapes say what a script author hits.
-- Classifier blind spots fixed on 2026-11-27: `u16::to_be_bytes(x)` / `usize::max_value()` and
-  `T::SIZE` were filed as external names (`cannot find function`), as was a same-file
-  `Trait::method` used as a value; `matches!` and other macro arguments recorded no external
-  names (there are no path nodes inside a token tree), so about 96 files with cross-crate enum
-  patterns looked in-file; "defined multiple times" errors with no source position are the
-  bundled preludes (itertools, regex-automata, syn, proc-macro2) colliding with the crate they
-  emulate and are now filed as external. An unresolved `T::item` on a type parameter stays a
-  generic error, so the report decides from the signature whether its bound is from elsewhere
-  (filing it as a language gap moved 170 cross-file files into "generics in this position").
-- Still open in the survey itself: `cfg(feature = ..)` is off for every file (rustc too, so
-  the cfg'd `compile_error!` files are a feature artifact, not a gap); `TypeId::of::<T>()` /
-  `type_name::<T>()` (36 files) are by design.
-
-## RUST_GAPS "Not supported yet" and "Silent differences" (2026-11-28)
-
-One item per shape, each checked with a probe that rustc accepts (probes in the 2026-11-28
-session scratchpad, `probes/`; `node tools/diff-one.mjs` over each). The goal is to empty both
-sections. When an item lands, take its shape out of the RUST_GAPS entry and add a fixture; delete
-the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()` and seeds above
-2^53 stay rounded, since a `u64` is a JS number. That clause stays in RUST_GAPS (or moves to
-"Integers").
 
 ## Known bugs
 
 Found in passing and not fixed yet (checked against the current tree, 2026-11-30). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-None known at the moment.
+None open.
 
 ## Risks
 

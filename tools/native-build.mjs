@@ -36,6 +36,7 @@ const VERSIONS = {
   strsim: "0.11",
   tap: "1",
   base64: "0.22",
+  static_assertions: "1",
 };
 const CRATES = Object.keys(VERSIONS).concat(["lazy_static", "hashbrown"]).join("|");
 const uses = (src, c) => new RegExp(`\\b${c}(::|!)|\\b(use|extern crate) ${c}\\b`).test(src);
