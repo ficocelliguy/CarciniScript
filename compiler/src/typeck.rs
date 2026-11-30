@@ -212,6 +212,10 @@ pub struct Types {
     /// What a generic `-> &mut T` (`false`) / `-> Option<&mut T>` (`true`) returns where it isn't
     /// a slot (`m.get_mut(k)` of a map): wrapped in a slot holding the value.
     pub slot_wraps: HashMap<(usize, usize), bool>,
+    /// An `if` / `match` arm kept as a `&mut` to a number, string, bool or `Option`: a binding
+    /// aliasing a place (`Some(t) => t` of `o.as_mut()`; `false`) or `o.insert(x)` (`true`),
+    /// wrapped in a getter/setter cell over that place.
+    pub place_cells: HashMap<(usize, usize), bool>,
     /// Positions that keep a slot rather than read it: the initializer of a `&mut i32`-typed
     /// `let`, the right side of `r = &mut ..`, a `&mut i32` field's value, a return of a
     /// function declared `-> &mut i32`, `Some(..)`'s payload for an `Option<&mut i32>`. A
@@ -224,6 +228,9 @@ pub struct Types {
     /// A function value given to `for_each` over `iter_mut()` whose parameter is a cell: each
     /// element is passed as a cell over its place.
     pub fn_cell_args: std::collections::HashSet<(usize, usize)>,
+    /// `slice::from_mut(&mut x)` calls over a value that lives in a cell or slot (a number,
+    /// string, bool or `Option`): a one-element view of it (`κσ.$slotSlice`).
+    pub slot_slices: std::collections::HashSet<(usize, usize)>,
     /// Struct fields written `&mut T` with `T` a number, string, bool or `Option` (by type and
     /// field): they hold slots.
     pub mut_ref_fields: std::collections::HashSet<(String, String)>,
@@ -297,6 +304,8 @@ pub struct Types {
     /// Calls of the `js` crate's bound functions, by the call's range: (type for an associated
     /// function, function name).
     pub js_calls: HashMap<(usize, usize), (Option<String>, String)>,
+    /// `#[serde(from = "T")]` / `try_from` / `into` of the file's structs and enums, by name.
+    pub serde_convs: HashMap<String, crate::json::SerdeConvs>,
     /// `T::from(x)` with `T: From<X>`: `X`'s name, by the call's range (the class's
     /// `$from$X`, or the number conversion).
     pub param_froms: HashMap<(usize, usize), String>,
@@ -522,6 +531,7 @@ impl<'a> Checker<'a> {
             whole_slot_items: Default::default(),
             slot_unwraps: Default::default(),
             slot_wraps: Default::default(),
+            place_cells: Default::default(),
             ret_item_slots: Default::default(),
             ret_tuple_slots: Default::default(),
             ret_tuple_slot: None,
@@ -534,6 +544,7 @@ impl<'a> Checker<'a> {
             slot_assigns: Default::default(),
             slot_cell_args: Default::default(),
             fn_cell_args: Default::default(),
+            slot_slices: Default::default(),
             mut_ref_fields: Default::default(),
             tuple_slot_fields: Default::default(),
             vec_slot_fields: Default::default(),
@@ -582,6 +593,7 @@ impl<'a> Checker<'a> {
             open_tries: Vec::new(),
             pending_string_froms: Vec::new(),
             js_calls: HashMap::new(),
+            serde_convs: HashMap::new(),
             js_imports: HashMap::new(),
             opaque_index_mut: Default::default(),
             static_muts: Default::default(),
@@ -930,10 +942,12 @@ pub fn check(
     let slot_read_captures = std::mem::take(&mut c.slot_read_captures);
     let slot_unwraps = std::mem::take(&mut c.slot_unwraps);
     let slot_wraps = std::mem::take(&mut c.slot_wraps);
+    let place_cells = std::mem::take(&mut c.place_cells);
     let slot_keeps = std::mem::take(&mut c.slot_keeps);
     let slot_assigns = std::mem::take(&mut c.slot_assigns);
     let slot_cell_args = std::mem::take(&mut c.slot_cell_args);
     let fn_cell_args = std::mem::take(&mut c.fn_cell_args);
+    let slot_slices = std::mem::take(&mut c.slot_slices);
     let mut_ref_fields = std::mem::take(&mut c.mut_ref_fields);
     // (A `Vec<(u8, &mut i32)>` field reads as a Vec of those.)
     let tuple_slot_fields = c.tuple_slot_fields.iter().map(|(k, s)| (k.clone(), s.js()))
@@ -956,6 +970,7 @@ pub fn check(
     let quote_vars = std::mem::take(&mut c.quote_vars);
     let quote_reps = std::mem::take(&mut c.quote_reps);
     let js_calls = std::mem::take(&mut c.js_calls);
+    let serde_convs = std::mem::take(&mut c.serde_convs);
     let param_froms = std::mem::take(&mut c.param_froms);
     let hasher_defaults = std::mem::take(&mut c.hasher_defaults);
     let range_defaults: HashMap<(usize, usize), Ty> =
@@ -1005,10 +1020,12 @@ pub fn check(
             slot_read_captures,
             slot_unwraps,
             slot_wraps,
+            place_cells,
             slot_keeps,
             slot_assigns,
             slot_cell_args,
             fn_cell_args,
+            slot_slices,
             mut_ref_fields,
             tuple_slot_fields,
             class_dispatch,
@@ -1035,6 +1052,7 @@ pub fn check(
             quote_vars,
             quote_reps,
             js_calls,
+            serde_convs,
             param_froms,
             hasher_defaults,
             range_defaults,
@@ -1238,6 +1256,7 @@ struct Checker<'a> {
     slot_read_captures: HashMap<(usize, String), String>,
     slot_unwraps: HashMap<(usize, usize), bool>,
     slot_wraps: HashMap<(usize, usize), bool>,
+    place_cells: HashMap<(usize, usize), bool>,
     /// Functions (by name) and methods (`Adt::name`) declared `-> impl Iterator<Item = (usize,
     /// &mut T)>`: where their items hold slots.
     ret_item_slots: HashMap<String, slots::SlotShape>,
@@ -1264,6 +1283,7 @@ struct Checker<'a> {
     slot_assigns: std::collections::HashSet<(usize, usize)>,
     slot_cell_args: std::collections::HashSet<(usize, usize)>,
     fn_cell_args: std::collections::HashSet<(usize, usize)>,
+    slot_slices: std::collections::HashSet<(usize, usize)>,
     pub(super) mut_ref_fields: std::collections::HashSet<(String, String)>,
     /// See `Types::tuple_slot_fields` (the shapes themselves).
     pub(super) tuple_slot_fields: HashMap<(String, String), slots::SlotShape>,
@@ -1306,6 +1326,7 @@ struct Checker<'a> {
     /// `String::from` as a value with your `impl From<A> for String`: (the path, its argument).
     pending_string_froms: Vec<(SyntaxNode, Ty)>,
     js_calls: HashMap<(usize, usize), (Option<String>, String)>,
+    serde_convs: HashMap<String, crate::json::SerdeConvs>,
     /// `use js::set_timeout as later;`: local name → the `js` crate's function.
     js_imports: HashMap<String, String>,
     /// Qualified calls whose `Self` is settled at the end of the function: (call, `Self`,
@@ -2770,6 +2791,27 @@ impl<'a> Checker<'a> {
                 if name == "DefaultHasher" {
                     return Ty::Hasher;
                 }
+                // `<RandomState as BuildHasher>::Hasher`: std's `DefaultHasher`, as the random state
+                // prelude's `type Hasher` says.
+                if name == "Hasher"
+                    && let Some(q) = p.path().and_then(|p| p.qualifier())
+                    && q.qualifier().is_none()
+                    && let Some(anchor) = q.segment().and_then(|s| s.type_anchor())
+                {
+                    let mut tys = anchor.syntax().children().filter_map(ast::Type::cast);
+                    let tn = |t: Option<ast::Type>| match t {
+                        Some(ast::Type::PathType(tp)) => {
+                            tp.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map(|n| n.text().to_string())
+                        }
+                        _ => None,
+                    };
+                    let (ty, tr) = (tn(tys.next()), tn(tys.next()));
+                    if tr.as_deref() == Some("BuildHasher")
+                        && matches!(ty.as_deref(), Some("RandomState"))
+                    {
+                        return Ty::Hasher;
+                    }
+                }
                 // `std::any::TypeId`: the string naming the type.
                 if name == "TypeId" && !self.adts.defs.contains_key("TypeId") {
                     return Ty::Str;
@@ -4120,8 +4162,9 @@ impl<'a> Checker<'a> {
             ast::Expr::RefExpr(r) => r.mut_token().is_some(),
             ast::Expr::IfExpr(i) => {
                 // (`if let Some(t) = o.as_mut() { t } else { .. }`: matched through a `&mut`, the
-                // pattern's own binding is one too; its scope is gone by now. Only for an object,
-                // which the binding shares: a number's would be a copy, not a slot.)
+                // pattern's own binding is one too; its scope is gone by now. For an object, which
+                // the binding shares, or a binding aliasing the place, which a `let` keeps as a
+                // slot over it (`place_cells`): otherwise a number's would be a copy.)
                 let object = self.raw.get(&self.range(i.syntax())).is_some_and(|t| {
                     matches!(
                         self.zonk(t),
@@ -4129,9 +4172,6 @@ impl<'a> Checker<'a> {
                     )
                 });
                 let let_binding = || {
-                    if !object {
-                        return false;
-                    }
                     let Some(ast::Expr::LetExpr(l)) = i.condition() else {
                         return false;
                     };
@@ -4143,6 +4183,9 @@ impl<'a> Checker<'a> {
                     else {
                         return false;
                     };
+                    if !object && !self.place_alias_arm(&p) {
+                        return false;
+                    }
                     let Some(n) = p.path().and_then(|p| p.as_single_name_ref()) else {
                         return false;
                     };
@@ -4176,6 +4219,13 @@ impl<'a> Checker<'a> {
                 // (Matched through a `&mut` (`match o { Some(t) => t, .. }` with `o: &mut
                 // Option<T>`), an arm's own binding is one too; its scope is gone by now.)
                 let through_mut = m.expr().is_some_and(|e| self.mut_ref_expr(&e));
+                // (As for `if let`: an object, or a binding aliasing the place.)
+                let object = self.raw.get(&self.range(m.syntax())).is_some_and(|t| {
+                    matches!(
+                        self.zonk(t),
+                        Ty::Adt(..) | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Coll(..)
+                    )
+                });
                 !arms.is_empty()
                     && arms.iter().all(|a| {
                         a.expr().is_some_and(|e| {
@@ -4185,6 +4235,7 @@ impl<'a> Checker<'a> {
                                 .is_some_and(|t| matches!(self.zonk(t), Ty::Never));
                             let own_binding = through_mut
                                 && match strip_parens(&e) {
+                                    ast::Expr::PathExpr(p) if !object && !self.place_alias_arm(&p) => false,
                                     ast::Expr::PathExpr(p) => p
                                         .path()
                                         .and_then(|p| p.as_single_name_ref())
@@ -4228,9 +4279,10 @@ impl<'a> Checker<'a> {
 
     fn mut_ref_call(&self, e: &ast::Expr) -> bool {
         (match ptr::unsafe_tail(e) {
-            // `slice::from_raw_parts_mut(p, n)`: a `&mut [T]`.
+            // `slice::from_raw_parts_mut(p, n)` / `slice::from_mut(&mut x)`: a `&mut [T]`.
             ast::Expr::CallExpr(c) if c.expr().is_some_and(|f| {
-                f.syntax().text().to_string().ends_with("from_raw_parts_mut")
+                let f = f.syntax().text().to_string();
+                f.ends_with("from_raw_parts_mut") || f.ends_with("slice::from_mut")
             }) => true,
             ast::Expr::RefExpr(r) => r.mut_token().is_some(),
             // `o.insert(x)` / `o.get_or_insert_with(f)` of an `Option`: a `&mut` to its value.
@@ -7206,11 +7258,9 @@ impl<'a> Checker<'a> {
     pub(super) fn slice_read(&self, key: &str, method: &str, rt: &Ty) -> bool {
         key == "Vec"
             && self.is_bytes(rt)
-            && self
-                .adts
-                .traits
-                .get("IoRead")
-                .is_some_and(|t| t.methods.iter().any(|m| m.name == method))
+            && ["IoRead", "IoBufRead"].iter().any(|t| {
+                (self.adts.traits.get(*t)).is_some_and(|t| t.methods.iter().any(|m| m.name == method))
+            })
     }
 
     /// The receiver of a `slice_read`: a `&[u8]` binding is itself borrowed mutably (`let mut s:
@@ -8141,6 +8191,7 @@ impl<'a> Checker<'a> {
                 if let Some(at) = at
                     && !self.could_be(&at, &Ty::Str)
                     && self.shallow(&at) != Ty::Char
+                    && !matches!(self.shallow(&at), Ty::Extern(n) if n == "JsString")
                 {
                     self.conv_from_call(c, "String", &args);
                     return Ty::Str;
@@ -8153,7 +8204,9 @@ impl<'a> Checker<'a> {
                 if let Some(a) = args.first() {
                     // (`String::from('x')`: a `char` is its one-character string already.)
                     let at = self.infer(a, Some(&Ty::Str));
-                    if self.shallow(&at) != Ty::Char {
+                    if self.shallow(&at) != Ty::Char
+                        && !matches!(self.shallow(&at), Ty::Extern(n) if n == "JsString")
+                    {
                         self.check_inferred(a, at, &Ty::Str);
                     }
                 }
@@ -8439,9 +8492,23 @@ impl<'a> Checker<'a> {
                 c.infer(a, None);
             }
         };
+        if let Some(t) = self.js_cast_method(m, name, method, args) {
+            return t;
+        }
         let Some(et) = b.types.get(name) else {
             loose(self);
             return Ty::Unknown; // untyped NS
+        };
+        // (A js_sys wrapper or DOM type has `JsValue`'s methods too, as through js_sys's `Deref`.)
+        let et = match b.types.get("JsValue") {
+            Some(jv)
+                if !et.methods.contains_key(&bare(method))
+                    && crate::bindings::is_js_type(name)
+                    && jv.methods.get(&bare(method)).is_some_and(|s| !s.is_static) =>
+            {
+                jv
+            }
+            _ => et,
         };
         let Some(sig) = et.methods.get(&bare(method)) else {
             let msg = if et.fields.contains_key(&bare(method)) {
@@ -8507,7 +8574,14 @@ impl<'a> Checker<'a> {
                 None => sig.variadic.clone().unwrap_or(Ty::Unknown),
             };
             if ty == Ty::Unknown {
-                self.infer(a, None);
+                let t = self.infer(a, None);
+                // (`Reflect::get(&o, &"key".into())`: a `JsValue` parameter is what an
+                // unsettled `.into()` converts to.)
+                if matches!(self.shallow(&t), Ty::Var(_))
+                    && self.var_kind(&t) == Some(VarKind::General)
+                {
+                    self.unify(&t, &Ty::Extern("JsValue".into()));
+                }
             } else if matches!(&ty, Ty::Extern(n) if n == "ReactNode") {
                 // `ns.print_raw(x)`: a node, text, a number, ..
                 self.check_node_arg(a);
@@ -9042,6 +9116,18 @@ impl<'a> Checker<'a> {
                     {
                         let rr = self.range(r.syntax());
                         self.slot_args.insert(rr);
+                    }
+                    // `&mut None` / `&mut CONST` (no local, no static): a temporary's cell.
+                    ast::Expr::PathExpr(p)
+                        if p.path().is_some_and(|p| {
+                            p.as_single_name_ref().is_none_or(|n| {
+                                let n = n.text().to_string();
+                                self.lookup(&n).is_none() && !self.statics.contains(&n) && !self.static_muts.contains(&n)
+                            }) && p.qualifier().is_none_or(|q| q.to_string() != "self")
+                        }) =>
+                    {
+                        let rr = self.range(r.syntax());
+                        self.temp_cells.insert(rr);
                     }
                     ast::Expr::PathExpr(_) => self.box_if_needed(&inner),
                     // `&mut *x` reborrows the cell.

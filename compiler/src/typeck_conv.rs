@@ -1330,6 +1330,17 @@ impl Checker<'_> {
                 {
                     Some(Conv::Identity)
                 }
+                // `arr.into()` of a js_sys wrapper (`Array`, `Object`, ..) or DOM value as a
+                // `JsValue`, `s.into()` of a `JsString` as a `String` and back: the value itself.
+                (Ty::Extern(src), Ty::Extern(n))
+                    if n == "JsValue" && crate::bindings::is_js_type(src) =>
+                {
+                    Some(Conv::Identity)
+                }
+                (Ty::Extern(src), Ty::Str) if src == "JsString" => Some(Conv::Wrap {
+                    js: "String".into(),
+                }),
+                (Ty::Str, Ty::Extern(n)) if n == "JsString" => Some(Conv::Identity),
                 // `"home".into()` / `1.0.into()` / `vec![].into()` as a bindings enum (`FlagValue`):
                 // a variant's payload is the value itself.
                 (src, Ty::Extern(n))

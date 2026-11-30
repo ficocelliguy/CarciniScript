@@ -1142,9 +1142,11 @@ impl Codegen<'_> {
             }
             ["mem", "swap"] => {
                 let (a, b) = (args.first()?.clone(), args.get(1)?.clone());
-                let (af, _) = self.emit_expr(&strip_refs(&a), None);
+                let (af, at) = self.emit_expr(&strip_refs(&a), None);
                 let (bf, _) = self.emit_expr(&strip_refs(&b), None);
-                if is_place_ref(&a) && is_place_ref(&b) {
+                // (`&mut` bindings to numbers, strings or `Option`s read their cells: `a[0]`, a
+                // place too.)
+                if is_place_ref(&a) && is_place_ref(&b) || cell_valued(&at) {
                     // `[a, b] = [b, a]`
                     let mut f = Frag::mapped(start, "([");
                     f.append(af.clone())
@@ -1163,13 +1165,13 @@ impl Codegen<'_> {
             }
             ["mem", "replace" | "take"] => {
                 let a = args.first()?.clone();
-                let (af, _) = self.emit_expr(&strip_refs(&a), None);
+                let (af, at) = self.emit_expr(&strip_refs(&a), None);
                 let new = if tail[1] == "take" {
                     Frag::text(default_value(self.types.range_defaults.get(&self.range_of(c.syntax())).unwrap_or(&ty)).unwrap_or_else(|| "undefined".into()))
                 } else {
                     emit(self, 1)
                 };
-                if is_place_ref(&a) {
+                if is_place_ref(&a) || cell_valued(&at) {
                     // `(($old, $new) => (a = $new, $old))(a, value)`
                     let mut f = Frag::mapped(start, "(($o, $n) => (");
                     f.append(af.clone())
@@ -1632,4 +1634,15 @@ fn let_type_of(node: &SyntaxNode) -> Option<ast::Type> {
         }
         n = p;
     }
+}
+
+/// What `mem::swap` / `replace` / `take` reach through a `&mut` binding (`a: &mut i32`, `let r =
+/// &mut s;`): a number, string, bool, char or `Option` lives in a cell, which the binding reads
+/// as an assignable place (`a[0]`), not an object whose contents could be swapped.
+fn cell_valued(t: &Ty) -> bool {
+    let t = match t {
+        Ty::MutRef(i) => i,
+        t => t,
+    };
+    t.is_js_primitive() || matches!(t, Ty::Option(_))
 }

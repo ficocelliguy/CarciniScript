@@ -1416,6 +1416,31 @@ impl Checker<'_> {
                         format!("`#[serde({k} = \"..\")]` is not supported (field `{}` of `{name}`): JSON goes by the field's type", f.name),
                     );
                 }
+                if let Some(p) = &a.skip_if {
+                    use crate::json::SkipIf;
+                    let found = match crate::json::skip_if(p) {
+                        // (The file's functions aren't collected yet.)
+                        Some(SkipIf::Fn(None, g)) => node
+                            .ancestors()
+                            .last()
+                            .into_iter()
+                            .flat_map(|r| r.children())
+                            .filter_map(ast::Fn::cast)
+                            .any(|f| f.name().is_some_and(|n| n.text() == g.as_str())),
+                        Some(SkipIf::Fn(Some(t), g)) => {
+                            let t = if t == "Self" { name.clone() } else { t };
+                            self.adts.method(&t, &g).is_some()
+                        }
+                        Some(_) => true,
+                        None => false,
+                    };
+                    if !found {
+                        self.error(
+                            node,
+                            format!("`#[serde(skip_serializing_if = \"{p}\")]` (field `{}` of `{name}`): only `Option::is_none` / `is_some`, a collection's or string's `is_empty`, `Not::not` and the file's own functions are supported", f.name),
+                        );
+                    }
+                }
                 if a.flatten && !self.flattenable(&f.ty) {
                     self.error(
                         node,
@@ -1426,6 +1451,32 @@ impl Checker<'_> {
         }
         if info.content.is_some() && info.tag.is_none() {
             self.error(node, "`#[serde(content = \"..\")]` can only be used together with `tag = \"..\"`");
+        }
+        // `#[serde(transparent)]`: a struct with exactly one field that isn't skipped.
+        if info.transparent {
+            let kept = if def.is_enum {
+                None
+            } else {
+                Some(
+                    def.variants[0]
+                        .fields
+                        .iter()
+                        .filter(|f| {
+                            !info.fields.get(&(String::new(), f.name.clone())).is_some_and(|a| {
+                                a.skip_serializing && a.skip_deserializing
+                            })
+                        })
+                        .count(),
+                )
+            };
+            match kept {
+                None => self.error(node, "#[serde(transparent)] is not allowed on an enum"),
+                Some(1) => {}
+                Some(_) => self.error(
+                    node,
+                    "#[serde(transparent)] requires struct to have at most one transparent field",
+                ),
+            }
         }
         if info.untagged && info.tag.is_some() {
             self.error(node, "enum cannot be both untagged and internally tagged");
@@ -1444,6 +1495,71 @@ impl Checker<'_> {
                     );
                 }
             }
+        }
+        self.serde_conversions(&name, &info, node);
+    }
+
+    /// `#[serde(from = "T")]` / `try_from` / `into` of `name`: the file's `From` / `TryFrom`
+    /// impl each one converts with, kept for the JSON schema.
+    fn serde_conversions(&mut self, name: &str, info: &crate::json::SerdeInfo, node: &SyntaxNode) {
+        use crate::adt::Conv;
+        let lower = |c: &mut Self, text: &str| {
+            crate::layout::parse_type(text).map(|t| c.lower_type(&t))
+        };
+        let this = Ty::Adt(name.to_string(), Vec::new());
+        let mut convs = crate::json::SerdeConvs::default();
+        if let Some(text) = &info.from
+            && let Some(t) = lower(self, text)
+        {
+            match self.pick_from(name, &t) {
+                Some(key) => {
+                    convs.from = Some((t, Conv::From { adt: name.to_string(), key }));
+                }
+                None => {
+                    let msg = format!("the trait bound `{name}: From<{text}>` is not satisfied");
+                    self.error(node, msg);
+                }
+            }
+        }
+        if let Some(text) = &info.try_from
+            && let Some(t) = lower(self, text)
+        {
+            if self.adts.method(name, "try_from").is_some() {
+                let key = self.pick_alt_by_item(name, "try_from", 0, &t, node);
+                convs.try_from = Some((t, Conv::TryFrom { adt: name.to_string(), key }));
+            } else {
+                let msg = format!("the trait bound `{name}: TryFrom<{text}>` is not satisfied");
+                self.error(node, msg);
+            }
+        }
+        if let Some(text) = &info.into
+            && let Some(t) = lower(self, text)
+        {
+            // `impl From<Self> for T` (also for a built-in `T`, `impl From<Self> for String`), or
+            // `impl Into<T> for Self`.
+            let owner = match &t {
+                Ty::Adt(n, _) => Some(n.clone()),
+                other => crate::adt::ext_key_of(other).map(str::to_string),
+            };
+            let conv = owner
+                .filter(|o| self.adts.from_impls.contains_key(o))
+                .and_then(|o| self.pick_from(&o, &this).map(|key| Conv::From { adt: o, key }))
+                .or_else(|| {
+                    self.adts
+                        .method(name, "into")
+                        .is_some()
+                        .then(|| Conv::Method { key: "into".into() })
+                });
+            match conv {
+                Some(conv) => convs.into = Some((t, conv)),
+                None => {
+                    let msg = format!("the trait bound `{name}: Into<{text}>` is not satisfied");
+                    self.error(node, msg);
+                }
+            }
+        }
+        if convs.from.is_some() || convs.try_from.is_some() || convs.into.is_some() {
+            self.serde_convs.insert(name.to_string(), convs);
         }
     }
 

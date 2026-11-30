@@ -6,6 +6,21 @@ All notable changes to CarciniScript are listed here. The format follows
 
 ## Unreleased
 
+- **wasm-bindgen and js_sys ports compile:** `use wasm_bindgen::prelude::*;` and
+  `wasm_bindgen::JsValue` name the `js` crate, as `js_sys` does. js_sys's `Array` (`new`, `of1`..`of5`,
+  `from`, `push` / `pop`, `get` / `set`, `length`, `iter()`, `to_vec()`, `join`, `slice`, ..),
+  `Object` (`new`, `keys` / `values` / `entries`, `assign`, `freeze`, `has_own_property`, ..),
+  `Reflect` (`get` / `set` / `has` / `delete_property` / `own_keys` / `apply`, with a JS
+  exception as the `Err`), `Function` (`new_with_args`, `call0`..`call3`, `apply`, `bind`) and
+  `JsString` (`String::from(s)`, `s.into()`), with `JsValue`'s methods on each. wasm-bindgen's
+  `JsCast` (`dyn_into::<Array>()`, `dyn_ref`, `unchecked_into`, `unchecked_ref`,
+  `is_instance_of`) and `Closure` (`new` / `wrap` / `once` / `once_into_js`,
+  `as_ref().unchecked_ref::<Function>()`, `forget`). A `&"key".into()` given to a `JsValue`
+  parameter converts to one.
+- **`#[serde(transparent)]`** writes and reads a one-field struct as its field, and
+  **`#[serde(from = "T")]` / `try_from` / `into`** convert through the file's `From` / `TryFrom`
+  impls (a `try_from` error's text is serde_json's error, at serde_json's position), where all
+  four were ignored.
 - **Bundled `strsim` and `tap`:** strsim 0.11's metrics (`levenshtein`, `damerau_levenshtein`,
   `osa_distance`, `jaro`, `jaro_winkler`, `sorensen_dice`, `hamming`, the normalized and
   `generic_*` forms) give its exact distances and scores; tap's `.tap(..)` / `.tap_mut(..)`,
@@ -120,6 +135,71 @@ All notable changes to CarciniScript are listed here. The format follows
   impl by the element type. And a trait default method naming `Self` inside another type
   (`-> W<Self, R>`) inherited by `Vec<u8>` or a generic struct lost the type arguments, so a
   `{:?}` of the result printed `[1.0]` for `[1]` or `"c"` for `'c'`.
+- **`BufRead` for `&[u8]`:** `s.read_line(..)`, `read_until`, `fill_buf` / `consume` and
+  `lines()` on a slice binding advance it, and a generic `impl<R: BufRead> BufRead for W<R>`
+  over a `&[u8]` works (its `read_line` threw "x[name] is not a function").
+- **`IterMut::into_slice()`:** a view of the items not yet taken, so writes reach the slice;
+  for numbers and strings too, after `next()` and `next_back()`.
+- **`<RandomState as BuildHasher>::Hasher`** as a type: `DefaultHasher`.
+- **`Self` in an impl's associated type:** `type W = [Self; Self::ROUNDS];`, `type All =
+  Vec<Self>;` ("cannot find type `Self`").
+- **Const arguments from `const fn` builders:** `Iso<{ Config::DEFAULT.set(7).encode() }>`
+  (time's shape), with `Self { .. }` and `..self` in the bodies, chained methods and an
+  associated `const fn` constructor (`Config::new(4).encode()`).
+- **A `&mut` to a number or string from an `if let` / `match`:** `let h = if let Some(t) =
+  o.as_mut() { t } else { o.insert(4) };` (also through a `&mut Option` parameter or a field)
+  is a slot over the `Option`, so `*h += 1` writes it. The `if let` form was a false "cannot
+  borrow `h` as mutable"; the `match` form crashed with "Assignment to constant variable".
+- **Fixed:** `f(&mut None)` into a `&mut Option<T>` parameter passed `null`, so reading it threw
+  "Cannot read properties of null".
+- **Fixed:** a `char` range kept as a value (`let r = 'a'..'d';`) printed as `Iter(['a', 'b',
+  'c'])` and its `contains` was always `false`; it prints `'a'..'d'` and compares by code point.
+- **`slice::from_mut(&mut x)` of a number, string, bool or `Option`:** a one-element slice whose
+  item is `x` (it was a compile error, and as a call argument a copy, so `bump(slice::from_mut(&mut
+  x))` left `x` unchanged).
+- **Fixed:** `Default::default()` of an array type gave `[]` where the array was written as a
+  return type, a struct field or a tuple's item (`fn w() -> [u8; 3] { Default::default() }`), or
+  as an impl's `type W = [u8; 3]` named `Self::W`. And a trait's default method making its
+  `Self::W` (`Default::default()` / `Self::W::default()`) returned `undefined` for any type.
+- **`try_into()` to an array checks the length a closure writes:** its return type (`|s| ->
+  Option<[u8; 2]> { s.try_into().ok() }`) or the parameter of a local closure it's passed to
+  (`let f = |a: [u8; 2]| ..; f(s.try_into()?)`). Both were `Ok` whatever the length.
+- **Fixed:** `mem::swap(a, b)`, `mem::replace(r, v)` and `mem::take(r)` through a `&mut`
+  binding or parameter to a number, string or `Option` (`fn f(s: &mut String) { mem::take(s); }`,
+  `let (p, q) = (&mut x, &mut y); mem::swap(p, q);`) did nothing or threw "Cannot delete
+  property '0'".
+- **Fixed:** a reborrow `let r2 = &mut *r;` of a `&mut String` / `&mut i32` local copied the
+  value, so `r2.push(..)` threw "Assignment to constant variable".
+- **Corpus survey:** a std gap in a crate a bundled prelude emulates (rayon's own `.drive()` on
+  its `ParallelIterator`, an alias of `Iterator` here) and an `impl Read for ..` whose trait comes
+  through `use crate::io::{..}` are filed as external names, not std gaps.
+- **serde's `skip_serializing_if`, `alias` and `deny_unknown_fields`** (serde_json and `JSON`):
+  a field is left out when `Option::is_none` / `is_some`, a collection's or string's
+  `is_empty`, `Not::not` or one of the file's functions says so (another path is a compile
+  error); an `alias` key is read like the field's own; and with `deny_unknown_fields` a key no
+  field takes is serde's "unknown field `z`, expected one of `x`, `y`" at its position. All
+  three were ignored, so `None` fields were written as `null` and aliased keys were "missing
+  field". A duplicate field's error is now placed after its key, as serde_json places it.
+- **Renamed imports inside a block** (`fn f() { use geo::Point as P; .. }`, `use
+  std::collections::HashMap as M;`, a list, a constant, a function, a module) are the block's
+  alone, so a file item of that name doesn't clash ("renaming the imported type isn't
+  supported .. inside a block") and the name isn't visible past the block.
+- **`use geo::shapes;` (or `as sh`) of a `mod` file's inline module**, then `shapes::Circle { .. }`
+  or `shapes::unit()`, also in macro arguments and nested (`use geo::a::b;` then `b::X`). It was
+  "cannot find struct `shapes::Circle`".
+- **Error messages and hover name types as the source does**: `Circle`, not `shapes__Circle`
+  (an inline module's type in a `mod` file), and `bytes::Shlex`, not `Shlex__bytes` (a `mod`
+  file's type named like one of the file's).
+- **`try_into()` to an array checks the length a closure's parameter type writes**:
+  `.map(|a: [u8; 2]| ..)`, `.ok().map(..)`, `.and_then(..)`, `.is_ok_and(..)`,
+  `.is_some_and(..)`. These were `Ok` whatever the length.
+- **Bundled `base64`** (0.22): the `general_purpose` engines (`STANDARD`, `URL_SAFE` and their
+  `_NO_PAD` forms) and the `prelude`'s `BASE64_*` names, with `encode` / `encode_string` /
+  `decode` / `decode_vec` and base64's padding rules and `DecodeError`s.
+- **`js_sys` is the `js` crate**, and `Math` has JS's functions (`Math::floor(x)`,
+  `Math::hypot(x, y)`, `clz32`, `imul`, ..) and `Date::new_0()`, as `js_sys` names them.
+- **Fixed:** a function used only by a `#[serde(skip_serializing_if = "..")]` or `default =
+  ".."` was reported as never used.
 
 ## 0.1.2
 

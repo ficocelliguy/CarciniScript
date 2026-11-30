@@ -63,6 +63,8 @@ const STD_MACROS = set(`format_args include include_bytes include_str concat env
   debug_assert_ne write writeln print println eprint eprintln format panic unreachable todo unimplemented vec dbg
   is_x86_feature_detected is_aarch64_feature_detected concat_idents trace_macros log_syntax const_format_args
   addr_of addr_of_mut offset_of`);
+// Crates a bundled prelude emulates (by registry directory name).
+const EMULATED = /^(rayon|rayon-core|itertools|num-integer|num-traits|regex-automata|regex|syn|quote|proc-macro2)-\d/;
 const PRIMS = set("u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 bool char str");
 const isGenericParam = n => /^[A-Z][A-Z0-9]?$/.test(n);
 const base = n => n.replace(/<.*$/s, "").replace(/^(&|\*const |\*mut |mut |dyn |impl )+/, "").split("::").pop().trim();
@@ -176,6 +178,9 @@ function classify(m, lineText, file) {
     const t = n.replace(/^impl /, "").replace(/ for \.\.$/, ""); const tb = base(t);
     if (thr(tb)) return ["THREAD", tb];
     if ((STD.has(tb) || tb === "Error") && ownType(tb, t.replace(/<.*$/s, ""), file)) return ["EXT", "crate trait named like std"];
+    // (`use crate::io::{Read, Write};`: the trait as another file of the crate has it, maybe a
+    // re-export of std's, which this file can't see.)
+    if (STD.has(tb) && file.uses.some(u => LOCAL_ROOT.test(u) && new RegExp(`\\b${tb}\\b`).test(u))) return ["EXT", "trait imported from another file"];
     return STD.has(tb) || tb === "Error" ? ["STD", "impl " + tb] : ["EXT", "impl external trait"];
   }
   if (/^macro `[^`]*!`/.test(m)) {
@@ -269,6 +274,9 @@ function classifyFile(f) {
     let i = d.line-1, depth = 0;
     while (i < L.length) { const t = L[i].trim(); if (depth > 0 || t.startsWith("#") || t.startsWith("//") || t === "") { depth = Math.max(0, depth + (t.match(/\[/g)||[]).length - (t.match(/\]/g)||[]).length); i++; continue; } break; }
     let [cat, why] = classify(d.message, (L[i]||"").trim(), file);
+    // A std gap in a crate a bundled prelude emulates is that prelude's alias (rayon's
+    // `ParallelIterator` is `Iterator` here, so its own `.drive()` is "not supported"): external.
+    if (cat === "STD" && EMULATED.test(file.crate) && /^(iterator adapter|method) /.test(why)) [cat, why] = ["EXT", "bundled prelude alias in the crate it emulates"];
     // A parse error on a line with a macro call is in that macro's expansion.
     if (cat === "PARSE" && /[\w:]+!\s*[\(\[\{]/.test(L[d.line-1] || "")) [cat, why] = ["LANG", "macro_rules expansion"];
     // (A bare "mismatched types" keeps its types in the label: `lb`, for the finer sort.)

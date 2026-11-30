@@ -293,3 +293,78 @@ pub fn rename_in_module(text: &str, module: &str, names: &[String]) -> String {
     crate::alias::apply(&mut out, &mut map, &mut edits);
     out
 }
+
+/// `text` (a diagnostic or a hover) with the mangled type names written as the source names
+/// them: `Shlex__bytes` (this module's `mangle`) as `bytes::Shlex`, `Vec__file` (a file's own
+/// type named like std's) and `ID__self` as `Vec` / `ID`, and `shapes__Circle` (an inline
+/// module's item, `modflat`) as `Circle`. Only capitalized names with lowercase module
+/// segments, so a name written with `__` stays as it is.
+pub fn source_names(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("__") {
+        return text.into();
+    }
+    let module = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_lowercase())
+            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+    let ty = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_uppercase())
+            && s.chars().all(|c| c.is_ascii_alphanumeric())
+            && s.chars().any(|c| c.is_ascii_lowercase())
+    };
+    let shown = |word: &str| -> Option<String> {
+        let segs: Vec<&str> = word.split("__").collect();
+        if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+            return None;
+        }
+        let (first, rest) = segs.split_first()?;
+        if ty(first) && rest.iter().all(|s| module(s)) {
+            return Some(match rest {
+                ["file" | "self"] => first.to_string(),
+                _ => format!("{}::{first}", rest.join("::")),
+            });
+        }
+        let (last, mods) = segs.split_last()?;
+        (ty(last) && mods.iter().all(|s| module(s))).then(|| last.to_string())
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        match shown(word) {
+            Some(s) => out.push_str(&s),
+            None => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out.into()
+}
+
+#[cfg(test)]
+mod source_name_tests {
+    use super::source_names;
+
+    #[test]
+    fn mangled_types_read_as_written() {
+        assert_eq!(
+            source_names("mismatched types: expected `i32`, found `shapes__Circle`"),
+            "mismatched types: expected `i32`, found `Circle`"
+        );
+        assert_eq!(source_names("expected `Shlex`, found `Shlex__bytes`"), "expected `Shlex`, found `bytes::Shlex`");
+        assert_eq!(source_names("`Point__geo__shapes`"), "`geo::shapes::Point`");
+        assert_eq!(source_names("`Vec__file<u8>` and `Vec<u8>`"), "`Vec<u8>` and `Vec<u8>`");
+        assert_eq!(source_names("`a__b__Grid<T>`"), "`Grid<T>`");
+        // (Not a mangled type: written so.)
+        for s in ["`MY__CONST`", "`__strsim_hamming`", "`my__var`", "`util__double`", "`A__B`", "`x____Y`"] {
+            assert_eq!(source_names(s), s);
+        }
+    }
+}

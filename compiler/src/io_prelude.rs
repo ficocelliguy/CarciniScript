@@ -514,6 +514,27 @@ impl IoRead for Vec<u8> {
     }
 }
 
+/// `impl BufRead for &[u8]`: the slice is its own buffer. (`read_until` without a copy of the
+/// rest per call.)
+impl IoBufRead for Vec<u8> {
+    fn fill_buf(&mut self) -> Result<Vec<u8>, IoError> {
+        Ok(self.clone())
+    }
+    fn consume(&mut self, amt: usize) {
+        let n = std::cmp::min(amt, self.len());
+        self.drain(..n);
+    }
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, IoError> {
+        let n = match self.iter().position(|b| *b == byte) {
+            Some(i) => i + 1,
+            None => self.len(),
+        };
+        buf.extend_from_slice(&self[..n]);
+        self.drain(..n);
+        Ok(n)
+    }
+}
+
 impl IoRead for IoStdin {
     fn read(&mut self, _buf: &mut [u8]) -> Result<usize, IoError> {
         Ok(0)

@@ -99,6 +99,50 @@ impl Checker<'_> {
         Some(Ty::Result(Box::new(t), Box::new(swb_error())))
     }
 
+    /// wasm-bindgen's `JsCast` on a JS value (`JsValue` or a `js` crate type):
+    /// `v.dyn_into::<Array>()` (`Result<Array, JsValue>`), `dyn_ref` (`Option<&Array>`),
+    /// `unchecked_into` / `unchecked_ref` (the value, unchecked) and `is_instance_of` (`bool`).
+    /// The target comes from the turbofish, or else from what the call's use expects. None for
+    /// other methods.
+    pub(super) fn js_cast_method(
+        &mut self,
+        m: &ast::MethodCallExpr,
+        name: &str,
+        method: &str,
+        args: &[ast::Expr],
+    ) -> Option<Ty> {
+        if !matches!(
+            method,
+            "dyn_into" | "dyn_ref" | "unchecked_into" | "unchecked_ref" | "is_instance_of"
+        ) || !crate::bindings::is_js_type(name)
+            || self.bindings.types.get(name).is_some_and(|t| t.methods.contains_key(method))
+        {
+            return None;
+        }
+        self.arg_count(m.syntax(), "method", 0, args.len());
+        let turbofish = m
+            .generic_arg_list()
+            .and_then(|l| l.generic_args().next())
+            .and_then(|g| match g {
+                ast::GenericArg::TypeArg(ta) => ta.ty(),
+                _ => None,
+            })
+            .map(|t| self.lower_type(&t));
+        let target = turbofish.unwrap_or_else(|| self.fresh(VarKind::General));
+        if let Ty::Extern(t) = self.shallow(&target)
+            && !crate::bindings::is_js_type(&t)
+        {
+            let msg = format!("the trait bound `{t}: JsCast` is not satisfied");
+            self.error(m.syntax(), msg);
+        }
+        Some(match method {
+            "dyn_into" => Ty::Result(Box::new(target), Box::new(Ty::Extern(name.to_string()))),
+            "dyn_ref" => Ty::Option(Box::new(target)),
+            "is_instance_of" => Ty::Bool,
+            _ => target,
+        })
+    }
+
     /// Whether `use serde_wasm_bindgen::{from_value, ..}` brought in `f`.
     fn swb_imported(&self, f: &str) -> bool {
         swb_imports(self.src).iter().any(|n| n == f)

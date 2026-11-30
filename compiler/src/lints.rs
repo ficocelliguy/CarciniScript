@@ -2649,6 +2649,19 @@ impl Linter<'_> {
                 continue;
             }
             let ds = derives(it.node.children().filter_map(ast::Attr::cast));
+            // (`#[serde(skip_serializing_if = "is_zero")]` / `default = "..."`: the derived impl
+            // calls the function.)
+            if ds.iter().any(|d| d == "Serialize" || d == "Deserialize") {
+                for t in it.node.descendants_with_tokens().filter_map(|e| e.into_token()) {
+                    if t.kind() == K::STRING
+                        && t.parent_ancestors().any(|a| ast::Attr::cast(a).is_some_and(|a| a.path().is_some_and(|p| p.syntax().text() == "serde")))
+                    {
+                        for seg in t.text().trim_matches('"').split("::") {
+                            uses.all(seg.trim());
+                        }
+                    }
+                }
+            }
             if ds.iter().any(|d| !TRIVIAL_DERIVES.contains(&d.as_str())) {
                 reads_all.insert(it.name.clone());
                 uses.constructed.insert(it.name.clone());

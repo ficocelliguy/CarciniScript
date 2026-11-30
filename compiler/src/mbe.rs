@@ -2641,6 +2641,8 @@ pub fn preprocess_with(
     if crate::assocbounds::has_assoc_bounds(&text) {
         changed |= crate::assocbounds::expand_assoc_bounds(&mut text, &mut map);
     }
+    // `fn f() { use geo::Point as P; .. }`: the block's `P` written `geo::Point`.
+    changed |= crate::alias::expand_block_renames(&mut text, &mut map);
     // `use geo::shapes::Circle;` with `pub mod shapes { .. }` inside `geo.rs`.
     if crate::alias::has_inline_module_imports(&text) {
         changed |= crate::alias::expand_inline_module_imports(&mut text, &mut map, procs);

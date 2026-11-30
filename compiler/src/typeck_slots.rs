@@ -526,10 +526,10 @@ impl Checker<'_> {
             ast::Expr::IfExpr(i) => {
                 let mut any = false;
                 if let Some(b) = i.then_branch() {
-                    any |= self.keep_slot(&ast::Expr::BlockExpr(b));
+                    any |= self.keep_arm_slot(&ast::Expr::BlockExpr(b));
                 }
                 match i.else_branch() {
-                    Some(ast::ElseBranch::Block(b)) => any |= self.keep_slot(&ast::Expr::BlockExpr(b)),
+                    Some(ast::ElseBranch::Block(b)) => any |= self.keep_arm_slot(&ast::Expr::BlockExpr(b)),
                     Some(ast::ElseBranch::IfExpr(e)) => any |= self.keep_slot(&ast::Expr::IfExpr(e)),
                     None => {}
                 }
@@ -544,7 +544,7 @@ impl Checker<'_> {
                     .collect();
                 let mut any = false;
                 for a in arms {
-                    any |= self.keep_slot(&a);
+                    any |= self.keep_arm_slot(&a);
                 }
                 any
             }
@@ -554,6 +554,77 @@ impl Checker<'_> {
             },
             _ => false,
         }
+    }
+
+    /// An `if` / `match` arm kept as a slot (`keep_slot`). Beside what `keep_slot` takes: the
+    /// arm's own binding aliasing a place (`Some(t) => t` with `o.as_mut()` matched, `t` being
+    /// `o[0]`), and `o.insert(x)` / `o.get_or_insert(x)` of an `Option` (`place_cells`).
+    fn keep_arm_slot(&mut self, e: &ast::Expr) -> bool {
+        let mut tail = strip_parens(e);
+        while let ast::Expr::BlockExpr(b) = &tail
+            && let Some(t) = b.stmt_list().and_then(|l| l.tail_expr())
+        {
+            tail = strip_parens(&t);
+        }
+        match &tail {
+            ast::Expr::PathExpr(p)
+                if !self.is_ref_local(&tail)
+                    && self
+                        .raw
+                        .get(&self.range(p.syntax()))
+                        .is_some_and(|t| self.slot_elem(&self.zonk(t)))
+                    && self.place_alias_arm(p) =>
+            {
+                let r = self.range(p.syntax());
+                self.place_cells.insert(r, false);
+                true
+            }
+            ast::Expr::MethodCallExpr(m)
+                if m.name_ref().is_some_and(|n| {
+                    matches!(
+                        n.text(),
+                        "insert" | "get_or_insert" | "get_or_insert_with" | "get_or_insert_default"
+                    )
+                }) && m.receiver().is_some_and(|r| {
+                    is_place_expr(&strip_parens(&r))
+                        && self
+                            .raw
+                            .get(&self.range(r.syntax()))
+                            .is_some_and(|t| matches!(self.zonk(t), Ty::Option(p) if self.slot_elem(&p)))
+                }) =>
+            {
+                let r = self.range(m.syntax());
+                self.place_cells.insert(r, true);
+                true
+            }
+            _ => self.keep_slot(e),
+        }
+    }
+
+    /// `p`, an arm's value, is a binding of that arm's pattern that aliases the matched place
+    /// (`mut_bindings`): the `t` of `Some(t) => t` / `if let Some(t) = o.as_mut() { t }`.
+    pub(super) fn place_alias_arm(&self, p: &ast::PathExpr) -> bool {
+        let Some(n) = p.path().and_then(|p| p.as_single_name_ref()) else {
+            return false;
+        };
+        let pat = p.syntax().ancestors().find_map(|a| {
+            if let Some(arm) = ast::MatchArm::cast(a.clone()) {
+                return Some(arm.pat());
+            }
+            let i = ast::IfExpr::cast(a)?;
+            let inside = i.then_branch().is_some_and(|b| b.syntax().text_range().contains_range(p.syntax().text_range()));
+            match i.condition() {
+                Some(ast::Expr::LetExpr(l)) if inside => Some(l.pat()),
+                _ => None,
+            }
+        });
+        let Some(Some(pat)) = pat else { return false };
+        pat.syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|ip| ip.name())
+            .find(|m| m.text() == n.text())
+            .is_some_and(|m| self.mut_bindings.contains(&self.range(m.syntax())))
     }
 
     /// `&mut x` (`r`: the `&mut`, `p`: `x`) kept as a slot: a plain local goes into a box, which

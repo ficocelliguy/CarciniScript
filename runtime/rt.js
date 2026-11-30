@@ -107,6 +107,10 @@
     }
     // (Raw pointers are `Copy`, compared and hashed by where they point.)
     $clone() {
+      if (this.it instanceof CharRangeIt) {
+        const r = this.it;
+        return new Iter(new CharRangeIt(r.i, r.hi, r.incl, r.c));
+      }
       return this;
     }
     $eq(o) {
@@ -1175,6 +1179,21 @@
       return DONE;
     }
   }
+  // `v.iter_mut()` of numbers, strings or bools: each item is a slot whose `[1]` reads and
+  // writes `a[i]`. (Not an `ArrayIt`, whose fast paths hand out the elements themselves; the
+  // position is kept for `into_slice`.)
+  class SlotArrayIt extends AdapterIt {
+    constructor(a) {
+      super();
+      this.a = a;
+      this.i = 0;
+      this.end = a.length;
+    }
+    next() {
+      if (this.i < this.end) return { value: rt.$vecSlot(this.a, this.i++), done: false };
+      return DONE;
+    }
+  }
   // `iter().rev()` of an `ArrayIt`: its items from the back (`next_back`: the source keeps the
   // front, as `by_ref().rev()` needs).
   class ArrayRevIt extends AdapterIt {
@@ -1389,6 +1408,28 @@
     }
   }
 
+  // A `char` range (`'a'..'d'`, `'a'..='c'`), kept as a value as integer ranges are: `c` is the next
+  // code point, `e` the one past the last; surrogates are skipped. `i` / `hi` are the bounds as
+  // chars, for `{:?}`, `contains` and `==`.
+  class CharRangeIt extends AdapterIt {
+    constructor(lo, hi, incl, c = lo.codePointAt(0)) {
+      super();
+      this.c = c;
+      this.e = hi.codePointAt(0) + (incl ? 1 : 0);
+      this.hi = hi;
+      this.incl = incl;
+      this.open = false;
+    }
+    get i() {
+      return String.fromCodePoint(this.c);
+    }
+    next() {
+      if (this.c >= 0xd800 && this.c <= 0xdfff) this.c = 0xe000;
+      if (this.c < this.e) return { value: String.fromCodePoint(this.c++), done: false };
+      return DONE;
+    }
+  }
+
   class Iter {
     constructor(it) {
       this.it = it;
@@ -1496,7 +1537,7 @@
     // `slice::Iter` does (`Iter([1, 2])`); like `$clone`, it reads the source once.
     $dbg(f = rt.$dbg, name = "Iter") {
       const r = this.it;
-      if (!(r instanceof RangeIt)) {
+      if (!(r instanceof RangeIt || r instanceof CharRangeIt)) {
         const all = Array.from(iterable(r));
         this.it = all[Symbol.iterator]();
         return `${name}([${all.map((x) => f(x)).join(", ")}])`;
@@ -1506,6 +1547,7 @@
     $eq(o) {
       const a = this.it;
       const b = o?.it;
+      if (a instanceof CharRangeIt) return b instanceof CharRangeIt && a.c === b.c && a.hi === b.hi && a.incl === b.incl;
       return a instanceof RangeIt && b instanceof RangeIt && a.i === b.i && a.hi === b.hi && a.incl === b.incl && a.open === b.open;
     }
     // `it.clone()`: an iterator over what's left, independent of this one.
@@ -1553,9 +1595,19 @@
       this.it = all[Symbol.iterator]();
       return all.slice();
     }
+    // `into_slice()` of a `slice::IterMut`: a view of the items not yet taken, so writes through
+    // it reach the slice.
+    $intoSlice() {
+      const it = this.it;
+      if (it instanceof SlotArrayIt || it instanceof ArrayIt) return rt.$sliceMut(it.a, it.i, it.end, false, "");
+      const all = Array.from(iterable(it));
+      this.it = all[Symbol.iterator]();
+      return all.slice();
+    }
     // Double-ended steps collect what's left first: JS iterators only go forward.
     $nextBack() {
       const it = this.it;
+      if (it instanceof SlotArrayIt) return it.end > it.i ? some(rt.$vecSlot(it.a, --it.end)) : null;
       if (it instanceof ArrayIt) return it.end > it.i ? some(it.a[--it.end]) : null;
       const all = Array.from(iterable(this.it));
       if (all.length === 0) return null;
@@ -4076,6 +4128,20 @@
         },
       };
     },
+    // `slice::from_mut(&mut x)` of a number, string or bool: a one-element slice whose item reads
+    // and writes `x` (a local's cell is one already; a field's or element's slot gets a view).
+    $slotSlice(s) {
+      if (Array.isArray(s)) return s;
+      const a = [undefined];
+      Object.defineProperty(a, 0, {
+        get: () => s[0],
+        set: (v) => {
+          s[0] = v;
+        },
+        enumerable: true,
+      });
+      return a;
+    },
     // An item of `v.iter_mut().enumerate()` bound whole (`for e in ..`): `(i, &mut v[i])`, whose
     // `[1]` reads and writes the element.
     $enumPair(i, get, set) {
@@ -4297,10 +4363,7 @@
     // `v.iter_mut()` of numbers, strings or bools outside a loop by index: each item is a slot
     // whose `[1]` reads and writes the element.
     $iterMutSlots(a) {
-      a = arr(a);
-      return Iter.of(function* () {
-        for (let i = 0; i < a.length; i++) yield rt.$vecSlot(a, i);
-      });
+      return new Iter(new SlotArrayIt(arr(a)));
     },
     // `map.values_mut()` / `map.iter_mut()` of numbers, strings or bools outside a `for` loop: an
     // iterator of slots over the values (`pairs`: `[k, slot]` items).
@@ -4608,6 +4671,10 @@
     },
     $rangeHas(r, x) {
       const it = r.it;
+      if (it instanceof CharRangeIt) {
+        const c = x.codePointAt(0);
+        return c >= it.c && c < it.e;
+      }
       return x >= it.i && (it.hi === null || (it.incl ? x <= it.hi : x < it.hi));
     },
     // `len()` without using the range up.
@@ -4627,13 +4694,7 @@
     },
     // `lo..hi`, `lo..=hi` and `lo..` (hi null); chars when `isChar`, skipping surrogates.
     $range(lo, hi, inclusive, isChar) {
-      if (isChar) {
-        const a = lo.codePointAt(0);
-        const b = hi.codePointAt(0) + (inclusive ? 1 : 0);
-        return Iter.of(function* () {
-          for (let c = a; c < b; c++) if (c < 0xd800 || c > 0xdfff) yield String.fromCodePoint(c);
-        });
-      }
+      if (isChar) return new Iter(new CharRangeIt(lo, hi, inclusive));
       // `i128` / `u128` ranges step in BigInts.
       const one = typeof (lo ?? hi) === "bigint" ? 1n : 1;
       const end = hi === null ? Infinity : inclusive ? hi + one : hi;
@@ -6973,6 +7034,11 @@
     }
   }
   rt.JsonError = JsonError;
+  // (`#[serde(try_from = "T")]`: the `TryFrom` impl's value, or its error's text as serde's error.)
+  rt.$jsonTryFrom = (r) => {
+    if (r.$tag === 0) return r[0];
+    throw new JsonError(rt.$disp(r[0]));
+  };
 
   function jsonSchema(s) {
     if (s.t === "lazy") {
@@ -7254,6 +7320,9 @@
         return arr(s.s.map((e, i) => sub(v[i], e)));
       case "map":
         return obj(Array.from(v.$entries(), ([k, x]) => [String(k), sub(x, s.v)]));
+      // (`#[serde(transparent)]`, `into = "T"`: written as what `out` makes of it.)
+      case "conv":
+        return s.out ? jsonOut(s.out(v), s.so, pretty, ind) : jsonOut(v, s.base, pretty, ind);
       case "cell":
         return jsonOut(v.v, s.s, pretty, ind);
       case "jsonvalue":
@@ -7297,6 +7366,8 @@
         return Array.from(v.$entries(), ([k, x]) => [String(k), sub(x, s.v)]);
       case "opt":
         return v == null ? [] : jsonPairs(unsome(v), s.s, sub);
+      case "conv":
+        return s.out ? jsonPairs(s.out(v), s.so, sub) : jsonPairs(v, s.base, sub);
       case "cell":
         return jsonPairs(v.v, s.s, sub);
       case "enum": {
@@ -7324,7 +7395,7 @@
   function fieldPairs(v, fields, sub) {
     const out = [];
     for (const f of fields) {
-      if (f.skipOut) continue;
+      if (f.skipOut || (f.skipIf && f.skipIf(v[f.js]))) continue;
       if (f.flatten) {
         const pairs = jsonPairs(v[f.js], f.s, sub);
         if (pairs === null) throw new JsonError("can only flatten structs and maps");
@@ -7345,6 +7416,8 @@
     return obj(fieldPairs(v, fields, sub));
   }
 
+  // `#[serde(skip_serializing_if = "Vec::is_empty")]` (or a string's, a map's, ..).
+  rt.$jsonEmpty = (v) => (typeof v?.$len === "function" ? v.$len() === 0 : v.length === 0);
   rt.$jsonStringify = (v, schema, pretty) => jsonOut(v, schema, pretty, "");
   // `serde_wasm_bindgen::from_value::<T>(v)` / `to_value(&x)`: through JSON, by `T`'s schema.
   rt.$swbFrom = (v, schema) => rt.$jsonParse(v === undefined ? "null" : JSON.stringify(v), schema);
@@ -8925,6 +8998,67 @@
       return String(v);
     },
     $from: (v) => v,
+    $forget: () => undefined,
+    // (js_sys's wrappers: `Array`, `Object`, `Reflect`, `Function`, `JsString`. What throws in
+    // JS is the `Err` of a fallible one.)
+    $arrNew: () => [],
+    $arrNewLen: (n) => new Array(n),
+    $arrFrom: (v) => (v == null ? [] : Array.from(v)),
+    $arrGet: (a, i) => a[i],
+    $arrSet: (a, i, v) => {
+      a[i] = v;
+    },
+    $arrDelete: (a, i) => {
+      delete a[i];
+    },
+    $arrIter: (a) => rt.$iter(Array.from(a)),
+    $arrToVec: (a) => Array.from(a),
+    $objNew: () => ({}),
+    $objHasOwn: (o, k) => o != null && Object.hasOwn(o, k),
+    $objFromEntries: (v) => jsTry(() => Object.fromEntries(v)),
+    $reflectGet: (t, k) => jsTry(() => Reflect.get(t, k)),
+    $reflectSet: (t, k, v) => jsTry(() => Reflect.set(t, k, v)),
+    $reflectHas: (t, k) => jsTry(() => Reflect.has(t, k)),
+    $reflectDelete: (t, k) => jsTry(() => Reflect.deleteProperty(t, k)),
+    $reflectOwnKeys: (t) => jsTry(() => Reflect.ownKeys(t)),
+    $reflectProto: (t) => jsTry(() => Reflect.getPrototypeOf(t)),
+    $reflectApply: (f, self, args) => jsTry(() => Reflect.apply(f, self, args)),
+    $reflectConstruct: (f, args) => jsTry(() => Reflect.construct(f, args)),
+    $fnCall: (f, self, ...args) => jsTry(() => f.apply(self, args)),
+    $fnApply: (f, self, args) => jsTry(() => f.apply(self, args)),
+    $strIsEmpty: (s) => s.length === 0,
+    $strText: (s) => String(s),
+    // (`v.dyn_into::<Array>()`, `is_instance_of::<Element>()`: whether a JS value is of a
+    // js_sys / `js` crate type, by its JS name.)
+    $is: (v, t) => {
+      switch (t) {
+        case "JsValue":
+          return true;
+        case "Array":
+          return Array.isArray(v);
+        case "Object":
+          return (typeof v === "object" && v !== null) || typeof v === "function";
+        case "Function":
+        case "Closure":
+          return typeof v === "function";
+        case "JsString":
+          return typeof v === "string" || v instanceof String;
+        default: {
+          const c = globalThis[t];
+          return typeof c === "function" ? v instanceof c : typeof v === "object" && v !== null;
+        }
+      }
+    },
+    $dynInto: (v, t) => (rt.$jsv.$is(v, t) ? rt.Ok(v) : rt.Err(v)),
+    $dynRef: (v, t) => (rt.$jsv.$is(v, t) ? v : null),
+  };
+  // (A JS exception as the `Err` of a js_sys `Result`.)
+  const jsTry = (f) => {
+    try {
+      return rt.Ok(f());
+    } catch (e) {
+      return rt.Err(e);
+    }
   };
 
   // ---- parsing: JSON text to tagged values (`{k:"num", raw, int}` keeps `1` and `1.0` apart,
@@ -8968,10 +9102,12 @@
           if (text[i] !== '"') fail(text[i] === "}" ? "trailing comma" : "key must be a string");
           const key = string();
           ws();
+          // (Past the whitespace after it: where serde_json reports an error about the key.)
+          const keyEnd = i;
           if (i >= text.length) fail("EOF while parsing an object");
           if (text[i] !== ":") fail("expected `:`");
           i++;
-          pairs.push([key, value("a value")]);
+          pairs.push([key, value("a value"), keyEnd]);
           ws();
           if (i >= text.length) fail("EOF while parsing an object");
           if (text[i] === ",") {
@@ -9120,6 +9256,8 @@
         return `a tuple of size ${s.s.length}`;
       case "map":
         return "a map";
+      case "conv":
+        return jsonExpecting(s.in ? s.si : s.base);
       case "cell":
         return jsonExpecting(s.s);
       case "result":
@@ -9172,10 +9310,37 @@
     }
   }
 
+  function jsonConvIn(n, s) {
+    const v = jsonIn(n, s.si);
+    try {
+      return s.in(v);
+    } catch (e) {
+      if (e instanceof JsonError) {
+        e.custom = n;
+        e.noPos = true;
+        e.at = n.e;
+      }
+      throw e;
+    }
+  }
+
   function jsonIn(n, s) {
     try {
       return jsonIn0(n, s);
     } catch (e) {
+      // (A `try_from` error is serde's custom error: serde_json places it at the end of the
+      // sequence or map it was read in, and not at all at the top.)
+      if (e instanceof JsonError && e.custom !== undefined && e.custom !== n && (n.k === "arr" || n.k === "obj")) {
+        // (Past the closing bracket when it was the last item; else, in a sequence, past the
+        // comma after it, and in a map, just past the value.)
+        const items = n.k === "arr" ? n.v : n.v.map(([, x]) => x);
+        const i = items.indexOf(e.custom);
+        const at = i < 0 || i === items.length - 1 ? n.e : n.k === "arr" ? items[i + 1].b : items[i].e;
+        e.custom = undefined;
+        e.noPos = false;
+        e.at = at;
+        e.kind = "data";
+      }
       if (e instanceof JsonError && e.at === undefined) {
         e.at = n.e;
         e.kind = "data";
@@ -9291,6 +9456,9 @@
         for (const [k, x] of pairs) out.$insert(k, x);
         return out;
       }
+      // (`#[serde(transparent)]`, `from = "T"` / `try_from`: read as a `T`, then converted.)
+      case "conv":
+        return s.in ? jsonConvIn(n, s) : jsonIn(n, s.base);
       case "cell":
         return new rt.RefCell(jsonIn(n, s.s), "RefCell");
       case "result": {
@@ -9301,7 +9469,7 @@
         throw new JsonError(`unknown variant \`${k}\`, ${oneOf(["Ok", "Err"])}`);
       }
       case "struct":
-        return jsonBuild(n, s.shape, s.fields, s, (args) => new s.cls(...args));
+        return jsonBuild(n, s.shape, s.fields, s, s.deny, (args) => new s.cls(...args));
       case "enum": {
         // `#[serde(untagged)]`: the first variant whose content matches.
         if (s.untagged) {
@@ -9311,7 +9479,7 @@
               continue;
             }
             try {
-              return jsonBuild(n, variant.shape, variant.fields, `${s.name}::${variant.js}`, (args) => s.cls[variant.js](...args));
+              return jsonBuild(n, variant.shape, variant.fields, `${s.name}::${variant.js}`, s.deny, (args) => s.cls[variant.js](...args));
             } catch (e) {
               if (!(e instanceof JsonError)) throw e;
             }
@@ -9333,7 +9501,7 @@
         const build = (variant, content) => {
           const expecting = variant.shape === "named" ? `struct variant ${s.name}::${variant.js}` : `tuple variant ${s.name}::${variant.js}`;
           try {
-            return jsonBuild(content, variant.shape, variant.fields, expecting, (args) => s.cls[variant.js](...args));
+            return jsonBuild(content, variant.shape, variant.fields, expecting, s.deny, (args) => s.cls[variant.js](...args));
           } catch (e) {
             throw err(content, e);
           }
@@ -9399,7 +9567,7 @@
   }
 
   // A struct's (or variant's) value from an object, an array, its one field's value, or null.
-  function jsonBuild(n, shape, fields, expecting, make) {
+  function jsonBuild(n, shape, fields, expecting, deny, make) {
     const expect = typeof expecting === "string" ? expecting : jsonExpecting(expecting);
     if (shape === "unit") {
       if (n.k !== "null") throw jsonInvalid(n, expect);
@@ -9426,14 +9594,26 @@
     const got = new Map();
     // (The entries no named field takes: a `#[serde(flatten)]` field's.)
     const rest = [];
-    for (const [k, x] of n.v) {
-      const f = fields.find((f) => f.key === k && !f.skipIn && !f.flatten);
+    // (An error about a key is placed just past it, as serde_json places it.)
+    const atKey = (e, end) => {
+      if (end !== undefined) e.at = end;
+      return e;
+    };
+    // `#[serde(deny_unknown_fields)]` (with no flattened field, which takes the rest).
+    const strict = deny && !fields.some((f) => f.flatten && !f.skipIn);
+    for (const [k, x, end] of n.v) {
+      const f = fields.find((f) => (f.key === k || f.alias?.includes(k)) && !f.skipIn && !f.flatten);
       if (!f) {
-        rest.push([k, x]);
+        if (strict) {
+          const names = fields.filter((f) => !f.skipIn).flatMap((f) => [f.key, ...(f.alias ?? [])]);
+          const expected = names.length === 0 ? "there are no fields" : oneOf(names);
+          throw atKey(new JsonError(`unknown field \`${k}\`, ${expected}`), end);
+        }
+        rest.push([k, x, end]);
         continue;
       }
-      if (seen.has(k)) throw new JsonError(`duplicate field \`${k}\``);
-      seen.add(k);
+      if (seen.has(f)) throw atKey(new JsonError(`duplicate field \`${f.key}\``), end);
+      seen.add(f);
       got.set(f, x);
     }
     return make(
@@ -9482,6 +9662,8 @@
       case "opt":
       case "cell":
         return jsonTakes(s.s);
+      case "conv":
+        return jsonTakes(s.in ? s.si : s.base);
       case "struct": {
         const out = new Set();
         if (s.shape !== "named") return out;

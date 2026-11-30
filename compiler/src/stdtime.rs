@@ -29,6 +29,7 @@ const NET: &str = include_str!("net_prelude.rs");
 const ORDERED_FLOAT: &str = include_str!("ordered_float_prelude.rs");
 const STRSIM: &str = include_str!("strsim_prelude.rs");
 const TAP: &str = include_str!("tap_prelude.rs");
+const BASE64: &str = include_str!("base64_prelude.rs");
 const PETGRAPH: &str = include_str!("petgraph_prelude.rs");
 
 /// Whether `text` has `name` as a whole word: not inside a longer identifier (`Cow` isn't in
@@ -360,6 +361,13 @@ pub(crate) fn with_prelude(
         && !declares("TapFallible")
     {
         out.push(TAP);
+    }
+    // (After the rewrites: `base64::engine::general_purpose::STANDARD` is `B64_STANDARD`.)
+    if (text.contains("B64_") || text.contains("B64DecodeError") || text.contains("B64Engine"))
+        && !text.contains("// (base64 prelude)")
+        && !declares("B64DecodeError")
+    {
+        out.push(BASE64);
     }
     // (After the rewrites: `petgraph::Graph` is `PgGraph`, `dijkstra(&g, ..)` `(&g).__pg_dijkstra(..)`.)
     if (text.contains("Pg") || text.contains("__pg_"))

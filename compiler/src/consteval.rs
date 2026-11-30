@@ -591,37 +591,97 @@ impl Eval<'_, '_> {
         self.nested(&ast::Expr::BlockExpr(body), &fenv)
     }
 
-    /// A constant whose value is a struct literal (`Config::DEFAULT`, `const C: Config = Config {
-    /// .. }`): its type and its fields' values (each a constant too).
+    /// A constant whose value is a struct: its type and its fields' values (each a constant
+    /// too). A `const` item or associated const holding a struct literal (`Config::DEFAULT`,
+    /// `const C: Config = Config { .. }`, `Self { .. }` in `Config`'s impl), a struct literal
+    /// (with `..base`), `self` in a `const fn` method of one, and the file's `const fn`s
+    /// returning one: a method of a struct constant (`Config::DEFAULT.set(5)`) or an
+    /// associated function (`Config::new(3)`).
     fn struct_const(
         &mut self,
         e: &ast::Expr,
         env: &Env,
     ) -> Option<(String, HashMap<String, CVal>)> {
-        let ast::Expr::PathExpr(p) = e else {
+        if self.depth >= 32 {
             return None;
-        };
-        let segs = Self::segments(&p.path()?)?;
-        let body = match segs.as_slice() {
-            [name] => items(self.file).into_iter().find_map(|i| match i {
-                ast::Item::Const(k) if k.name().is_some_and(|n| n.text() == name.as_str()) => {
-                    k.body()
-                }
-                _ => None,
-            })?,
-            [ty, name] => {
+        }
+        self.depth += 1;
+        let v = self.struct_val(e, env);
+        self.depth -= 1;
+        v
+    }
+
+    fn struct_val(&mut self, e: &ast::Expr, env: &Env) -> Option<(String, HashMap<String, CVal>)> {
+        match e {
+            ast::Expr::ParenExpr(p) => self.struct_const(&p.expr()?, env),
+            ast::Expr::BlockExpr(b) if b.statements().next().is_none() => {
+                self.struct_const(&b.stmt_list()?.tail_expr()?, env)
+            }
+            ast::Expr::RecordExpr(r) => self.struct_lit(r, env),
+            ast::Expr::PathExpr(p) => {
+                let segs = Self::segments(&p.path()?)?;
+                let (body, owner) = match segs.as_slice() {
+                    [s] if s == "self" => return Some((env.self_ty.clone()?, env.self_fields.clone()?)),
+                    [name] => (
+                        items(self.file).into_iter().find_map(|i| match i {
+                            ast::Item::Const(k) if k.name().is_some_and(|n| n.text() == name.as_str()) => {
+                                k.body()
+                            }
+                            _ => None,
+                        })?,
+                        None,
+                    ),
+                    [ty, name] => {
+                        let ty = if ty == "Self" {
+                            env.self_ty.clone()?
+                        } else {
+                            ty.clone()
+                        };
+                        (self.assoc_body(&ty, name)?, Some(ty))
+                    }
+                    _ => return None,
+                };
+                // (An associated const's `Self { .. }` is its impl's type.)
+                let fenv = Env {
+                    self_ty: owner,
+                    ..Env::default()
+                };
+                self.struct_const(&body, &fenv)
+            }
+            // `Config::DEFAULT.set(5)`
+            ast::Expr::MethodCallExpr(m) => {
+                let (ty, fields) = self.struct_const(&m.receiver()?, env)?;
+                let name = m.name_ref()?.text().to_string();
+                let f = self.const_fn_of(&ty, &name, true)?;
+                let args: Vec<ast::Expr> = m.arg_list()?.args().collect();
+                let fenv = self.bind_const_fn(&f, &args, &ty, Some(fields), env)?;
+                self.struct_const(&ast::Expr::BlockExpr(f.body()?), &fenv)
+            }
+            // `Config::new(3)` / `Self::new(3)`
+            ast::Expr::CallExpr(c) => {
+                let ast::Expr::PathExpr(p) = c.expr()? else {
+                    return None;
+                };
+                let segs = Self::segments(&p.path()?)?;
+                let [ty, name] = segs.as_slice() else {
+                    return None;
+                };
                 let ty = if ty == "Self" {
                     env.self_ty.clone()?
                 } else {
                     ty.clone()
                 };
-                self.assoc_body(&ty, name)?
+                let f = self.const_fn_of(&ty, name, false)?;
+                let args: Vec<ast::Expr> = c.arg_list()?.args().collect();
+                let fenv = self.bind_const_fn(&f, &args, &ty, None, env)?;
+                self.struct_const(&ast::Expr::BlockExpr(f.body()?), &fenv)
             }
-            _ => return None,
-        };
-        let ast::Expr::RecordExpr(r) = body else {
-            return None;
-        };
+            _ => None,
+        }
+    }
+
+    /// `Config { w: 3, ..base }`, its fields evaluated in `env`.
+    fn struct_lit(&mut self, r: &ast::RecordExpr, env: &Env) -> Option<(String, HashMap<String, CVal>)> {
         let ty = r.path()?.segment()?.name_ref()?.text().to_string();
         let ty = if ty == "Self" {
             env.self_ty.clone()?
@@ -630,15 +690,75 @@ impl Eval<'_, '_> {
         };
         let fenv = Env {
             self_ty: Some(ty.clone()),
-            ..Env::default()
+            ..env.clone()
         };
-        let mut fields = HashMap::new();
-        for f in r.record_expr_field_list()?.fields() {
+        let list = r.record_expr_field_list()?;
+        let mut fields = match list.spread() {
+            Some(base) => self.struct_const(&base, env)?.1,
+            None => HashMap::new(),
+        };
+        for f in list.fields() {
             let n = f.field_name()?.text().to_string();
-            let v = self.nested(&f.expr()?, &fenv)?;
+            let v = match f.expr() {
+                Some(x) => self.nested(&x, &fenv)?,
+                // (`Self { w }`: the parameter `w`.)
+                None => *env.vals.get(&n)?,
+            };
             fields.insert(n, v);
         }
         Some((ty, fields))
+    }
+
+    /// The `const fn` `name` of `ty`'s impls in the file, taking `self` or not.
+    fn const_fn_of(&self, ty: &str, name: &str, method: bool) -> Option<ast::Fn> {
+        items(self.file)
+            .into_iter()
+            .filter_map(|i| match i {
+                ast::Item::Impl(imp) => Some(imp),
+                _ => None,
+            })
+            .filter(|imp| imp.self_ty().and_then(|t| type_name(&t)).as_deref() == Some(ty))
+            .find_map(|imp| {
+                imp.assoc_item_list()?.assoc_items().find_map(|a| match a {
+                    ast::AssocItem::Fn(f)
+                        if f.const_token().is_some()
+                            && f.name().is_some_and(|n| n.text() == name)
+                            && f.param_list().is_some_and(|l| l.self_param().is_some() == method) =>
+                    {
+                        Some(f)
+                    }
+                    _ => None,
+                })
+            })
+    }
+
+    /// The environment a call of the `const fn` `f` of `ty` runs in: its parameters bound to
+    /// `args` (evaluated in `env`), and `self`'s fields for a method.
+    fn bind_const_fn(
+        &mut self,
+        f: &ast::Fn,
+        args: &[ast::Expr],
+        ty: &str,
+        self_fields: Option<HashMap<String, CVal>>,
+        env: &Env,
+    ) -> Option<Env> {
+        let params: Vec<ast::Param> = f.param_list()?.params().collect();
+        if params.len() != args.len() {
+            return None;
+        }
+        let mut fenv = Env {
+            self_ty: Some(ty.to_string()),
+            self_fields,
+            ..Env::default()
+        };
+        for (p, a) in params.iter().zip(args) {
+            let ast::Pat::IdentPat(ip) = p.pat()? else {
+                return None;
+            };
+            let v = self.expr(a, env)?;
+            fenv.vals.insert(ip.name()?.text().to_string(), v);
+        }
+        Some(fenv)
     }
 
     /// The body of the associated const `ty::name` in the file's impls.
@@ -670,43 +790,9 @@ impl Eval<'_, '_> {
         m: &ast::MethodCallExpr,
         env: &Env,
     ) -> Option<CVal> {
-        let f = items(self.file)
-            .into_iter()
-            .filter_map(|i| match i {
-                ast::Item::Impl(imp) => Some(imp),
-                _ => None,
-            })
-            .filter(|imp| imp.self_ty().and_then(|t| type_name(&t)).as_deref() == Some(ty))
-            .find_map(|imp| {
-                imp.assoc_item_list()?.assoc_items().find_map(|a| match a {
-                    ast::AssocItem::Fn(f)
-                        if f.const_token().is_some()
-                            && f.name().is_some_and(|n| n.text() == name) =>
-                    {
-                        Some(f)
-                    }
-                    _ => None,
-                })
-            })?;
-        let plist = f.param_list()?;
-        plist.self_param()?;
-        let params: Vec<ast::Param> = plist.params().collect();
+        let f = self.const_fn_of(ty, name, true)?;
         let args: Vec<ast::Expr> = m.arg_list()?.args().collect();
-        if params.len() != args.len() {
-            return None;
-        }
-        let mut fenv = Env {
-            self_ty: Some(ty.to_string()),
-            self_fields: Some(fields),
-            ..Env::default()
-        };
-        for (p, a) in params.iter().zip(&args) {
-            let ast::Pat::IdentPat(ip) = p.pat()? else {
-                return None;
-            };
-            let v = self.expr(a, env)?;
-            fenv.vals.insert(ip.name()?.text().to_string(), v);
-        }
+        let fenv = self.bind_const_fn(&f, &args, ty, Some(fields), env)?;
         let body = f.body()?;
         self.nested(&ast::Expr::BlockExpr(body), &fenv)
     }
@@ -808,5 +894,24 @@ mod tests {
         assert_eq!(int("u128::MAX as u8"), Some(255));
         assert_eq!(int("u128::MAX + 1"), None);
         assert_eq!(int("undefined_name + 1"), None);
+    }
+
+    #[test]
+    fn struct_builders() {
+        let items = "#[derive(Clone, Copy)] struct Config { n: u128, f: bool }
+            impl Config {
+                const DEFAULT: Self = Self { n: 3, f: false };
+                const fn new(n: u128) -> Self { Self { n, f: true } }
+                const fn set(self, n: u128) -> Self { Self { n, ..self } }
+                const fn flag(self) -> Self { Config { f: true, ..self } }
+                const fn same(self) -> Self { self }
+                const fn encode(self) -> u128 { if self.f { self.n * 2 + 1 } else { self.n * 2 } }
+            }";
+        let int = |e: &str| eval_in(items, e).and_then(CVal::int);
+        assert_eq!(int("{ Config::DEFAULT.encode() }"), Some(6));
+        assert_eq!(int("Config::DEFAULT.set(7).encode()"), Some(14));
+        assert_eq!(int("Config::DEFAULT.set(7).flag().same().encode()"), Some(15));
+        assert_eq!(int("Config::new(4).encode()"), Some(9));
+        assert_eq!(int("Config::DEFAULT.set(5).n"), Some(5));
     }
 }

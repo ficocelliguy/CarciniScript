@@ -177,8 +177,9 @@ impl Codegen<'_> {
     pub(super) fn slice_read(&self, key: &str, method: &str, rt: &Ty) -> bool {
         key == "Vec"
             && matches!(rt, Ty::Vec(e) if matches!(**e, Ty::Int(crate::ty::IntKind::U8)))
-            && (self.types.adts.traits.get("IoRead"))
-                .is_some_and(|t| t.methods.iter().any(|m| m.name == method))
+            && ["IoRead", "IoBufRead"].iter().any(|t| {
+                (self.types.adts.traits.get(*t)).is_some_and(|t| t.methods.iter().any(|m| m.name == method))
+            })
     }
 
     pub(super) fn adt(&self, name: &str) -> Option<AdtDef> {

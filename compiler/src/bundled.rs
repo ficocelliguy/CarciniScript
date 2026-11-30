@@ -2995,6 +2995,41 @@ const STRSIM_RENAMES: Renames = Renames {
     result_err: None,
 };
 
+/// `base64`'s engines, error and `Engine` trait as the base64 prelude's (`general_purpose::STANDARD`
+/// is `B64_STANDARD`, `use base64::prelude::*;` then `BASE64_STANDARD` too).
+const BASE64_RENAMES: Renames = Renames {
+    roots: &[
+        "base64",
+        "::base64",
+        "base64::engine",
+        "base64::engine::general_purpose",
+        "engine::general_purpose",
+        "general_purpose",
+        "base64::prelude",
+    ],
+    names: &[
+        ("STANDARD", "B64_STANDARD"),
+        ("STANDARD_NO_PAD", "B64_STANDARD_NO_PAD"),
+        ("URL_SAFE", "B64_URL_SAFE"),
+        ("URL_SAFE_NO_PAD", "B64_URL_SAFE_NO_PAD"),
+        ("BASE64_STANDARD", "B64_STANDARD"),
+        ("BASE64_STANDARD_NO_PAD", "B64_STANDARD_NO_PAD"),
+        ("BASE64_URL_SAFE", "B64_URL_SAFE"),
+        ("BASE64_URL_SAFE_NO_PAD", "B64_URL_SAFE_NO_PAD"),
+        ("DecodeError", "B64DecodeError"),
+        ("Engine", "B64Engine"),
+        ("GeneralPurpose", "B64GeneralPurpose"),
+    ],
+    star: &[
+        "BASE64_STANDARD",
+        "BASE64_STANDARD_NO_PAD",
+        "BASE64_URL_SAFE",
+        "BASE64_URL_SAFE_NO_PAD",
+        "Engine",
+    ],
+    result_err: None,
+};
+
 /// `tap`'s traits are the tap prelude's (`use tap::prelude::*;`, `use tap::{Pipe, Tap};`).
 const TAP_RENAMES: Renames = Renames {
     roots: &["tap", "::tap", "tap::prelude", "tap::tap", "tap::pipe", "tap::conv"],
@@ -3212,6 +3247,7 @@ const ALL_RENAMES: &[&Renames] = &[
         &ORDERED_FLOAT_RENAMES,
         &STRSIM_RENAMES,
         &TAP_RENAMES,
+        &BASE64_RENAMES,
         &PETGRAPH_RENAMES,
         &ITERTOOLS_RENAMES,
 ];

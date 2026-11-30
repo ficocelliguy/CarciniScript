@@ -153,7 +153,7 @@ These work with no `Cargo.toml`. Most are diff-tested against the real crates.
 | `rand`, `rand_distr` | Seeded `StdRng` / `SmallRng` produce rand 0.8's exact sequences. `thread_rng()` is seeded from `Math.random` |
 | `itertools` | |
 | `anyhow`, `thiserror` | |
-| `serde`, `serde_json` | Supports the common `#[serde]` attributes; `with` / `serialize_with` aren't supported |
+| `serde`, `serde_json` | Supports the common `#[serde]` attributes (also `skip_serializing_if`, `alias`, `deny_unknown_fields`, `transparent`, `from` / `try_from` / `into`); `with` / `serialize_with` aren't supported |
 | `regex` | Runs on JS regular expressions using Rust's syntax; offsets are in bytes |
 | `chrono`, `chrono-tz` | Time zones come from the host's `Intl` data |
 | `tokio`, `futures` | Runs on the JS event loop; see [Async](#async) |
@@ -164,6 +164,7 @@ These work with no `Cargo.toml`. Most are diff-tested against the real crates.
 | `petgraph` | |
 | `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`, `indexmap`, `ordered-float`, `strsim` | |
 | `tap` | `Tap`, `Pipe`, `Conv`, `TapOptional`, `TapFallible`; not `TryConv` |
+| `base64` | The `general_purpose` engines and the `prelude`'s `BASE64_*` names: `encode`, `decode`, `encode_string`, `decode_vec`, base64's `DecodeError`s; not custom alphabets or engines |
 | `hashbrown`, `rustc_hash`, `smallvec` | Backed by std's `HashMap` / `HashSet` / `Vec` |
 | `react` | `jsx!` and hooks; see below |
 
@@ -200,6 +201,7 @@ These are additions to Rust.
 |---|---|
 | The built-in `js` crate (browser globals) | `js::document().query_selector("#out")`, `js::fetch(url).await`, `js::set_timeout(\|\| .., 100)`, `js::console::log(x)` |
 | `JsValue` | `let v: JsValue = "x".into(); v.as_string()` |
+| wasm-bindgen and js_sys | `use wasm_bindgen::prelude::*;`, `v.dyn_into::<Array>()`, `Reflect::get(&o, &"k".into())?`, `Closure::new(move \|\| ..)` |
 | `serde_wasm_bindgen` | `from_value::<T>(v)`, `to_value(&x)` (maps become plain objects, not JS `Map`s) |
 | Host bindings | Extern types and functions declared in Rust, or generated from a `.d.ts` with `tools/dts2rs.mjs`. `undefined` / `null` is `None`, `Promise<T>` is `async`, TS unions are enums |
 | `jsx!` (React 17) | `jsx! { <button on_click={move \|_\| set.update(\|n\| n + 1)}>{n}</button> }` |
@@ -211,6 +213,10 @@ The `js` crate covers `Date`, `performance`, `JSON` (serde_json-compatible), `lo
 `sessionStorage`, `document`, `window`, timers (`js::sleep(ms).await`), `console`, `Math`,
 `crypto`, `URL` / `URLSearchParams`, `fetch`, `btoa` / `atob`, `structuredClone`, `navigator`,
 `location`, `history`, `screen`, `Promise::all` / `race` and `globalThis` (`js::global("name")`).
+`js_sys` and `wasm_bindgen` are other names for it (`js_sys::Math::floor(x)`, `js_sys::Date::now()`,
+`wasm_bindgen::JsValue`), with js_sys's `Array`, `Object`, `Reflect`, `Function` and `JsString`,
+wasm-bindgen's `JsCast` (`dyn_into`, `dyn_ref`, `unchecked_into`, `unchecked_ref`,
+`is_instance_of`) and `Closure` (`new` / `wrap` / `once`, `as_ref().unchecked_ref()`, `forget`).
 See `bindings/js.rs` for the full surface.
 
 ## Tooling

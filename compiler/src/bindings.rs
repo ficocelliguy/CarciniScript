@@ -462,6 +462,11 @@ fn lower(t: &ast::Type, structs: &HashSet<String>) -> Ty {
                 // (A parameter of this type takes any value: see `loosen`.)
                 "JsValue" => Ty::Extern("JsValue".into()),
                 "JsAny" => Ty::Unknown,
+                // (`js_sys::Array::iter()`: the runtime's iterator over its items.)
+                "JsIter" => Ty::Iter {
+                    elem: Box::new(Ty::Extern("JsValue".into())),
+                    mutable: false,
+                },
                 // (The `js` crate's, always loaded: `react::Node`. A parameter of it takes what
                 // a `jsx!` child may be.)
                 "ReactNode" => Ty::Extern("ReactNode".into()),

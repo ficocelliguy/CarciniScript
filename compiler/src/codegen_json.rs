@@ -55,6 +55,28 @@ fn int_name(k: IntKind) -> &'static str {
 }
 
 impl Codegen<'_> {
+    /// A `#[serde(skip_serializing_if = "path")]` of a field of `owner` as a JS predicate over
+    /// the field's value (the type checker reports the paths this can't call).
+    fn skip_if_js(&self, path: &str, owner: &str) -> Option<String> {
+        use crate::json::SkipIf;
+        Some(match crate::json::skip_if(path)? {
+            SkipIf::IsNone => "(v) => v == null".into(),
+            SkipIf::IsSome => "(v) => v != null".into(),
+            SkipIf::IsEmpty => "κσ.$jsonEmpty".into(),
+            SkipIf::Not => "(v) => !v".into(),
+            SkipIf::Fn(None, f) => self.fns.get(&f)?.js.clone(),
+            SkipIf::Fn(Some(t), f) => {
+                let t = if t == "Self" { owner.to_string() } else { t };
+                let js = super::adt_gen::prop(&f);
+                match self.types.adts.method(&t, &f)?.receiver {
+                    None => format!("{}.{js}", self.class(&t)),
+                    // (`Inner::is_blank` with `fn is_blank(&self)`: on the value.)
+                    Some(_) => format!("(v) => v.{js}()"),
+                }
+            }
+        })
+    }
+
     /// `Date::now()`, `JSON::stringify(&v)`, ..; `None` for other paths.
     pub(super) fn emit_js_call(&mut self, c: &ast::CallExpr, segs: &[&str]) -> Option<(Frag, Ty)> {
         let tail = match segs {
@@ -412,14 +434,26 @@ impl Codegen<'_> {
                             } else {
                                 super::adt_gen::prop(&f.js)
                             };
+                            let mut extra = String::new();
+                            if attrs.flatten {
+                                extra.push_str(",flatten:true");
+                            }
+                            if let Some(p) = attrs.skip_if.as_deref().and_then(|p| cg.skip_if_js(p, n))
+                            {
+                                extra.push_str(&format!(",skipIf:{p}"));
+                            }
+                            if !attrs.aliases.is_empty() {
+                                let a: Vec<String> =
+                                    attrs.aliases.iter().map(|a| js_string(a)).collect();
+                                extra.push_str(&format!(",alias:[{}]", a.join(",")));
+                            }
                             format!(
-                                "{{key:{},js:{},s:{},def:{def},skipOut:{},skipIn:{}{}}}",
+                                "{{key:{},js:{},s:{},def:{def},skipOut:{},skipIn:{}{extra}}}",
                                 js_string(&key),
                                 js_string(&js),
                                 cg.json_schema(&ft, stack),
                                 attrs.skip_serializing,
                                 attrs.skip_deserializing,
-                                if attrs.flatten { ",flatten:true" } else { "" }
                             )
                         })
                         .collect();
@@ -436,7 +470,8 @@ impl Codegen<'_> {
                 let tagging = [("tag", &info.tag), ("content", &info.content)]
                     .into_iter()
                     .filter_map(|(k, v)| v.as_ref().map(|v| format!(",{k}:{}", js_string(v))))
-                    .collect::<String>();
+                    .collect::<String>()
+                    + if info.deny_unknown { ",deny:true" } else { "" };
                 let body = if def.is_enum {
                     let vs: Vec<String> = def
                         .variants
@@ -464,12 +499,83 @@ impl Codegen<'_> {
                     )
                 } else {
                     let v = &def.variants[0];
-                    format!(
+                    let plain = format!(
                         "{{t:\"struct\",name:{},cls:{cls},shape:\"{}\",fields:{}{tagging}}}",
                         js_string(n),
                         shape(v.shape),
                         fields_js(self, "", v, info.rename_all.as_deref(), stack)
-                    )
+                    );
+                    // `#[serde(transparent)]`: written and read as its one unskipped field (the
+                    // others take their defaults).
+                    let skipped = |f: &crate::adt::Field| {
+                        info.fields
+                            .get(&(String::new(), f.name.clone()))
+                            .is_some_and(|a| a.skip_serializing && a.skip_deserializing)
+                    };
+                    match v.fields.iter().position(|f| !skipped(f)) {
+                        Some(i) if info.transparent => {
+                            let f = &v.fields[i];
+                            let fs = self.json_schema(&subst(&f.ty, &map), stack);
+                            let js = if v.shape == Shape::Tuple {
+                                f.name.clone()
+                            } else {
+                                super::adt_gen::prop(&f.js)
+                            };
+                            let args: Vec<String> = v
+                                .fields
+                                .iter()
+                                .enumerate()
+                                .map(|(j, g)| {
+                                    if j == i {
+                                        return "x".to_string();
+                                    }
+                                    match subst(&g.ty, &map) {
+                                        Ty::Adt(dn, _) => format!("{}.default()", self.class(&dn)),
+                                        other => default_value(&other)
+                                            .unwrap_or_else(|| "undefined".into()),
+                                    }
+                                })
+                                .collect();
+                            format!(
+                                "{{t:\"conv\",base:{plain},out:(v) => v[{}],so:{fs},in:(x) => new {cls}({}),si:{fs}}}",
+                                js_string(&js),
+                                args.join(", ")
+                            )
+                        }
+                        _ => plain,
+                    }
+                };
+                // `#[serde(from = "T")]` / `try_from` / `into`: read as a `T` and converted with
+                // the file's impl, or converted into a `T` and written as one.
+                let body = match self.types.serde_convs.get(n).cloned() {
+                    Some(convs) => {
+                        let mut parts = format!("{{t:\"conv\",base:{body}");
+                        let reading = convs
+                            .from
+                            .map(|(t, c)| (t, c, false))
+                            .or(convs.try_from.map(|(t, c)| (t, c, true)));
+                        if let Some((t, conv, fallible)) = reading {
+                            let call = self.convert(conv, Frag::text("x")).plain();
+                            let call = if fallible {
+                                format!("κσ.$jsonTryFrom({call})")
+                            } else {
+                                call
+                            };
+                            parts.push_str(&format!(
+                                ",in:(x) => {call},si:{}",
+                                self.json_schema(&t, stack)
+                            ));
+                        }
+                        if let Some((t, conv)) = convs.into {
+                            let call = self.convert(conv, Frag::text("κσ.$clone(v)")).plain();
+                            parts.push_str(&format!(
+                                ",out:(v) => {call},so:{}",
+                                self.json_schema(&t, stack)
+                            ));
+                        }
+                        parts + "}"
+                    }
+                    None => body,
                 };
                 stack.pop();
                 format!(

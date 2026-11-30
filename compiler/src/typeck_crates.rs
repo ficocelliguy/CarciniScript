@@ -1140,6 +1140,7 @@ pub(crate) const BUNDLED: &[&str] = &[
     "ordered_float",
     "strsim",
     "tap",
+    "base64",
     "petgraph",
     "rayon",
     "regex",

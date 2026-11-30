@@ -1015,6 +1015,7 @@ impl Checker<'_> {
                         | "max"
                         | "min"
                         | "set_from"
+                        | "into_slice"
                 ));
         // (Items of a type defined elsewhere, or whose type failed: an error says so already.)
         let unknown_after_errors =
@@ -1175,6 +1176,11 @@ impl Checker<'_> {
             }
             // `slice::Iter::as_slice` / `vec::IntoIter::as_slice`: the items not yet taken.
             "as_slice" => {
+                count(self, 0);
+                Ty::Vec(Box::new(e))
+            }
+            // `slice::IterMut::into_slice`: the items not yet taken, as a `&mut [T]` (a view).
+            "into_slice" if mutable => {
                 count(self, 0);
                 Ty::Vec(Box::new(e))
             }

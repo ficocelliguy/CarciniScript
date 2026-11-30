@@ -19,6 +19,9 @@ impl Date {
     /// Now.
     #[js = "new globalThis.Date"]
     pub fn new() -> Date;
+    /// Now (`js_sys`'s name for `new()`).
+    #[js = "new globalThis.Date"]
+    pub fn new_0() -> Date;
     /// The moment `ms` milliseconds after the Unix epoch.
     #[js = "new globalThis.Date"]
     pub fn from_millis(ms: f64) -> Date;
@@ -198,13 +201,83 @@ impl console {
     pub fn group_end();
 }
 
-/// `Math.random()`: what Rust's `rand` crate would be for.
+/// JS's `Math`: `Math::random()` (what Rust's `rand` crate would be for), and the functions
+/// `js_sys::Math` has (`Math::floor(x)`, `Math::hypot(x, y)`, ..), which are `f64`'s methods too.
 pub struct Math {}
 
 impl Math {
     /// A random number in [0, 1).
     #[js = "Math.random"]
     pub fn random() -> f64;
+    // (JS's other `Math` functions, as `js_sys::Math` has them.)
+    #[js = "Math.abs"]
+    pub fn abs(x: f64) -> f64;
+    #[js = "Math.acos"]
+    pub fn acos(x: f64) -> f64;
+    #[js = "Math.acosh"]
+    pub fn acosh(x: f64) -> f64;
+    #[js = "Math.asin"]
+    pub fn asin(x: f64) -> f64;
+    #[js = "Math.asinh"]
+    pub fn asinh(x: f64) -> f64;
+    #[js = "Math.atan"]
+    pub fn atan(x: f64) -> f64;
+    #[js = "Math.atanh"]
+    pub fn atanh(x: f64) -> f64;
+    #[js = "Math.cbrt"]
+    pub fn cbrt(x: f64) -> f64;
+    #[js = "Math.ceil"]
+    pub fn ceil(x: f64) -> f64;
+    #[js = "Math.cos"]
+    pub fn cos(x: f64) -> f64;
+    #[js = "Math.cosh"]
+    pub fn cosh(x: f64) -> f64;
+    #[js = "Math.exp"]
+    pub fn exp(x: f64) -> f64;
+    #[js = "Math.expm1"]
+    pub fn expm1(x: f64) -> f64;
+    #[js = "Math.floor"]
+    pub fn floor(x: f64) -> f64;
+    #[js = "Math.fround"]
+    pub fn fround(x: f64) -> f64;
+    #[js = "Math.log"]
+    pub fn log(x: f64) -> f64;
+    #[js = "Math.log10"]
+    pub fn log10(x: f64) -> f64;
+    #[js = "Math.log1p"]
+    pub fn log1p(x: f64) -> f64;
+    #[js = "Math.log2"]
+    pub fn log2(x: f64) -> f64;
+    #[js = "Math.round"]
+    pub fn round(x: f64) -> f64;
+    #[js = "Math.sign"]
+    pub fn sign(x: f64) -> f64;
+    #[js = "Math.sin"]
+    pub fn sin(x: f64) -> f64;
+    #[js = "Math.sinh"]
+    pub fn sinh(x: f64) -> f64;
+    #[js = "Math.sqrt"]
+    pub fn sqrt(x: f64) -> f64;
+    #[js = "Math.tan"]
+    pub fn tan(x: f64) -> f64;
+    #[js = "Math.tanh"]
+    pub fn tanh(x: f64) -> f64;
+    #[js = "Math.trunc"]
+    pub fn trunc(x: f64) -> f64;
+    #[js = "Math.atan2"]
+    pub fn atan2(y: f64, x: f64) -> f64;
+    #[js = "Math.hypot"]
+    pub fn hypot(x: f64, y: f64) -> f64;
+    #[js = "Math.max"]
+    pub fn max(x: f64, y: f64) -> f64;
+    #[js = "Math.min"]
+    pub fn min(x: f64, y: f64) -> f64;
+    #[js = "Math.pow"]
+    pub fn pow(base: f64, exponent: f64) -> f64;
+    #[js = "Math.clz32"]
+    pub fn clz32(x: i32) -> u32;
+    #[js = "Math.imul"]
+    pub fn imul(x: i32, y: i32) -> i32;
 }
 
 /// High-resolution time.
@@ -479,6 +552,341 @@ impl JsValue {
     /// Any value as a JS value: numbers, strings and bools as themselves, a `Vec` as an array.
     #[js = "κσ.$jsv.$from"]
     pub fn from(value: JsAny) -> JsValue;
+}
+
+// ---- js_sys's typed wrappers and wasm-bindgen's `Closure`
+//
+// The same JS values a `JsValue` holds, typed as js_sys types them. A wrapper has `JsValue`'s
+// methods too (as js_sys's `Deref`), a `JsValue` parameter takes it as it is, and
+// `v.dyn_into::<Array>()` / `unchecked_into` / `dyn_ref` / `is_instance_of` convert between
+// them (wasm-bindgen's `JsCast`, built into the compiler). Their `#[runtime]` methods and
+// fallible functions are the runtime's `κσ.$jsv` helpers: a JS exception is the `Err`.
+
+/// A JS array (`js_sys::Array`): items are `JsValue`s.
+pub struct Array {}
+
+impl Array {
+    /// An empty array.
+    #[js = "κσ.$jsv.$arrNew"]
+    pub fn new() -> Array;
+    /// An array of `length` `undefined`s.
+    #[js = "κσ.$jsv.$arrNewLen"]
+    pub fn new_with_length(length: u32) -> Array;
+    /// An array of one value.
+    #[js = "globalThis.Array.of"]
+    pub fn of1(a: &JsValue) -> Array;
+    /// An array of two values.
+    #[js = "globalThis.Array.of"]
+    pub fn of2(a: &JsValue, b: &JsValue) -> Array;
+    /// An array of three values.
+    #[js = "globalThis.Array.of"]
+    pub fn of3(a: &JsValue, b: &JsValue, c: &JsValue) -> Array;
+    /// An array of four values.
+    #[js = "globalThis.Array.of"]
+    pub fn of4(a: &JsValue, b: &JsValue, c: &JsValue, d: &JsValue) -> Array;
+    /// An array of five values.
+    #[js = "globalThis.Array.of"]
+    pub fn of5(a: &JsValue, b: &JsValue, c: &JsValue, d: &JsValue, e: &JsValue) -> Array;
+    /// An array of an iterable's or array-like's items (`Array.from`).
+    #[js = "κσ.$jsv.$arrFrom"]
+    pub fn from(value: &JsValue) -> Array;
+    /// Whether the value is an array.
+    #[js = "globalThis.Array.isArray"]
+    pub fn is_array(value: &JsValue) -> bool;
+    /// How many items it has.
+    #[js = "length"]
+    #[getter]
+    pub fn length(&self) -> u32;
+    /// The item at `index` (`undefined` past the end).
+    #[js = "arrGet"]
+    #[runtime]
+    pub fn get(&self, index: u32) -> JsValue;
+    /// Set the item at `index`.
+    #[js = "arrSet"]
+    #[runtime]
+    pub fn set(&self, index: u32, value: JsValue);
+    /// Remove the item at `index` (leaving a hole, as JS's `delete`).
+    #[js = "arrDelete"]
+    #[runtime]
+    pub fn delete(&self, index: u32);
+    /// Add an item at the end; the new length.
+    #[js = "push"]
+    pub fn push(&self, value: &JsValue) -> u32;
+    /// Remove the last item (`undefined` when empty).
+    #[js = "pop"]
+    pub fn pop(&self) -> JsValue;
+    /// Remove the first item (`undefined` when empty).
+    #[js = "shift"]
+    pub fn shift(&self) -> JsValue;
+    /// Add an item at the start; the new length.
+    #[js = "unshift"]
+    pub fn unshift(&self, value: &JsValue) -> u32;
+    /// Whether an item is `value` (from `from_index` on).
+    #[js = "includes"]
+    pub fn includes(&self, value: &JsValue, from_index: i32) -> bool;
+    /// The index of the first item that is `value` (from `from_index` on), or -1.
+    #[js = "indexOf"]
+    pub fn index_of(&self, value: &JsValue, from_index: i32) -> i32;
+    /// The index of the last item that is `value` (from `from_index` back), or -1.
+    #[js = "lastIndexOf"]
+    pub fn last_index_of(&self, value: &JsValue, from_index: i32) -> i32;
+    /// The items as text, between `delimiter`s.
+    #[js = "join"]
+    pub fn join(&self, delimiter: &str) -> JsString;
+    /// The items from `start` to `end` (exclusive), as a new array.
+    #[js = "slice"]
+    pub fn slice(&self, start: u32, end: u32) -> Array;
+    /// Remove `delete_count` items at `start` and put `item` there; the removed items.
+    #[js = "splice"]
+    pub fn splice(&self, start: u32, delete_count: u32, item: &JsValue) -> Array;
+    /// This array's items, then `array`'s, as a new array.
+    #[js = "concat"]
+    pub fn concat(&self, array: &Array) -> Array;
+    /// Reverse the items in place; the same array.
+    #[js = "reverse"]
+    pub fn reverse(&self) -> Array;
+    /// Sort the items in place as JS does (by their text); the same array.
+    #[js = "sort"]
+    pub fn sort(&self) -> Array;
+    /// Set every item to `value`, from `start` to `end`; the same array.
+    #[js = "fill"]
+    pub fn fill(&self, value: &JsValue, start: u32, end: u32) -> Array;
+    /// The nested arrays' items, `depth` levels down, as a new array.
+    #[js = "flat"]
+    pub fn flat(&self, depth: i32) -> Array;
+    /// The items, in order.
+    #[js = "arrIter"]
+    #[runtime]
+    pub fn iter(&self) -> JsIter;
+    /// The items as a `Vec`.
+    #[js = "arrToVec"]
+    #[runtime]
+    pub fn to_vec(&self) -> Vec<JsValue>;
+    /// The items as text, between commas.
+    #[js = "toString"]
+    pub fn to_string(&self) -> JsString;
+}
+
+/// A JS object (`js_sys::Object`).
+pub struct Object {}
+
+impl Object {
+    /// An empty object, `{}`.
+    #[js = "κσ.$jsv.$objNew"]
+    pub fn new() -> Object;
+    /// Its own enumerable keys, as strings.
+    #[js = "globalThis.Object.keys"]
+    pub fn keys(object: &JsValue) -> Array;
+    /// Its own enumerable values.
+    #[js = "globalThis.Object.values"]
+    pub fn values(object: &JsValue) -> Array;
+    /// Its own enumerable `[key, value]` pairs.
+    #[js = "globalThis.Object.entries"]
+    pub fn entries(object: &JsValue) -> Array;
+    /// An object of `[key, value]` pairs (fails on a value that isn't an iterable of pairs).
+    #[js = "κσ.$jsv.$objFromEntries"]
+    pub fn from_entries(entries: &JsValue) -> Result<Object, JsValue>;
+    /// Copy `source`'s own enumerable properties into `target`; `target`.
+    #[js = "globalThis.Object.assign"]
+    pub fn assign(target: &JsValue, source: &JsValue) -> Object;
+    /// Copy two sources' properties into `target`; `target`.
+    #[js = "globalThis.Object.assign"]
+    pub fn assign2(target: &JsValue, source1: &JsValue, source2: &JsValue) -> Object;
+    /// A new object whose prototype is `prototype`.
+    #[js = "globalThis.Object.create"]
+    pub fn create(prototype: &JsValue) -> Object;
+    /// Make the object's properties read-only; the same object.
+    #[js = "globalThis.Object.freeze"]
+    pub fn freeze(value: &JsValue) -> Object;
+    /// Whether the object is frozen.
+    #[js = "globalThis.Object.isFrozen"]
+    pub fn is_frozen(value: &JsValue) -> bool;
+    /// Stop properties being added or removed; the same object.
+    #[js = "globalThis.Object.seal"]
+    pub fn seal(value: &JsValue) -> Object;
+    /// JS's `Object.is` (`===`, except that NaN is NaN and 0 isn't -0).
+    #[js = "globalThis.Object.is"]
+    pub fn is(a: &JsValue, b: &JsValue) -> bool;
+    /// The object's prototype.
+    #[js = "globalThis.Object.getPrototypeOf"]
+    pub fn get_prototype_of(value: &JsValue) -> Object;
+    /// Whether the object has its own property `property`.
+    #[js = "objHasOwn"]
+    #[runtime]
+    pub fn has_own_property(&self, property: &JsValue) -> bool;
+    /// `"[object Object]"`, or the object's own `toString`.
+    #[js = "toString"]
+    pub fn to_string(&self) -> JsString;
+}
+
+/// JS's `Reflect` (`js_sys::Reflect`): properties by key, failing as JS would.
+pub struct Reflect {}
+
+impl Reflect {
+    /// The property `key` of `target` (`undefined` when missing); `Err` when `target` isn't
+    /// an object.
+    #[js = "κσ.$jsv.$reflectGet"]
+    pub fn get(target: &JsValue, key: &JsValue) -> Result<JsValue, JsValue>;
+    /// The item at `index` of `target`.
+    #[js = "κσ.$jsv.$reflectGet"]
+    pub fn get_u32(target: &JsValue, index: u32) -> Result<JsValue, JsValue>;
+    /// The item at `index` of `target`.
+    #[js = "κσ.$jsv.$reflectGet"]
+    pub fn get_f64(target: &JsValue, index: f64) -> Result<JsValue, JsValue>;
+    /// Set the property `key` of `target`; whether it was set.
+    #[js = "κσ.$jsv.$reflectSet"]
+    pub fn set(target: &JsValue, key: &JsValue, value: &JsValue) -> Result<bool, JsValue>;
+    /// Set the item at `index` of `target`; whether it was set.
+    #[js = "κσ.$jsv.$reflectSet"]
+    pub fn set_u32(target: &JsValue, index: u32, value: &JsValue) -> Result<bool, JsValue>;
+    /// Set the item at `index` of `target`; whether it was set.
+    #[js = "κσ.$jsv.$reflectSet"]
+    pub fn set_f64(target: &JsValue, index: f64, value: &JsValue) -> Result<bool, JsValue>;
+    /// Whether `target` has the property `key` (its own or inherited).
+    #[js = "κσ.$jsv.$reflectHas"]
+    pub fn has(target: &JsValue, key: &JsValue) -> Result<bool, JsValue>;
+    /// Remove the property `key` of `target`; whether it's gone.
+    #[js = "κσ.$jsv.$reflectDelete"]
+    pub fn delete_property(target: &JsValue, key: &JsValue) -> Result<bool, JsValue>;
+    /// `target`'s own keys, strings and symbols.
+    #[js = "κσ.$jsv.$reflectOwnKeys"]
+    pub fn own_keys(target: &JsValue) -> Result<Array, JsValue>;
+    /// `target`'s prototype.
+    #[js = "κσ.$jsv.$reflectProto"]
+    pub fn get_prototype_of(target: &JsValue) -> Result<Object, JsValue>;
+    /// Call `target` with `this_argument` as `this` and the items of `arguments_list`.
+    #[js = "κσ.$jsv.$reflectApply"]
+    pub fn apply(target: &JsValue, this_argument: &JsValue, arguments_list: &JsValue) -> Result<JsValue, JsValue>;
+    /// `new target(..arguments_list)`.
+    #[js = "κσ.$jsv.$reflectConstruct"]
+    pub fn construct(target: &JsValue, arguments_list: &JsValue) -> Result<JsValue, JsValue>;
+}
+
+/// A JS function (`js_sys::Function`).
+pub struct Function {}
+
+impl Function {
+    /// A function with no parameters, of JS source.
+    #[js = "new globalThis.Function"]
+    pub fn new_no_args(body: &str) -> Function;
+    /// A function of JS source, its parameters written `"a, b"`.
+    #[js = "new globalThis.Function"]
+    pub fn new_with_args(args: &str, body: &str) -> Function;
+    /// Call it with `context` as `this` and no arguments; `Err` of what it throws.
+    #[js = "fnCall"]
+    #[runtime]
+    pub fn call0(&self, context: &JsValue) -> Result<JsValue, JsValue>;
+    /// Call it with one argument.
+    #[js = "fnCall"]
+    #[runtime]
+    pub fn call1(&self, context: &JsValue, arg1: &JsValue) -> Result<JsValue, JsValue>;
+    /// Call it with two arguments.
+    #[js = "fnCall"]
+    #[runtime]
+    pub fn call2(&self, context: &JsValue, arg1: &JsValue, arg2: &JsValue) -> Result<JsValue, JsValue>;
+    /// Call it with three arguments.
+    #[js = "fnCall"]
+    #[runtime]
+    pub fn call3(&self, context: &JsValue, arg1: &JsValue, arg2: &JsValue, arg3: &JsValue) -> Result<JsValue, JsValue>;
+    /// Call it with the items of `args`.
+    #[js = "fnApply"]
+    #[runtime]
+    pub fn apply(&self, context: &JsValue, args: &Array) -> Result<JsValue, JsValue>;
+    /// A copy with `this` fixed to `context`.
+    #[js = "bind"]
+    pub fn bind(&self, context: &JsValue) -> Function;
+    /// How many parameters it declares.
+    #[js = "length"]
+    #[getter]
+    pub fn length(&self) -> u32;
+    /// Its name.
+    #[js = "name"]
+    #[getter]
+    pub fn name(&self) -> JsString;
+}
+
+/// A JS string (`js_sys::JsString`). `String::from(s)` / `s.into()` / `s.as_string()` make a
+/// Rust `String` of it.
+pub struct JsString {}
+
+impl JsString {
+    /// A JS string of a Rust one (or of a `char`).
+    #[js = "globalThis.String"]
+    pub fn from(s: JsAny) -> JsString;
+    /// Its length in UTF-16 units.
+    #[js = "length"]
+    #[getter]
+    pub fn length(&self) -> u32;
+    /// Whether it's empty.
+    #[js = "strIsEmpty"]
+    #[runtime]
+    pub fn is_empty(&self) -> bool;
+    /// The text, upper-cased.
+    #[js = "toUpperCase"]
+    pub fn to_upper_case(&self) -> JsString;
+    /// The text, lower-cased.
+    #[js = "toLowerCase"]
+    pub fn to_lower_case(&self) -> JsString;
+    /// The text without leading and trailing whitespace.
+    #[js = "trim"]
+    pub fn trim(&self) -> JsString;
+    /// Whether it contains `search` (from `position` on).
+    #[js = "includes"]
+    pub fn includes(&self, search: &str, position: i32) -> bool;
+    /// Whether it starts with `search` (at `position`).
+    #[js = "startsWith"]
+    pub fn starts_with(&self, search: &str, position: u32) -> bool;
+    /// Whether it ends with `search` (counting `length` units).
+    #[js = "endsWith"]
+    pub fn ends_with(&self, search: &str, length: i32) -> bool;
+    /// The index of `search` (from `from_index` on), or -1.
+    #[js = "indexOf"]
+    pub fn index_of(&self, search: &str, from_index: i32) -> i32;
+    /// The UTF-16 units from `start` to `end` (exclusive).
+    #[js = "slice"]
+    pub fn slice(&self, start: u32, end: u32) -> JsString;
+    /// The pieces between `separator`s.
+    #[js = "split"]
+    pub fn split(&self, separator: &str) -> Array;
+    /// This text, then `other`.
+    #[js = "concat"]
+    pub fn concat(&self, other: &JsValue) -> JsString;
+    /// The text (`String::from(s)`).
+    #[js = "strText"]
+    #[runtime]
+    pub fn to_string(&self) -> String;
+}
+
+/// A Rust closure handed to JS (`wasm_bindgen::closure::Closure`). Here it's the JS function
+/// itself: JS's garbage collector keeps it alive, so `forget()` does nothing and dropping it
+/// doesn't invalidate it.
+pub struct Closure {}
+
+impl Closure {
+    /// The closure as a JS function.
+    #[js = "κσ.$jsv.$from"]
+    pub fn new(f: JsAny) -> Closure;
+    /// A boxed closure (`Box::new(|x| ..) as Box<dyn FnMut(JsValue)>`) as a JS function.
+    #[js = "κσ.$jsv.$from"]
+    pub fn wrap(f: JsAny) -> Closure;
+    /// A closure called at most once.
+    #[js = "κσ.$jsv.$from"]
+    pub fn once(f: JsAny) -> Closure;
+    /// A closure called at most once, as a JS function value.
+    #[js = "κσ.$jsv.$from"]
+    pub fn once_into_js(f: JsAny) -> JsValue;
+    /// The function as a `JsValue` (then `.unchecked_ref::<Function>()`).
+    #[js = "from"]
+    #[runtime]
+    pub fn as_ref(&self) -> JsValue;
+    /// The function as a `JsValue`, giving up the `Closure`.
+    #[js = "from"]
+    #[runtime]
+    pub fn into_js_value(self) -> JsValue;
+    /// Keep the function alive for good (it already is).
+    #[js = "forget"]
+    #[runtime]
+    pub fn forget(self);
 }
 
 // ---- globals by name

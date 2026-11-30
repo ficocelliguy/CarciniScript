@@ -5,7 +5,7 @@
 
 use ra_ap_syntax::{
     AstNode,
-    ast::{self, HasArgList},
+    ast::{self, HasArgList, HasGenericArgs},
 };
 
 use super::{Codegen, Frag};
@@ -37,6 +37,53 @@ impl Codegen<'_> {
             format!("κσ.$jsv.${}", sig.js)
         };
         Some((Frag::text(js), Ty::Fn))
+    }
+
+    /// wasm-bindgen's `JsCast` (see `Checker::js_cast_method`): `v.dyn_into::<T>()` checks
+    /// `v` is a `T` by its JS name (`κσ.$jsv.$dynInto(v, "Array")`), `dyn_ref` the same as an
+    /// `Option`, `is_instance_of` as a `bool`; the unchecked ones are the value itself.
+    pub(super) fn emit_js_cast(
+        &mut self,
+        m: &ast::MethodCallExpr,
+        type_name: &str,
+        method: &str,
+        recv: &Frag,
+    ) -> Option<(Frag, Ty)> {
+        if !matches!(
+            method,
+            "dyn_into" | "dyn_ref" | "unchecked_into" | "unchecked_ref" | "is_instance_of"
+        ) || !crate::bindings::is_js_type(type_name)
+            || crate::bindings::current()
+                .types
+                .get(type_name)
+                .is_some_and(|t| t.methods.contains_key(method))
+        {
+            return None;
+        }
+        let ty = self.ty_of(m.syntax()).unwrap_or(Ty::Unknown);
+        let target = match (&ty, method) {
+            (Ty::Result(t, _) | Ty::Option(t), "dyn_into" | "dyn_ref") => match &**t {
+                Ty::Extern(n) => n.clone(),
+                _ => "JsValue".to_string(),
+            },
+            (_, "is_instance_of") => m
+                .generic_arg_list()
+                .and_then(|l| l.generic_args().next())
+                .map(|g| {
+                    let text = g.syntax().text().to_string();
+                    text.rsplit("::").next().unwrap_or(&text).trim().to_string()
+                })
+                .unwrap_or_else(|| "JsValue".to_string()),
+            _ => return Some((recv.clone(), ty)),
+        };
+        let helper = match method {
+            "dyn_into" => "dynInto",
+            "dyn_ref" => "dynRef",
+            _ => "is",
+        };
+        let mut f = Frag::text(format!("κσ.$jsv.${helper}("));
+        f.append(recv.clone()).push(format!(", {target:?})"));
+        Some((f, ty))
     }
 
     /// `serde_wasm_bindgen::from_value(v)` / `to_value(&x)`; None for other calls.

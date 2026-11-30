@@ -522,6 +522,8 @@ fn is_std_crate(name: &str) -> bool {
 /// Whether `text` may rename a crate (`extern crate itertools as it;`).
 pub fn has_crate_renames(text: &str) -> bool {
     text.contains("extern crate") && text.contains(" as ")
+        || (text.contains("js_sys") && !text.contains("mod js_sys"))
+        || (text.contains("wasm_bindgen") && !text.contains("mod wasm_bindgen"))
 }
 
 /// `extern crate itertools as it;` (std or a bundled crate): the rename goes, and each path
@@ -555,7 +557,18 @@ pub fn expand_crate_renames(text: &mut String, map: &mut OffsetMap) -> bool {
             renames.insert(alias, name);
         }
     }
-    if edits.is_empty() {
+    // `js_sys::Math::floor(x)`: wasm-bindgen's crate of JS globals is the `js` crate here.
+    if text.contains("js_sys") && !text.contains("mod js_sys") {
+        renames.entry("js_sys".to_string()).or_insert_with(|| "js".to_string());
+    }
+    // `use wasm_bindgen::prelude::*;`, `wasm_bindgen::JsValue`, `wasm_bindgen::closure::Closure`: its
+    // JS types are the `js` crate's too.
+    if text.contains("wasm_bindgen") && !text.contains("mod wasm_bindgen") {
+        renames
+            .entry("wasm_bindgen".to_string())
+            .or_insert_with(|| "js".to_string());
+    }
+    if edits.is_empty() && renames.is_empty() {
         return false;
     }
     let toks = tokens(&file);
@@ -606,6 +619,97 @@ pub fn expand_crate_renames(text: &mut String, map: &mut OffsetMap) -> bool {
             _ => r.start(),
         };
         edits.push((start.into(), r.end().into(), name.clone()));
+    }
+    apply(text, map, &mut edits);
+    true
+}
+
+/// A renamed import inside a block (`fn f() { use geo::Point as P; .. }`, `use
+/// std::collections::HashMap as M;`): each use of the new name in the block, after the `use`, is
+/// written as the path it stands for (`geo::Point`), and the `as P` goes. So the name is the
+/// block's alone, as in rustc, and may be one an item of the file has too (`struct P`). Not
+/// when the block declares something of that name, nor for a bundled crate's names (renamed
+/// their own way) or `as _`. Whether anything changed.
+pub fn expand_block_renames(text: &mut String, map: &mut OffsetMap) -> bool {
+    if !(text.contains("use ") && text.contains(" as ")) {
+        return false;
+    }
+    let file = crate::macros::parse_tree(text);
+    let uses: Vec<TextRange> = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .map(|u| u.syntax().text_range())
+        .collect();
+    let mut edits = Vec::new();
+    for u in file.syntax().descendants().filter_map(ast::Use::cast) {
+        let Some(block) = u
+            .syntax()
+            .parent()
+            .filter(|p| p.kind() == SyntaxKind::STMT_LIST)
+        else {
+            continue;
+        };
+        for tree in u.syntax().descendants().filter_map(ast::UseTree::cast) {
+            if tree.use_tree_list().is_some() || tree.star_token().is_some() {
+                continue;
+            }
+            let Some(rename) = tree.rename() else { continue };
+            let Some(alias) = rename.name().map(|n| n.text().to_string()) else {
+                continue;
+            };
+            // The path, with the prefixes of the lists around it (`use a::{b::C as D}`).
+            let mut path: Vec<String> = Vec::new();
+            for t in tree.syntax().ancestors().filter_map(ast::UseTree::cast) {
+                if let Some(p) = t.path() {
+                    let segs: Vec<String> = p
+                        .segments()
+                        .map(|s| s.syntax().text().to_string())
+                        .collect();
+                    path.splice(0..0, segs);
+                }
+            }
+            if path.last().is_some_and(|s| s == "self") {
+                path.pop();
+            }
+            if path.len() < 2
+                || path.last() == Some(&alias)
+                || crate::typeck::crates::BUNDLED.contains(&path[0].as_str())
+                || crate::bundled::renamed_item(&path).is_some()
+            {
+                continue;
+            }
+            // (A name the block declares itself shadows it somewhere.)
+            if block.descendants().filter_map(ast::Name::cast).any(|n| {
+                n.text() == alias.as_str()
+                    && n.syntax()
+                        .parent()
+                        .is_none_or(|p| p.kind() != SyntaxKind::RENAME)
+            }) {
+                continue;
+            }
+            let after = u.syntax().text_range().end();
+            let end = block.text_range().end();
+            let one: std::collections::HashMap<String, String> =
+                [(alias.clone(), path.join("::"))].into_iter().collect();
+            edits.extend(
+                rename_uses_of(&file, &one, &uses)
+                    .into_iter()
+                    .filter(|e| e.0 >= usize::from(after) && e.1 <= usize::from(end)),
+            );
+            // (A `use` of one path from another file goes whole: every use of it is written
+            // out. A std trait's stays, for its methods.)
+            if u.use_tree().is_some_and(|t| t.syntax() == tree.syntax()) && !is_std_crate(&path[0])
+            {
+                let r = u.syntax().text_range();
+                edits.push((r.start().into(), r.end().into(), String::new()));
+            } else {
+                edits.push(drop_rename(text, &rename));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return false;
     }
     apply(text, map, &mut edits);
     true
@@ -709,6 +813,8 @@ pub fn expand_inline_module_imports(
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     // (Where the name is known (None: the whole file), the name, what it's written.)
     let mut renames: Vec<(Option<TextRange>, String, String)> = Vec::new();
+    // (Where it's known, the name, the module's path, the inline modules around the `use`.)
+    let mut module_names: Vec<(Option<TextRange>, String, Vec<String>, usize)> = Vec::new();
     let mut uses = Vec::new();
     for u in file.syntax().descendants().filter_map(ast::Use::cast) {
         uses.push(u.syntax().text_range());
@@ -726,6 +832,26 @@ pub fn expand_inline_module_imports(
             let target = (!star && path.last().is_some_and(|l| l != "self"))
                 .then(|| resolve(path, levels))
                 .flatten();
+            // `use geo::shapes;` (or `as sh`): the inline module itself, whose name stands for
+            // its path where the `use` reaches; the `use` goes.
+            if !star
+                && path.last().is_some_and(|l| l != "self")
+                && let Some((i, depth, _)) = resolve(
+                    &path.iter().cloned().chain(["_".to_string()]).collect::<Vec<_>>(),
+                    levels,
+                )
+                && i + depth == path.len()
+            {
+                any = true;
+                let name = rename
+                    .clone()
+                    .unwrap_or_else(|| path.last().cloned().unwrap_or_default());
+                if name != "_" {
+                    let scope = u.syntax().parent().filter(|_| !top).map(|p| p.text_range());
+                    module_names.push((scope, name, path.clone(), levels));
+                }
+                continue;
+            }
             let Some((i, depth, mangled)) = target else {
                 let mut p = path.join("::");
                 if *star {
@@ -773,6 +899,54 @@ pub fn expand_inline_module_imports(
             start.into(),
             u.syntax().text_range().end().into(),
             all.join(" "),
+        ));
+    }
+    // `shapes::Circle` after `use geo::shapes;`: `geo::shapes__Circle`.
+    for p in file.syntax().descendants().filter_map(ast::Path::cast) {
+        if module_names.is_empty() {
+            break;
+        }
+        if p.syntax()
+            .parent()
+            .is_some_and(|q| q.kind() == SyntaxKind::PATH)
+            || p.syntax().ancestors().any(|a| a.kind() == SyntaxKind::USE)
+        {
+            continue;
+        }
+        let segs: Vec<ast::PathSegment> = p.segments().collect();
+        let names: Vec<String> = segs
+            .iter()
+            .map(|s| s.name_ref().map_or(String::new(), |n| n.text().to_string()))
+            .collect();
+        if names.len() < 2 || names.iter().any(String::is_empty) {
+            continue;
+        }
+        let at = p.syntax().text_range();
+        // (The innermost scope's, for a name a block's `use` shadows.)
+        let Some((_, _, module, levels)) = module_names
+            .iter()
+            .filter(|(scope, n, _, _)| *n == names[0] && scope.is_none_or(|s| s.contains_range(at)))
+            .min_by_key(|(scope, ..)| scope.map_or(usize::MAX, |s| usize::from(s.len())))
+        else {
+            continue;
+        };
+        let full: Vec<String> = module.iter().chain(&names[1..]).cloned().collect();
+        let Some((i, depth, mangled)) = resolve(&full, *levels) else {
+            continue;
+        };
+        // (`full[i + depth]` is the item; in the path as written, segment `i + depth - k`.)
+        let Some(last) = (i + depth + 1).checked_sub(module.len()).and_then(|j| segs.get(j)) else {
+            continue;
+        };
+        let mut written = full[..i].join("::");
+        if !written.is_empty() {
+            written.push_str("::");
+        }
+        written.push_str(&mangled);
+        edits.push((
+            segs[0].syntax().text_range().start().into(),
+            seg_end(last).into(),
+            written,
         ));
     }
     // Paths elsewhere: `geo::shapes::area(..)`, `stamp::context::NoContext`.
@@ -849,7 +1023,24 @@ pub fn expand_inline_module_imports(
                 run.push(next);
             }
             let names: Vec<String> = run.iter().map(|&j| toks[j].text().to_string()).collect();
-            if names.len() >= 3
+            // (`b::X(1)` after `use geo::a::b;`, as for the paths above.)
+            let at = toks[k].text_range();
+            if names.len() >= 2
+                && let Some((_, _, module, levels)) = module_names
+                    .iter()
+                    .filter(|(scope, n, _, _)| *n == names[0] && scope.is_none_or(|s| s.contains_range(at)))
+                    .min_by_key(|(scope, ..)| scope.map_or(usize::MAX, |s| usize::from(s.len())))
+                && let full = module.iter().chain(&names[1..]).cloned().collect::<Vec<_>>()
+                && let Some((i, depth, mangled)) = resolve(&full, *levels)
+                && let Some(&last) = (i + depth + 1).checked_sub(module.len()).and_then(|j| run.get(j))
+            {
+                let mut written = full[..i].join("::");
+                if !written.is_empty() {
+                    written.push_str("::");
+                }
+                written.push_str(&mangled);
+                edits.push((at.start().into(), toks[last].text_range().end().into(), written));
+            } else if names.len() >= 3
                 && let Some((i, depth, mangled)) = resolve(&names, inline_levels(tt.syntax()))
             {
                 let (a, b) = (

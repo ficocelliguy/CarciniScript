@@ -874,6 +874,20 @@ fn compile_uncached(src: &str, filename: &str, resolver: typeck::Resolver) -> Co
     // (A proc-macro crate compiled for this compile keeps its own list.)
     let outer = crate::procmacro::take_dependencies();
     let mut out = compile_files(src, filename, resolver);
+    // Types named as the source names them, not as they're mangled (`shapes__Circle`).
+    for d in &mut out.diagnostics {
+        let fix = |s: &mut String| {
+            if let std::borrow::Cow::Owned(n) = crate::modclash::source_names(s) {
+                *s = n;
+            }
+        };
+        fix(&mut d.message);
+        d.label.iter_mut().for_each(fix);
+        d.help.iter_mut().for_each(fix);
+        d.helps.iter_mut().for_each(fix);
+        d.notes.iter_mut().for_each(fix);
+        d.spans.iter_mut().for_each(|s| fix(&mut s.label));
+    }
     out.dependencies = crate::procmacro::take_dependencies();
     crate::procmacro::restore_dependencies(outer);
     out
@@ -2880,10 +2894,16 @@ impl<'a> Codegen<'a> {
             );
             return;
         }
-        // `let r = &mut n;` with `n` in a cell: `r` holds the same cell.
+        // `let r = &mut n;` with `n` in a cell: `r` holds the same cell. (So does a reborrow,
+        // `let r2 = &mut *r;` of a `&mut` local in a cell.)
         if let ast::Expr::RefExpr(r) = strip_parens_expr(&init)
             && r.mut_token().is_some()
-            && let Some(ast::Expr::PathExpr(p)) = r.expr()
+            && let Some(ast::Expr::PathExpr(p)) = r.expr().map(|e| match strip_parens_expr(&e) {
+                ast::Expr::PrefixExpr(pe) if pe.op_kind() == Some(UnaryOp::Deref) => {
+                    pe.expr().map(|x| strip_parens_expr(&x)).unwrap_or(e)
+                }
+                other => other,
+            })
             && let Some(local) = p
                 .path()
                 .and_then(|p| p.as_single_name_ref())
@@ -3623,9 +3643,10 @@ impl<'a> Codegen<'a> {
                 && !self.own_iter_call(e)
                 // (`iter_mut()` yielding slots, for a loop that keeps its bindings.)
                 && !self.types.slot_calls.contains(&self.range_of(e.syntax()))
+                // (Nor `arr.iter()` of a `js_sys::Array`: its binding makes the iterator.)
                 && !matches!(
                     receiver(e).and_then(|r| self.ty_of(r.syntax())),
-                    Some(Ty::Param(_))
+                    Some(Ty::Param(_) | Ty::Extern(_))
                 ) =>
             {
                 let mutable = matches!(e, ast::Expr::MethodCallExpr(m) if m.name_ref().is_some_and(|n| n.text() == "iter_mut"));
@@ -3863,6 +3884,28 @@ impl<'a> Codegen<'a> {
         if let Some(t) = self.expr_temps.get(&self.range_of(e.syntax())) {
             let ty = self.ty_of(e.syntax()).unwrap_or(Ty::Unknown);
             return (Frag::text(t.clone()).at(start), ty);
+        }
+        // An `if` / `match` arm kept as a `&mut` slot (`let h = if let Some(t) = o.as_mut() { t }
+        // else { o.insert(4) };`): a cell over the place the binding aliases, or over the
+        // `Option` `insert` fills (after filling it).
+        if let Some(&insert) = self.types.place_cells.get(&self.range_of(e.syntax())) {
+            let ty = self.ty_of(e.syntax()).unwrap_or(Ty::Unknown);
+            let (fill, place) = if insert {
+                match self.option_place(e) {
+                    Some((fill, place)) => (Some(fill), place),
+                    None => (None, self.emit_expr_inner(e, expected).0),
+                }
+            } else {
+                (None, self.emit_expr_inner(e, expected).0)
+            };
+            let mut f = Frag::text("κσ.$cell(() => ");
+            f.append(place.clone()).push(", ($v) => { ").append(place).push(" = $v; })");
+            if let Some(fill) = fill {
+                let mut c = fill.wrap("(", ", ");
+                c.append(f).push(")");
+                f = c;
+            }
+            return (f.at(start), ty);
         }
         let (frag, ty) = self.emit_expr_inner(e, expected);
         let ty = self.ty_of(e.syntax()).unwrap_or(ty);
@@ -4315,6 +4358,7 @@ impl<'a> Codegen<'a> {
                     // (A range: `0..0`; codegen sees ranges as iterators.)
                     .or_else(|| self.types.range_defaults.get(&self.range_of(c.syntax())).and_then(default_value))
                     .or_else(|| default_value(&ty))
+                    .or_else(|| self.self_assoc_default(c))
                     .unwrap_or_else(|| "undefined".into());
                 (Frag::mapped(self.off(c.syntax()), js), ty)
             }
@@ -6541,6 +6585,20 @@ impl<'a> Codegen<'a> {
                 view
             }
             Ty::Param(p) if self.dict_scope.contains(p) => format!("${}", p.replace("::", "$")),
+            // (`Self::W` in a trait's default method: the implementing class's getter for its
+            // `type W`, as for `Self::W::make()`.)
+            Ty::Param(p)
+                if self.in_trait_default
+                    && self.ext_class.is_none()
+                    && let Some(a) = p.strip_prefix("Self::") =>
+            {
+                let cls = if self.lookup("self").is_some() {
+                    "this.constructor"
+                } else {
+                    "this"
+                };
+                format!("{cls}.$at${a}")
+            }
             // (A trait default's copy in `$ext$i32`: `Self` is `i32`, so its `self / two`
             // truncates.)
             Ty::Param(p)
@@ -8481,12 +8539,32 @@ impl<'a> Codegen<'a> {
             f.push(".code");
             return (f, Ty::Int(IntKind::U16));
         }
+        if let Ty::Extern(type_name) = &rt
+            && let Some(r) = self.emit_js_cast(m, type_name, &method, &rf)
+        {
+            return r;
+        }
         if let Ty::Extern(type_name) = &rt {
             let b = bindings::current();
-            let sig = b
+            let own = b
                 .types
                 .get(type_name)
                 .and_then(|t| t.methods.get(&bare(&method)));
+            // (A js_sys wrapper's or DOM type's `JsValue` methods: see `Checker::extern_method`.)
+            let deref = own.is_none()
+                && bindings::is_js_type(type_name)
+                && b.types
+                    .get("JsValue")
+                    .and_then(|t| t.methods.get(&bare(&method)))
+                    .is_some_and(|s| !s.is_static);
+            let (type_name, sig) = if deref {
+                (
+                    &"JsValue".to_string(),
+                    b.types.get("JsValue").and_then(|t| t.methods.get(&bare(&method))),
+                )
+            } else {
+                (type_name, own)
+            };
             // `clone()` of a JS value: the same handle (a DOM node), or a copy of an array.
             if sig.is_none() && matches!(method.as_str(), "clone" | "to_owned") {
                 return (rf.wrap("κσ.$clone(", ")"), rt.clone());

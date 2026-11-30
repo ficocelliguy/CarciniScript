@@ -223,8 +223,8 @@ see FEATURES.md).
 A crate is bundled when two or more registry crates import it and it means something in a
 script, or when players reach for it (the list is in FEATURES.md).
 
-- [ ] Marginal candidates: `static_assertions`, a `base64` alias over
-  `js::btoa` / `js::atob`, and a `js_sys` alias over the `js` crate.
+- [ ] Marginal candidate: `static_assertions` (not in the offline cargo cache, so the native
+  side of a fixture can't build it).
 - Not useful in a script: proc-macro, test and bench tooling (criterion, quickcheck, proptest,
   insta), system and FFI crates, zero-copy and binary serialization, thread crates, and
   networking.
@@ -312,16 +312,6 @@ FFI account for 80% of the files that still fail.
 
 ### Fixable gaps, by files affected
 
-- [ ] **Slice leftovers.** `IterMut::into_slice()` (2 files; probe `s4_iter_methods.rs`), which
-  over numbers would need a view of the slots `iter_mut()` hands out. `slice::from_mut(&mut x)` of
-  a number, string or bool is a compile error for the same reason (a write through the slice
-  wouldn't reach `x`); of a struct or collection it works. Importance: low.
-- [ ] **Const arguments and associated types in a few positions.** A const fn method call as a
-  const argument (`Buf<{ C.enc() }>`, time's `Config::DEFAULT.encode()`; LANG "const generics", 7
-  files, 3 flips), an associated type that is an array of `Self` (`type W = [Self; Self::ROUNDS]`,
-  ring; "cannot find type `Self`"), and the qualified type `<RandomState as BuildHasher>::Hasher`
-  (hashbrown 0.16/0.17 `hasher.rs`, 3 files, all flips). Probes `s10_const_arg.rs`,
-  `g5_assoc_array.rs`, `s7_misc_types.rs`. Importance: low.
 - [ ] **Cross-file buckets (same-file probes pass).** These need a type or impl from another
   module. "type annotations needed" (`.into()` / `Into::into` / `Default::default()` needing an
   expected type): 66 files, 29 solo (+17 for "type annotations needed for _"). "unsupported
@@ -335,23 +325,12 @@ FFI account for 80% of the files that still fail.
   `Formatter` parameter type comes from `lib.rs`) are cross-file as well. So are the 14 `.entry(..)`
   files, the flate2 `impl Read / Write / BufRead for ..` hits (13 + 11 + 2 files; `Read` comes
   through `use crate::io::{..}`; the same impls written against `std::io` compile, probe
-  `s1_impl_read_write.rs`), and the `HashSet |= &other` hits in hashbrown benches (hashbrown's own
+  `s1_impl_read_write.rs`; the classifier now files them as external names), and the `HashSet |= &other` hits in hashbrown benches (hashbrown's own
   set; std's `HashSet` has no `|=`). Importance: medium, but the place to look is cross-file
   resolution, not a std gap.
 
 ### Survey misfiles to fix in the classifier
 
-- **Bundled-prelude aliases inside the crate they emulate.** The rayon prelude maps
-  `ParallelIterator` / `IndexedParallelIterator` to `Iterator`, so rayon's own files now report
-  its plumbing (`.drive_unindexed()` 44 files, `.with_producer()` 32, `.drive()` 17, `.opt_len()`
-  13, `.collect_vec_list()` 4, `.into_remainder()` on its own chunks) as "iterator adapter .. is not
-  supported". 47 rayon files moved from "only external names" to "std gap only" for that reason
-  alone, which overstates the std gaps by 0.7 points. File these as external, the same way as the
-  existing "bundled prelude collision". Also not std gaps: regex-automata's `with_state_ids`,
-  num-integer's `gcd` / `sqrt` on primitives, syn's `tokens.append(..)` (quote's `TokenStreamExt`).
-- **`impl Read for ..` / `impl Write for ..` with the trait imported from another file** (flate2's
-  `use crate::io::{BufRead, Read, Write}`) is filed as a std impl gap. It should count as an
-  external name.
 - **`#[cfg(feature = ..)]` type aliases** pick the featureless definition (serde `ErrorImpl = ()`),
   which turns into mismatched types downstream. This is the known "features are off" limit, now
   visible in the solo "mismatched types" files.
@@ -431,57 +410,10 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 
 ## Known bugs
 
-Found in passing and not fixed yet (checked against the current tree, 2026-11-29). Gaps that are
+Found in passing and not fixed yet (checked against the current tree, 2026-11-30). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- [ ] **"cannot borrow `h` as mutable" on a number bound from an `if let .. else` whose branches
-  are `&mut`s.** False positive: rustc accepts it. The same shape over a struct or collection
-  compiles (`if let Some(t) = o.as_mut() { t } else { o.insert(H { .. }) }`, cc
-  `parallel/job_token.rs`). For a number the binding would need to be the `Option`'s slot, so
-  until that is followed it stays an error rather than a silent copy:
-  ```rust
-  fn main() {
-      let mut o: Option<u32> = None;
-      let h = if let Some(t) = o.as_mut() { t } else { o.insert(4) };
-      *h += 1;
-      println!("{:?}", o);
-  }
-  ```
-- [ ] **A `char` range kept as a value prints as an iterator, and `contains` is wrong.** Silent.
-  Integer ranges are values (`let r = 0..n;` prints `0..5`); char ranges are always the runtime's
-  iterator (`κσ.$range` with `isChar`), so rustc prints `'a'..'d' / 'a'..='c' true`, and the JS
-  prints `Iter(['a', 'b', 'c'])` twice and `false`:
-  ```rust
-  fn main() { let r = 'a'..'d'; println!("{:?}", r); let s = 'a'..='c'; println!("{:?} {}", s, s.contains(&'b')); }
-  ```
-- [ ] **A generic `impl<R: BufRead> BufRead for Cr<R>` over a `&[u8]` panics in `read_line`.**
-  It compiles; at run time `c.read_line(&mut s)` throws `x[name] is not a function` (rustc
-  prints `"ab\n" 3`). From the 2026-11-29 probe `s11_prelude_io.rs`:
-  ```rust
-  use std::io;
-  use std::io::prelude::*;
-  pub struct Cr<R> { inner: R, n: usize }
-  impl<R: Read> Read for Cr<R> { fn read(&mut self, into: &mut [u8]) -> io::Result<usize> { let a = self.inner.read(into)?; self.n += a; Ok(a) } }
-  impl<R: BufRead> BufRead for Cr<R> {
-      fn fill_buf(&mut self) -> io::Result<&[u8]> { self.inner.fill_buf() }
-      fn consume(&mut self, amt: usize) { self.n += amt; self.inner.consume(amt) }
-  }
-  fn main() { let mut c = Cr { inner: &b"ab\ncd"[..], n: 0 }; let mut s = String::new(); c.read_line(&mut s).unwrap(); println!("{:?} {}", s, c.n); }
-  ```
-
-- [ ] **`f(&mut None)` into a `&mut Option<H>` parameter passes no cell.** It compiles; at run
-  time the parameter's read (`s[0]`) throws `Cannot read properties of null (reading '0')`
-  (rustc prints `2 0`). A local works (`let mut z = None; f(&mut z)`):
-  ```rust
-  struct H { n: u32 }
-  impl H { fn bump(&mut self) { self.n += 1; } }
-  fn first_bump(s: &mut Option<H>) -> u32 {
-      let g = match s.as_mut() { Some(t) => t, None => return 0 };
-      g.bump();
-      g.n
-  }
-  fn main() { let mut o = Some(H { n: 1 }); println!("{} {}", first_bump(&mut o), first_bump(&mut None)); }
-  ```
+None known at the moment.
 
 ## Risks
 

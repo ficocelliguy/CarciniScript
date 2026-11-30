@@ -591,7 +591,7 @@ impl Checker<'_> {
                 Ty::Option(Box::new(t))
             }
             // `slice::from_mut(&mut x)`: a one-element slice sharing `x`. (A number, string or bool
-            // can't be shared that way: a write through the slice wouldn't reach `x`.)
+            // is shared through its cell or slot, as for a `&mut i32` argument.)
             ["slice", "from_mut"] => {
                 count(self, 1);
                 let t = match a0 {
@@ -602,12 +602,12 @@ impl Checker<'_> {
                     Ty::MutRef(inner) => self.shallow(&inner),
                     t => t,
                 };
-                if matches!(t, Ty::Int(_) | Ty::IntLit | Ty::Float { .. } | Ty::Bool | Ty::Char | Ty::Str) {
-                    let msg = format!(
-                        "`slice::from_mut` over a `{}` isn't supported (a write through the slice wouldn't reach the original); use `std::slice::from_ref` or a one-element array",
-                        self.describe(&t)
-                    );
-                    self.error(c.syntax(), msg);
+                if self.cellable(&t)
+                    && let Some(a) = a0
+                {
+                    self.cell_arg(a);
+                    let r = self.range(c.syntax());
+                    self.slot_slices.insert(r);
                 }
                 Ty::Vec(Box::new(t))
             }

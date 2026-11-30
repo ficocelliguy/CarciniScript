@@ -282,7 +282,11 @@ pub fn hover(
     column: u32,
     resolver: Resolver,
 ) -> Option<Hover> {
-    in_build_at(src, filename, line, column, || hover_build(src, filename, line, column, resolver))
+    let mut h =
+        in_build_at(src, filename, line, column, || hover_build(src, filename, line, column, resolver))?;
+    // (`shapes__Circle` as `Circle`.)
+    h.contents = crate::modclash::source_names(&h.contents).into_owned();
+    Some(h)
 }
 
 /// Completions at (line, column): the members of the value before a `.`.

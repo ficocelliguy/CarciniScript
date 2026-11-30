@@ -495,7 +495,12 @@ impl Checker<'_> {
             self.diags.truncate(n_diags);
         }
         // The impl's associated types (`type Unit = f64;`) and trait arguments
-        // (`impl Convert<String>`) for the defaults it inherits.
+        // (`impl Convert<String>`) for the defaults it inherits. (`type W = [Self; N];` names the
+        // impl's type.)
+        let saved_self = match m.get("Self") {
+            Some(s) => self.self_ty.replace(s.clone()),
+            None => self.self_ty.clone(),
+        };
         for i in imp
             .assoc_item_list()
             .into_iter()
@@ -513,6 +518,7 @@ impl Checker<'_> {
                     .insert(name.text().to_string(), t);
             }
         }
+        self.self_ty = saved_self;
         let mut head_args = Vec::new();
         if let Some(ast::Type::PathType(pt)) = imp.trait_()
             && let Some(args) = pt

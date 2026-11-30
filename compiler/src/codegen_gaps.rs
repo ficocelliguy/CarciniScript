@@ -425,6 +425,12 @@ impl Codegen<'_> {
                     Some(a) => self.emit_expr(a, None).0,
                     None => Frag::text("undefined"),
                 };
+                // (A number, string or bool: its cell, or a view of its slot.)
+                if self.types.slot_slices.contains(&self.range_of(c.syntax())) {
+                    let mut f = Frag::mapped(start, "κσ.$slotSlice(");
+                    f.append(x).push(")");
+                    return Some((f, ty.clone()));
+                }
                 let mut f = Frag::mapped(start, "[");
                 f.append(x).push("]");
                 f

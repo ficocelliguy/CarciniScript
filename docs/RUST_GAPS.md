@@ -79,26 +79,24 @@ The gaps fall into three parts:
   names this file.
 - **Types share one namespace across files.** A `mod` file's struct, enum or trait named like one of
   the loading file's, or like one an earlier `mod` file exports, goes by a mangled name there
-  (`bytes::Shlex` is `Shlex__bytes`), which hover and error messages show. A file's own
+  (`bytes::Shlex` is `Shlex__bytes`; hover and error messages write it `bytes::Shlex`). A file's own
   struct or enum named like a std or bundled type the compiler models (`Vec`, `String`,
   `Formatter`, `Range`, `Error`, `HashMap`, `IndexSet`, `Duration`, `Iter`, ..; `ownstd.rs`) is
   `Vec__file` in the same way, so the bundled preludes keep std's (a top-level one is exported
   under its own name too, for the files that import it; `fixtures/own_std_names.rs`). One in an
   inline module is `fmt__Formatter` already; one in a function body or a `#[cfg(test)]` module
-  is renamed within that block or module (`fixtures/own_std_names_nested.rs`). Type aliases and
-  constants aren't renamed that way: a `mod` file's constant named like this file's is still
-  "defined multiple times". A renamed import of another file's or a crate's type, trait or
-  constant (`use geo::Point as P;`, `pub use area::Error as AreaError;`) is written back under
-  its own name, so such a rename inside a block is an error.
+  is renamed within that block or module (`fixtures/own_std_names_nested.rs`). A renamed import
+  of another file's or a crate's type, trait or constant at the top of a file (`use geo::Point
+  as P;`, `pub use area::Error as AreaError;`) is written back under its own name, so it can't
+  share that name with one of the file's own items. Inside a block it can, as in rustc
+  (`modules/block_renames`).
 - **Macros from other files come through `mod`**: a file sees the `#[macro_export]` macros of the
   files it loads with `mod x;` (and all of them with `#[macro_use]`), not those of files further
   away. A macro's path import is dropped: `pub(crate) use my_macro;` and `use crate::{my_macro,
-  ..}` are removed with the definitions, unless an item of the file has that name too. Another
-  file's `use crate::my_macro;` is still unresolved.
-- **Inline modules of `mod` files are reached by their items' flattened names.** `use
-  geo::shapes::Circle;` (with `pub mod shapes { .. }` in `geo.rs`) works, but an error about
-  the type may name it `shapes__Circle`. A `use` inside a block (`fn main() { use geo::Point as
-  P; .. }`) is recorded with the enclosing module's, so the alias is visible past the block.
+  ..}` are removed with the definitions, unless an item of the file has that name too.
+- **A `use` inside a block of another file's item** (`fn a() { use geo::area; .. }`, no `as`) is
+  recorded with the file's imports, so the name is also visible past the block (rustc reports
+  it as not found there).
 - **A `mod` file's traits implemented for built-in types in the file that loads it** join the
   module's registry, which is shared by every script that loads that module: when two
   scripts implement one of its traits for the same type, the module's generic functions use
@@ -149,8 +147,11 @@ Compile errors in code a script could plausibly contain: none known at the momen
 - **`v.try_into()` from a slice or `Vec` to an array checks the length only where the code
   around it writes one**: a `let` annotation (`let a: [u8; 4] = ..` / `Result<[u8; 4], _>`),
   a parameter of one of the file's functions or of a `mod` file's (`util::word(v.try_into()?)`),
-  the function's return type, a field of one of the file's structs or enum variants (`S { a:
-  v.try_into()? }`, `T(v.try_into()?)`, `v.try_into().map(|a| S { a })`, `Ok(a) => S { a }`),
+  the function's return type (or a closure's written one, `|s| -> Option<[u8; 4]> { .. }`), the
+  parameter of a local closure it's passed to (`let f = |a: [u8; 4]| ..;`), a field of one of
+  the file's structs or enum variants (`S { a: v.try_into()? }`, `T(v.try_into()?)`,
+  `v.try_into().map(|a| S { a })`, `Ok(a) => S { a }`), a closure's written parameter type
+  (`.map(|a: [u8; 4]| ..)`, `.and_then(..)`, `.is_ok_and(..)`, `.is_some_and(..)`),
   a generic struct's field where the struct's type is written around it (`let g: G<[u8; 4]> =
   G { g: v.try_into()? }`, a return type `Result<G<[u8; 4]>, E>`), `u32::from_le_bytes(..)`
   and the like, or an item pushed or inserted into a local or parameter written as a collection
@@ -163,7 +164,7 @@ Compile errors in code a script could plausibly contain: none known at the momen
   bound to and where that goes (`let a = s.try_into()?;` then `u32::from_le_bytes(a)`, `Some(a)`
   returned, `S { a }`, `Ok(a) => out.push(a)`) or assigned to (`a = s.try_into()?`, or `Ok(b) =>
   a = b` in a `match` / `if let` / `while let`, with `let mut a: [u8; 4]`), with the length a
-  literal or a `const` of the file. Elsewhere (a closure's parameter used otherwise, a generic
+  literal or a `const` of the file. Elsewhere (an untyped closure parameter used otherwise, a generic
   function's `T`) array lengths aren't in the types, and the conversion is
   `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)`
   always checks.
@@ -190,11 +191,19 @@ Compile errors in code a script could plausibly contain: none known at the momen
   `lazy_static`, `either`, `cfg_if`, `hashbrown`, `serde`, `serde_json`, `regex`, `rayon`, `log`
   (with `env_logger` / `simple_logger`), `num` (`num-traits`, `num-integer`), `tokio`,
   `futures`, `rand_distr`, `chrono`, `clap`, `rustc_hash`, `smallvec`, `indexmap`, `ordered_float`,
-  `petgraph`, `strsim` and `tap`**; any other crate is an error. Their smaller gaps are under
-  [Bundled crates' details](#bundled-crates-details).
+  `petgraph`, `strsim`, `tap` and `base64`**; any other crate is an error. `js_sys` is the `js`
+  crate (see below). Their smaller gaps are under [Bundled crates'
+  details](#bundled-crates-details).
 
 ## JS globals (the `js` crate)
 
+- **`js_sys` and `wasm_bindgen` are the `js` crate.** `js_sys::Math::floor(x)`,
+  `js_sys::Date::now()`, `Date::new_0()` and js_sys's `Array`, `Object`, `Reflect`, `Function`
+  and `JsString` work, as do wasm-bindgen's `JsValue`, `JsCast` and `Closure`. Only the common
+  part of each is there (`bindings/js.rs` lists it), and a `Date`'s getters return `i32` where
+  js_sys's return `u32`. A wrapper is the JS value itself, so `dyn_into::<T>()` checks what JS
+  can tell (`Array.isArray`, `typeof`, `instanceof` the global of that name), and a `Closure` is
+  the JS function: `forget()` does nothing, and dropping it doesn't free it.
 - **DOM values are handles, not owned data.** `Element`, `Document`, `Storage` and friends are
   the live JS objects: `clone()` copies the handle, not the node, and changes through any copy
   show everywhere (a `let mut` is still needed to assign a field, as in Rust). There's no
@@ -204,19 +213,18 @@ Compile errors in code a script could plausibly contain: none known at the momen
   `serde_wasm_bindgen::from_value::<T>`; a `JsValue` parameter (`console::log`) takes any value
   without `JsValue::from`; and `{}` prints a `JsValue` as JS's `String(v)` (wasm-bindgen has only
   `{:?}`). `serde_wasm_bindgen::to_value` makes maps plain objects, not JS `Map`s.
-- **`JsValue` doesn't solve inference.** `let v: JsValue = JSON::parse(s).unwrap()` asks for
-  a type; write `JSON::parse::<JsValue>(s)`.
 - **`JSON` goes by the static type.** It writes and reads what serde_json would for the type in
   the source, so a value behind a type parameter in a generic function is written as JS sees it
   (`JSON::stringify(&x)` with `x: T` gives JS's `JSON.stringify`). The serde derives aren't
   needed, and only the `#[serde(..)]` attributes listed in FEATURES apply (`with` /
   `serialize_with` / `deserialize_with` and custom `Serialize` impls are compile errors;
-  `deny_unknown_fields`, `alias`, `borrow`, `bound`, `transparent`, `from` / `into` and
-  `skip_serializing_if` are ignored). A flattened field's errors are at the end of its object,
+  `borrow` and `bound` are ignored; `skip_serializing_if` takes
+  `Option::is_none` / `is_some`, a collection's or string's `is_empty`, `Not::not` and the file's
+  own functions, and another path is a compile error). A flattened field's errors are at the end of its object,
   as serde's; a flattened externally tagged enum reads only when no other key is left for it.
 - **Timer ids are `f64`.** `set_timeout` returns what JS does (a number in the browser), only
   good for `clear_timeout`. Closures given to timers and event listeners stay alive as long as JS
-  holds them; there's no `Closure::forget`.
+  holds them.
 - **`Promise::all` / `race` take a `Vec` of futures** (unawaited async calls). They start when
   called, as JS promises do, not when polled.
 - **`Date` is JS's.** Local time is the browser's time zone, and the string forms (`{}`,
@@ -858,10 +866,11 @@ There is one JS thread, and scripts share it with the game.
   value does in Rust. Passing `&mut slice` for a parameter taken by value (`r: R`, `impl Read`,
   whose reads advance `slice` in Rust) is an error: take `r: &mut R`, or use
   a `Cursor`. `get_ref()` of a `BufReader` over bytes gives that `Cursor`. Reading a slice
-  binding itself (`s.read(&mut buf)`) advances it, as in Rust, and so does reading through a
+  binding itself (`s.read(&mut buf)`, `s.read_line(&mut line)`) advances it, as in Rust, and so does reading through a
   `&mut &[u8]` or an `r: &mut R` given `&mut s` (the call hands over a copy); each read copies
-  what's left of it. A `Vec<u8>` is the same type here, so `v.read(..)` on one compiles too
-  (rustc: no `Read` for `Vec<u8>`) and takes bytes off the front of the `Vec`.
+  what's left of it. A `Vec<u8>` is the same type here, so `v.read(..)` / `v.read_line(..)` on
+  one compiles too (rustc: no `Read` or `BufRead` for `Vec<u8>`) and takes bytes off the front
+  of the `Vec`.
 - **No `Read::by_ref()`.** `take` and `chain` take their reader by value, so
   `r.by_ref().take(n)` would read a copy of `r` and leave `r` where it was; it doesn't compile
   yet. Read `n` bytes into a buffer of that length (`read_exact`) instead.

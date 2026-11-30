@@ -128,11 +128,25 @@ fn slot_len(
                         }
                         return collect_len(&collected_type(&mc)?, &path);
                     }
-                    // `.map(|a| S { a })`: where the closure's parameter goes.
-                    "map" if path.first() == Some(&0) => {
+                    // `.map(|a| S { a })`: where the closure's parameter goes, or its written
+                    // type (`.map(|a: [u8; 4]| ..)`, `.and_then(|a: [u8; 4]| ..)`).
+                    "map" | "and_then" | "inspect" | "is_ok_and" | "is_some_and"
+                        if path.first() == Some(&0) =>
+                    {
                         let Some(ast::Expr::ClosureExpr(c)) = mc.arg_list()?.args().next() else {
                             return None;
                         };
+                        if let Some(t) = c.param_list()?.params().next()?.ty() {
+                            // (`inspect`'s is a reference: `|a: &[u8; 4]|`.)
+                            let t = match t {
+                                ast::Type::RefType(r) => r.ty()?,
+                                t => t,
+                            };
+                            return len_at(&t, &path[1..]);
+                        }
+                        if &*mc.name_ref()?.text() != "map" {
+                            return None;
+                        }
                         let name = single_param_name(&c)?;
                         let body = c.body()?;
                         return name_uses(body.syntax(), &name, None)
@@ -208,6 +222,13 @@ fn slot_len(
                     && let Some(written) = pe.path().and_then(|fp| ext(&fp.syntax().text().to_string()))
                 {
                     let t = parse_type(written.get(i)?.as_deref()?)?;
+                    return len_at(&t, &path);
+                }
+                // `f(s.try_into()?)` with `let f = |a: [u8; 4]| ..;`: the closure's parameter.
+                if let Some(c) = ast::CallExpr::cast(call.clone())
+                    && let Some(cl) = local_closure(&c, &name)
+                {
+                    let t = cl.param_list()?.params().nth(i)?.ty()?;
                     return len_at(&t, &path);
                 }
                 let Some(f) = file_fn(&p, &name) else {
@@ -301,9 +322,15 @@ fn slot_len(
                     .iter()
                     .find_map(|(pat, body)| ok_binding_len(pat, body, depth, ext));
             }
+            // (The closure's written return type, for a `return` inside one.)
             SyntaxKind::RETURN_EXPR => {
-                let f = p.ancestors().find_map(ast::Fn::cast)?;
-                return len_at(&f.ret_type()?.ty()?, &path);
+                let ret = p.ancestors().find_map(|a| {
+                    if let Some(c) = ast::ClosureExpr::cast(a.clone()) {
+                        return Some(c.ret_type());
+                    }
+                    ast::Fn::cast(a).map(|f| f.ret_type())
+                })??;
+                return len_at(&ret.ty()?, &path);
             }
             SyntaxKind::STMT_LIST => {
                 let sl = ast::StmtList::cast(p.clone())?;
@@ -313,6 +340,12 @@ fn slot_len(
                 let block = p.parent()?;
                 if let Some(f) = block.parent().and_then(ast::Fn::cast) {
                     return len_at(&f.ret_type()?.ty()?, &path);
+                }
+                // `|s| -> Option<[u8; 2]> { s.try_into().ok() }`: the closure's written type.
+                if let Some(c) = block.parent().and_then(ast::ClosureExpr::cast)
+                    && let Some(rt) = c.ret_type()
+                {
+                    return len_at(&rt.ty()?, &path);
                 }
                 n = block;
                 continue;
@@ -747,6 +780,30 @@ fn int_bytes(ty: &str) -> Option<usize> {
         "usize" | "isize" => 8,
         _ => return None,
     })
+}
+
+/// The closure a local named `name` holds where `call` calls it (`let f = |a: [u8; 4]| ..;` in
+/// a block around the call, before it).
+fn local_closure(call: &ast::CallExpr, name: &str) -> Option<ast::ClosureExpr> {
+    use ra_ap_syntax::ast::HasName;
+    let ast::Expr::PathExpr(pe) = call.expr()? else { return None };
+    if pe.path()?.as_single_name_ref()?.text() != name {
+        return None;
+    }
+    let at = call.syntax().text_range().start();
+    call.syntax().ancestors().filter_map(ast::StmtList::cast).find_map(|sl| {
+        sl.statements()
+            .filter_map(|s| match s {
+                ast::Stmt::LetStmt(l) if l.syntax().text_range().end() <= at => Some(l),
+                _ => None,
+            })
+            .filter(|l| matches!(l.pat(), Some(ast::Pat::IdentPat(ip)) if ip.name().is_some_and(|n| n.text() == name)))
+            .last()
+            .map(|l| match l.initializer() {
+                Some(ast::Expr::ClosureExpr(c)) => Some(c),
+                _ => None,
+            })
+    })?
 }
 
 /// The one function (or method) named `name` in the file that holds `at`.

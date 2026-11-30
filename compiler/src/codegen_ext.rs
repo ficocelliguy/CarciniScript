@@ -913,6 +913,7 @@ impl Codegen<'_> {
                 "len" => "len",
                 "size_hint" => "sizeHint",
                 "as_slice" => "asSlice",
+                "into_slice" => "intoSlice",
                 "rfind" => "rfind",
                 "is_sorted" => "isSorted",
                 "is_sorted_by_key" => "isSortedByKey",
