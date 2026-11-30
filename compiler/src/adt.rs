@@ -853,7 +853,7 @@ pub enum Conv {
     /// `v.try_into()` from a slice or `Vec` to an array: with the array's length (when the code
     /// around the call writes it), `κσ.$arrayTryFrom(v, len, slice)`; else `Ok` of a copy
     /// (lengths aren't in the types). `owned`: a `Vec`, which is the `Err` on a mismatch.
-    TryVec { len: Option<usize>, owned: bool },
+    TryVec { len: Option<crate::typeck::TryLen>, owned: bool },
     /// `n.try_into()` to a `char`: `κσ.$tryChar(n)`.
     TryChar,
     /// A runtime function of the value (`?` into an `anyhow::Error`: `κσ.$anyhow.from(e)`).
@@ -1118,6 +1118,24 @@ fn boxed_named(p: &ast::PathType, imp: &ast::Impl) -> Option<String> {
         })
     });
     (!is_param).then_some(n)
+}
+
+/// `fmt::UpperHex` and the other traits behind `{:x}` / `{:X}` / `{:o}` / `{:b}` / `{:e}` /
+/// `{:E}`. An impl's `fmt` is the method `fmt$<trait>`.
+pub fn is_num_fmt_trait(t: &str) -> bool {
+    matches!(t, "LowerHex" | "UpperHex" | "Octal" | "Binary" | "LowerExp" | "UpperExp")
+}
+
+/// The trait a `{:x}`-style format kind goes through.
+pub fn num_fmt_trait(kind: char) -> &'static str {
+    match kind {
+        'x' => "LowerHex",
+        'X' => "UpperHex",
+        'o' => "Octal",
+        'b' => "Binary",
+        'e' => "LowerExp",
+        _ => "UpperExp",
+    }
 }
 
 /// The trait's name of `impl Trait for ..`.

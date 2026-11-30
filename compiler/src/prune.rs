@@ -449,6 +449,10 @@ pub(crate) fn trimmed(
     }
     let mut reached: HashSet<&str> = seed.into_iter().collect();
     reached.extend(IMPLICIT.iter().copied());
+    // `f.align()` makes a `fmt::Alignment` without the program naming it.
+    if reached.contains("align") {
+        reached.insert("FmtAlignment");
+    }
     let declared: HashSet<&'static str> = parsed
         .iter()
         .flat_map(|p| p.items.iter())

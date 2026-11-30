@@ -1489,7 +1489,11 @@ impl Body<'_, '_> {
         let name = ip.name()?;
         let text = name.text().to_string();
         let decl = self.range(name.syntax());
-        let mut_kw = ip.mut_token().map(|t| (trange(&t).0 + self.base, decl.0));
+        // (Not `ref mut x`: rustc lints only `mut` bindings.)
+        let mut_kw = ip
+            .mut_token()
+            .filter(|_| ip.ref_token().is_none())
+            .map(|t| (trange(&t).0 + self.base, decl.0));
         let span = (mut_kw.map_or(decl.0, |m| m.0), decl.1);
         let shorthand = ip
             .syntax()
@@ -2855,6 +2859,7 @@ impl Linter<'_> {
         ignored: &[String],
         uses: &Uses,
     ) -> Option<Diagnostic> {
+        let fields_again = fields.clone();
         // (name, span, index)
         let (all, tuple): (Vec<(String, Range)>, bool) = match fields? {
             ast::FieldList::RecordFieldList(fl) => (
@@ -2873,8 +2878,14 @@ impl Linter<'_> {
                 true,
             ),
         };
+        // rustc doesn't report positional fields of a zero-sized type (`struct U(());`, a
+        // `PhantomData`): there's nothing in them to read.
+        let zst: Vec<bool> = match &fields_again {
+            Some(ast::FieldList::TupleFieldList(fl)) => fl.fields().map(|f| f.ty().is_some_and(|t| zero_sized(&t))).collect(),
+            _ => vec![false; all.len()],
+        };
         let dead: Vec<usize> = (0..all.len())
-            .filter(|&i| !uses.field_read(owner, &all[i].0) && !all[i].0.starts_with('_'))
+            .filter(|&i| !uses.field_read(owner, &all[i].0) && !all[i].0.starts_with('_') && !zst.get(i).copied().unwrap_or(false))
             .collect();
         if dead.is_empty() {
             return None;
@@ -3190,6 +3201,22 @@ const NAMED_KINDS: &[K] = &[
 
 /// rustc's note on dead code in a type with derived `Debug` / `Clone` (`ignored`), whose uses
 /// don't count.
+/// A type written so that it has no size: `()` (and tuples of such), `PhantomData<..>` /
+/// `PhantomPinned`, `[T; 0]`.
+fn zero_sized(t: &ast::Type) -> bool {
+    match t {
+        ast::Type::TupleType(tt) => tt.fields().all(|f| zero_sized(&f)),
+        ast::Type::ParenType(p) => p.ty().is_some_and(|t| zero_sized(&t)),
+        ast::Type::ArrayType(a) => a.const_arg().is_some_and(|c| c.syntax().text() == "0"),
+        ast::Type::PathType(p) => p
+            .path()
+            .and_then(|p| p.segment())
+            .and_then(|s| s.name_ref())
+            .is_some_and(|n| matches!(&*n.text(), "PhantomData" | "PhantomPinned")),
+        _ => false,
+    }
+}
+
 fn derived_note(ty_name: &str, ignored: &[String]) -> Option<String> {
     match ignored {
         [] => None,

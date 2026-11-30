@@ -1138,6 +1138,8 @@ pub(crate) const BUNDLED: &[&str] = &[
     "smallvec",
     "indexmap",
     "ordered_float",
+    "strsim",
+    "tap",
     "petgraph",
     "rayon",
     "regex",

@@ -777,6 +777,15 @@
       return { value: undefined, done: true };
     }
   }
+  // A `usize` index as rustc shows it: one below zero (an underflowed `i - 1`; usize arithmetic
+  // doesn't wrap here) is the wrapped value, `-1` printing 18446744073709551615.
+  function usz(i) {
+    return i < 0 && Number.isInteger(i) ? String(18446744073709551616n + BigInt(i)) : String(i);
+  }
+  // A `usize` index for comparing: below zero is past every length, as the wrapped value is.
+  function uz(i) {
+    return i < 0 ? i + 2 ** 64 : i;
+  }
   // A plain array with `v`'s elements: `v` itself unless it's a deque.
   function arr(v) {
     return v instanceof Deque ? v.$arr() : v;
@@ -2207,12 +2216,12 @@
       // `map[i]` / `set[i]` (indexmap panics like a slice), and `map[i]` as a place.
       $at(i) {
         const s = this.$slotAt(i);
-        if (s === undefined) throw new CarciniPanic(`index out of bounds: the len is ${this.m.size} but the index is ${i}`);
+        if (s === undefined) throw new CarciniPanic(`index out of bounds: the len is ${this.m.size} but the index is ${usz(i)}`);
         return keyOfSlot === null ? s : s[1];
       }
       $atMut(i) {
         const s = this.$slotAt(i);
-        if (s === undefined) throw new CarciniPanic(`index out of bounds: the len is ${this.m.size} but the index is ${i}`);
+        if (s === undefined) throw new CarciniPanic(`index out of bounds: the len is ${this.m.size} but the index is ${usz(i)}`);
         return {
           get 0() {
             return s[1];
@@ -2986,14 +2995,14 @@
     // Vec (JS arrays). Panic messages match rustc's.
     $ix(v, i, location) {
       if (i >= 0 && i < v.length) return i;
-      throw new CarciniPanic(`index out of bounds: the len is ${v.length} but the index is ${i}`, location);
+      throw new CarciniPanic(`index out of bounds: the len is ${v.length} but the index is ${usz(i)}`, location);
     },
     $get(v, i, location) {
       return arr(v)[rt.$ix(v, i, location)];
     },
     // The failing side of an inline bounds check.
     $oob(v, i, location) {
-      throw new CarciniPanic(`index out of bounds: the len is ${v.length} but the index is ${i}`, location);
+      throw new CarciniPanic(`index out of bounds: the len is ${v.length} but the index is ${usz(i)}`, location);
     },
     $vecRepeat(value, n, cloneEach) {
       const v = new Array(n);
@@ -3001,14 +3010,14 @@
       return v;
     },
     $vecInsert(v, i, x, location) {
-      if (i > v.length) {
-        throw new CarciniPanic(`insertion index (is ${i}) should be <= len (is ${v.length})`, location);
+      if (uz(i) > v.length) {
+        throw new CarciniPanic(`insertion index (is ${usz(i)}) should be <= len (is ${v.length})`, location);
       }
       v.splice(i, 0, x);
     },
     $vecRemove(v, i, location) {
-      if (i >= v.length) {
-        throw new CarciniPanic(`removal index (is ${i}) should be < len (is ${v.length})`, location);
+      if (uz(i) >= v.length) {
+        throw new CarciniPanic(`removal index (is ${usz(i)}) should be < len (is ${v.length})`, location);
       }
       return v.splice(i, 1)[0];
     },
@@ -3068,6 +3077,10 @@
     $some: some,
     $unsome: unsome,
     // `opt.unwrap_or(d)` of an `Option<Option<T>>`.
+    // `o.unwrap_or(d)` with a default that does something: `d` was evaluated already, as in Rust.
+    $or(x, d) {
+      return x ?? d;
+    },
     $unwrapOr(x, d) {
       return x == null ? d : unsome(x);
     },
@@ -4006,6 +4019,11 @@
     $dqRemove(a, i) {
       return i < a.length ? some(a.splice(i, 1)[0]) : null;
     },
+    // `VecDeque::insert`: std panics past the end, as `Vec::insert` does (its own message).
+    $dqInsert(a, i, x) {
+      if (i > a.length) throw new CarciniPanic("index out of bounds", "<std>");
+      a.splice(i, 0, x);
+    },
     $dqShift(a) {
       return a.length ? some(a.shift()) : null;
     },
@@ -4042,6 +4060,13 @@
           set(v);
         },
       };
+    },
+    // An item of `v.iter_mut().enumerate()` bound whole (`for e in ..`): `(i, &mut v[i])`, whose
+    // `[1]` reads and writes the element.
+    $enumPair(i, get, set) {
+      const p = [i, undefined];
+      Object.defineProperty(p, 1, { get, set, enumerable: true });
+      return p;
     },
     // `m.lock()` (or `read` / `write` / `try_*`) of the lock prelude's `Mutex` / `RwLock`, not
     // unwrapped: an `Ok` whose `[0]` reads and writes the lock's value, so a guard bound by a
@@ -4736,6 +4761,32 @@
       const prefix = alt ? (radix === 16 ? "0x" : radix === 8 ? "0o" : "0b") : "";
       return prefix + digits;
     },
+    // `{:X}` / `{:o}` / `{:e}` .. (`tr` is the trait: `"UpperHex"`) of a value that may have its
+    // own impl (`fmt$UpperHex`, given the spec `o` through its Formatter) or is a number. `bits`
+    // is the integer type's width; a generic number's isn't known, so a negative one prints as
+    // an `i32`'s two's complement (an `i64`'s past `i32`'s range).
+    $fmtTr(v, tr, o, bits) {
+      if (v !== null && typeof v === "object" && typeof v["fmt$" + tr] === "function") {
+        const f = { s: "", o };
+        v["fmt$" + tr](f);
+        return f.s;
+      }
+      let s;
+      if (tr === "LowerExp" || tr === "UpperExp") {
+        s = rt.$exp(typeof v === "bigint" ? Number(v) : v, o?.p ?? null, tr === "UpperExp");
+      } else {
+        const radix = tr === "Octal" ? 8 : tr === "Binary" ? 2 : 16;
+        bits ??= typeof v === "bigint" || v < -(2 ** 31) ? 64 : 32;
+        s = rt.$radix(v, radix, tr === "UpperHex", !!o?.alt, bits);
+      }
+      if (o?.plus) s = rt.$plus(s);
+      if (o?.w != null) s = rt.$pad(s, o.w, o.align, o.fill, o.zero, true);
+      return s;
+    },
+    // `fmt::UpperHex::fmt(&self.0, f)` in an impl: the value written with `f`'s spec.
+    $fmtTrInto(f, v, tr, bits) {
+      return rt.$write(f, rt.$fmtTr(v, tr, f.o, bits), false);
+    },
     // `{:e}` / `{:.2e}` / `{:E}`: `1.2345e3`, Rust's form (no `+` in the exponent).
     $exp(x, p, upper) {
       if (!Number.isFinite(x)) return fmtF(x);
@@ -5237,7 +5288,8 @@
       // (A derived `{:.1?}` hands the precision to its floats.)
       let s = o.p != null ? rt.$withDbgPrec(o.p, () => dbg(v)) : dbg(v);
       if (o.alt) s = rt.$pretty(s);
-      if (o.w != null) s = rt.$pad(s, o.w, o.align, o.fill, o.zero, false);
+      // (Each number, `bool` and `()` inside pads on its own: Rust's derive hands them the width.)
+      if (o.w != null || o.plus) s = rt.$padDbg(s, o.w ?? 0, o.align, o.fill, o.zero, o.plus);
       return s;
     },
     // A Debug builder's value (`f.debug_struct("W").field("x", &self.0)`) with the Formatter's
@@ -5267,7 +5319,9 @@
         return o.w != null ? rt.$pad(s, o.w, o.align, o.fill, false, false) : s;
       }
       if (kind !== "int" && kind !== "float") {
-        return o.p != null ? rt.$withDbgPrec(o.p, () => base(x)) : base(x);
+        // (A derived value, `Some(1)` / `[1, 2]`: its numbers, bools and `()` pad one by one.)
+        const s = o.p != null ? rt.$withDbgPrec(o.p, () => base(x)) : base(x);
+        return o.w != null || o.plus ? rt.$padDbg(s, o.w ?? 0, o.align, o.fill, o.zero, o.plus) : s;
       }
       let s = o.p != null && kind === "float" ? rt.$fixed(x, o.p) : base(x);
       if (o.plus) s = rt.$plus(s);
@@ -5515,12 +5569,12 @@
     $slice(v, lo, hi, inclusive, location) {
       const n = v.length;
       if (hi === null) {
-        if (lo > n) throw new CarciniPanic(`range start index ${lo} out of range for slice of length ${n}`, location);
+        if (uz(lo) > n) throw new CarciniPanic(`range start index ${usz(lo)} out of range for slice of length ${n}`, location);
         return v.slice(lo);
       }
       const end = inclusive ? hi + 1 : hi;
-      if (lo > end) throw new CarciniPanic(`slice index starts at ${lo} but ends at ${end}`, location);
-      if (end > n) throw new CarciniPanic(`range end index ${hi} out of range for slice of length ${n}`, location);
+      if (uz(lo) > uz(end)) throw new CarciniPanic(`slice index starts at ${usz(lo)} but ends at ${usz(end)}`, location);
+      if (uz(end) > n) throw new CarciniPanic(`range end index ${usz(hi)} out of range for slice of length ${n}`, location);
       return v.slice(lo, end);
     },
     // `&mut v[lo..hi]`: a view of that part of `v` (a Proxy), so writes, sorts and swaps through it
@@ -5528,9 +5582,9 @@
     $sliceMut(v, lo, hi, inclusive, location) {
       const n = v.length;
       const end = hi === null ? n : inclusive ? hi + 1 : hi;
-      if (hi === null && lo > n) throw new CarciniPanic(`range start index ${lo} out of range for slice of length ${n}`, location);
-      if (lo > end) throw new CarciniPanic(`slice index starts at ${lo} but ends at ${end}`, location);
-      if (end > n) throw new CarciniPanic(`range end index ${hi} out of range for slice of length ${n}`, location);
+      if (hi === null && uz(lo) > n) throw new CarciniPanic(`range start index ${usz(lo)} out of range for slice of length ${n}`, location);
+      if (uz(lo) > uz(end)) throw new CarciniPanic(`slice index starts at ${usz(lo)} but ends at ${usz(end)}`, location);
+      if (uz(end) > n) throw new CarciniPanic(`range end index ${usz(hi)} out of range for slice of length ${n}`, location);
       // A view of a view is a view of its base; a deque's contents are its backing array.
       const base = v[VIEW];
       if (base !== undefined) return sliceView(base.v, base.lo + lo, end - lo);
@@ -5562,9 +5616,9 @@
       if (strInfo(s).ascii) {
         const len = s.length;
         const end = hi === null ? len : inclusive ? hi + 1 : hi;
-        if (lo > len) throw new CarciniPanic(`start byte index ${lo} is out of bounds for string of length ${len}`, location);
-        if (end > len) throw new CarciniPanic(`end byte index ${end} is out of bounds for string of length ${len}`, location);
-        if (lo > end) throw new CarciniPanic(`byte range starts at ${lo} but ends at ${end}`, location);
+        if (uz(lo) > len) throw new CarciniPanic(`start byte index ${usz(lo)} is out of bounds for string of length ${len}`, location);
+        if (uz(end) > len) throw new CarciniPanic(`end byte index ${usz(end)} is out of bounds for string of length ${len}`, location);
+        if (uz(lo) > uz(end)) throw new CarciniPanic(`byte range starts at ${usz(lo)} but ends at ${usz(end)}`, location);
         return s.slice(lo, end);
       }
       // UTF-8 offset of each code point, and the matching UTF-16 offset.
@@ -5586,9 +5640,9 @@
       const fail = (msg) => {
         throw new CarciniPanic(msg, location);
       };
-      if (lo > len) fail(`start byte index ${lo} is out of bounds for string of length ${len}`);
-      if (end > len) fail(`end byte index ${end} is out of bounds for string of length ${len}`);
-      if (lo > end) fail(`byte range starts at ${lo} but ends at ${end}`);
+      if (uz(lo) > len) fail(`start byte index ${usz(lo)} is out of bounds for string of length ${len}`);
+      if (uz(end) > len) fail(`end byte index ${usz(end)} is out of bounds for string of length ${len}`);
+      if (uz(lo) > uz(end)) fail(`byte range starts at ${usz(lo)} but ends at ${usz(end)}`);
       const unit = (byte) => {
         if (byte === len) return u;
         const i = bytes.indexOf(byte);
@@ -6158,8 +6212,8 @@
       return new Iter(out[Symbol.iterator]());
     },
     $splitOff(v, at, location) {
-      if (at > v.length) {
-        throw new CarciniPanic(`\`at\` split index (is ${at}) should be <= len (is ${v.length})`, location);
+      if (uz(at) > v.length) {
+        throw new CarciniPanic(`\`at\` split index (is ${usz(at)}) should be <= len (is ${v.length})`, location);
       }
       const out = v.splice(at);
       return v instanceof Deque ? Deque.from(out) : out;
@@ -6197,8 +6251,8 @@
       for (const x of moved) v.push(x);
     },
     $swapRemove(v, i, location) {
-      if (i >= v.length) {
-        throw new CarciniPanic(`swap_remove index (is ${i}) should be < len (is ${v.length})`, location);
+      if (uz(i) >= v.length) {
+        throw new CarciniPanic(`swap_remove index (is ${usz(i)}) should be < len (is ${v.length})`, location);
       }
       v = arr(v);
       const x = v[i];
@@ -6799,6 +6853,60 @@
     $plus(s) {
       s = String(s);
       return s.startsWith("-") || s === "NaN" ? s : "+" + s;
+    },
+    // A width (and `+`) on `{:?}` of a value made of others (a Vec, tuple, `Option`, derived
+    // struct): Rust hands the Formatter to each number, `bool` and `()` inside, which pad one by
+    // one, while strings, chars, names and punctuation don't. `s` is the formatted text; its
+    // leaves are found by their spelling, skipping string and char literals.
+    $padDbg(s, width, align, fill, zero, plus) {
+      s = String(s);
+      let out = "";
+      let i = 0;
+      const n = s.length;
+      const ident = /[A-Za-z_][A-Za-z0-9_]*/y;
+      const num = /-?\d+(\.\d+)?(e-?\d+)?/y;
+      while (i < n) {
+        const c = s[i];
+        if (c === '"' || c === "'") {
+          let j = i + 1;
+          while (j < n && s[j] !== c) j += s[j] === "\\" ? 2 : 1;
+          out += s.slice(i, j + 1);
+          i = j + 1;
+          continue;
+        }
+        if (c === "(" && s[i + 1] === ")") {
+          out += rt.$pad("()", width, align, fill, false, false);
+          i += 2;
+          continue;
+        }
+        ident.lastIndex = i;
+        let m = ident.exec(s);
+        if (m) {
+          const w = m[0];
+          if (w === "true" || w === "false") out += rt.$pad(w, width, align, fill, false, false);
+          else if (w === "NaN" || w === "inf") out += rt.$pad(plus && w === "inf" ? "+inf" : w, width, align, fill, false, true);
+          else out += w;
+          i += w.length;
+          continue;
+        }
+        num.lastIndex = i;
+        m = num.exec(s);
+        if (m && (c !== "-" || s[i + 1] !== "i")) {
+          let w = m[0];
+          if (plus && w[0] !== "-") w = "+" + w;
+          out += rt.$pad(w, width, align, fill, zero, true);
+          i += m[0].length;
+          continue;
+        }
+        if (c === "-" && s.startsWith("-inf", i)) {
+          out += rt.$pad("-inf", width, align, fill, false, true);
+          i += 4;
+          continue;
+        }
+        out += c;
+        i++;
+      }
+      return out;
     },
     $pad(s, width, align, fill, zero, numeric) {
       s = String(s);

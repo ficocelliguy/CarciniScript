@@ -6,6 +6,74 @@ All notable changes to CarciniScript are listed here. The format follows
 
 ## Unreleased
 
+- **Bundled `strsim` and `tap`:** strsim 0.11's metrics (`levenshtein`, `damerau_levenshtein`,
+  `osa_distance`, `jaro`, `jaro_winkler`, `sorensen_dice`, `hamming`, the normalized and
+  `generic_*` forms) give its exact distances and scores; tap's `.tap(..)` / `.tap_mut(..)`,
+  `.pipe(f)` / `pipe_ref` / `pipe_ref_mut`, `.conv::<T>()` and `tap_some` / `tap_none` /
+  `tap_ok` / `tap_err` (with their `_mut` and `_dbg` forms).
+- **A `mod` file's generic `pub type` aliases** (`pub type Grid<T> = Vec<Vec<T>>;`) are usable
+  from the file that loads it: imported by name, renamed or through a glob, and as
+  `geo::Grid<u8>` in types and expressions. Paths in the alias to the module's own types are
+  followed.
+- **A renamed re-export reaches a glob import:** `use geo::*;` brings in `AreaError` of `pub use
+  area::Error as AreaError;` in `geo.rs`, where only a named `use geo::AreaError;` did.
+- **A `mod` file's trait named like one of the loading file's** (a `Show` in each) is renamed
+  for the loading file like a clashing struct or enum, where it was "defined multiple times";
+  its default methods still reach the types that implement it there.
+- **A turbofish on a method's own type parameter** settles it for a trait method of a built-in
+  type or a blanket impl (`3i32.conv::<f64>()`), where it asked for type annotations.
+- **An underflowed `usize` index shows rustc's value** in panics (`the index is
+  18446744073709551615`, not `-1`), for indexing, `remove`, `insert`, `swap_remove`,
+  `split_off` and slicing a Vec or string.
+- **Fixed:** `v.remove(i)`, `v.insert(i, x)`, `v.swap_remove(i)`, `v.split_off(i)` and `&v[i..]`
+  / `&s[i..]` with an underflowed `i` (`i - 1` with `i == 0`) acted on the end of the Vec or
+  string (JS's negative offsets) instead of panicking.
+- **Fixed:** `.enumerate()` over `(&mut s).into_iter()` of your `impl IntoIterator for &'a mut
+  S` never ran the loop body; `for e in v.iter_mut().enumerate()` with the item bound whole
+  (`*e.1 += 1`) wrote nowhere.
+- **Fixed:** `if let Some(ref mut v) = o` (or a `match`) of a generic `Option<T>` local, with
+  `v` handed to a closure's `&mut T` parameter, emitted invalid JS.
+- **Fixed:** "field is never read" for zero-sized tuple fields (`struct U(());`, `PhantomData`,
+  `[T; 0]`), and "variable does not need to be mutable" for a `ref mut` binding; rustc reports
+  neither.
+- **`impl fmt::UpperHex` / `LowerHex` / `Octal` / `Binary` / `LowerExp` / `UpperExp`:** your
+  types format with `{:X}`, `{:x}`, `{:o}`, `{:b}`, `{:e}` and `{:E}` through their impl, which
+  gets the width and flags through the Formatter; `fmt::UpperHex::fmt(&self.0, f)` delegates
+  with them. A type parameter bounded by these traits formats the same way (`fn f<T:
+  fmt::UpperHex>(v: T) { format!("{:X}", v) }`).
+- **`Formatter::align()`:** `Some(fmt::Alignment::Left)` and the others for `{:<}` / `{:>}` /
+  `{:^}`, `None` without one.
+- **`mem::needs_drop::<T>()` of a type parameter** is `true` (rustc allows that answer for any
+  type), where it was an error.
+- **`try_into()` into a collection of arrays checks the length:** `out.push(s.try_into()?)` with
+  `out: Vec<[u8; 4]>` written (or `&mut Vec<[u8; 4]>`, a `VecDeque`, a set, a map's value), also
+  as `Ok(a) => out.push(a)`, is an `Err` for a slice of another length, where it was `Ok`. So
+  is one pushed into a struct field written so (`self.out.push(a)`), a `.map(|c|
+  c.try_into())` closure's items collected into a written `Vec<[u8; 4]>` / `Vec<Result<[u8; 4],
+  _>>` / `Result<Vec<[u8; 4]>, _>`, and the `[u8; N]` a `fn f<const N: usize>` returns (`N` as
+  the call gave it).
+- **A whole item of a `Vec<(usize, &mut i32)>` collected from `iter_mut()`** can be pushed into
+  a local Vec (`v.push(&mut rs[1])`) or passed inside a `vec![..]` to your `Vec<&mut (usize,
+  &mut i32)>` parameter, where both were errors; writes through it reach the numbers.
+- **A width on `{:?}`** pads each number, `bool` and `()` inside a Vec, tuple, `Option`, map or
+  derived struct, as Rust does (`{:>4?}` of `vec![1, 22]` is `[   1,   22]`, not `  [1, 22]`),
+  and so do `{:+?}` and `{:05?}`; strings, chars and unit variants aren't padded.
+- **Fixed:** `o.unwrap_or(default)` skipped `default` for a `Some`, so its side effects (a call,
+  a `println!` in a block) didn't happen; Rust evaluates it first.
+- **Fixed:** `VecDeque::insert` past the end appended instead of panicking.
+- **Fixed:** a `for` loop over your `impl IntoIterator for &'a mut S` whose items are `&mut`
+  numbers or strings (`for x in &mut s { *x += 1 }`) crashed with "Assignment to constant
+  variable".
+- **Fixed:** a `&mut` reader given to a by-value reader parameter (`BufReader::new(&mut c)`, your
+  own `fn f<R: Read>(r: R)` given `&mut c`) read a copy, so the caller's reader didn't move on.
+  A generic parameter's last use in a function only ever called directly now moves the value
+  instead of copying it (the caller copies a `Copy` value it passes).
+- **Fixed:** a path-qualified macro call (`types::make!(..)`) inside a same-named macro of
+  another module expanded the outer macro again until the recursion limit.
+- **Fixed:** "cannot borrow as mutable" on bindings that hold a `&mut`: the by-value `self` of
+  `impl IntoIterator for &'a mut S`, and the `&mut`s a tuple pattern binds from an `if` /
+  `match` whose branches are tuples of them (`let (it, n) = if c { (&mut a, &mut i) } else {
+  .. };`).
 - **`size_of` / `align_of` from the prelude:** `size_of::<u32>()`, `size_of_val(&x)`,
   `align_of` and `align_of_val` compile without a `use`, as in Rust 1.80+.
 - **`_ = expr;`:** evaluates `expr` and drops the value, also as a hole in a tuple assignment

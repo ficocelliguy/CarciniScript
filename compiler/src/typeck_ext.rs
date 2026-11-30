@@ -527,10 +527,12 @@ impl Checker<'_> {
                         | "sign_minus"
                         | "alternate"
                         | "sign_aware_zero_pad"
+                        | "align"
                 ) =>
             {
                 self.arg_count(m.syntax(), "method", 0, args.len());
                 return Some(match method {
+                    "align" => Ty::Option(Box::new(Ty::Adt("FmtAlignment".into(), vec![]))),
                     "width" | "precision" => {
                         Ty::Option(Box::new(Ty::Int(crate::ty::IntKind::Usize)))
                     }

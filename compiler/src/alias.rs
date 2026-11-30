@@ -919,6 +919,25 @@ pub fn expand_import_renames(
         }
         crate::typeck::pub_use_renames(&src?).remove(name.as_str())
     };
+    // `use geo::*;`: the renames of the `mod` file `geo`'s `pub use`s, (alias, real name).
+    let glob_renames = |path: &[String]| -> Vec<(String, String)> {
+        let Some((filename, resolver)) = files else {
+            return Vec::new();
+        };
+        let mut cur = filename.to_string();
+        let mut src: Option<String> = None;
+        for m in path.iter().skip_while(|s| matches!(s.as_str(), "crate" | "self")) {
+            let parent_text = src.as_deref().unwrap_or(text);
+            let Some((p, t, _)) = crate::typeck::find_module_in(&cur, parent_text, m, resolver)
+            else {
+                return Vec::new();
+            };
+            cur = p;
+            src = Some(t);
+        }
+        src.map(|s| crate::typeck::pub_use_renames(&s).into_iter().collect())
+            .unwrap_or_default()
+    };
     let capital = crate::typeck::capitalized;
     // alias → (original name, its path); the original name → its paths.
     let mut renames: std::collections::HashMap<String, (String, String)> = Default::default();
@@ -942,6 +961,20 @@ pub fn expand_import_renames(
             .collect();
         for (path, rename, star) in crate::typeck::use_leaves(&u) {
             let tree = (!trees.is_empty()).then(|| trees.remove(0));
+            if star && top && !path.is_empty() && !is_std_crate(&path[0]) {
+                // (The module exports the type by its own name, which the glob brings in.)
+                let module = path
+                    .iter()
+                    .map(String::as_str)
+                    .skip_while(|s| matches!(*s, "crate" | "self"))
+                    .collect::<Vec<_>>()
+                    .join("::");
+                for (alias, real) in glob_renames(&path) {
+                    let real_path = format!("{module}::{real}");
+                    paths.entry(real.clone()).or_default().insert(real_path.clone());
+                    renames.entry(alias).or_insert((real, real_path));
+                }
+            }
             if star || path.is_empty() {
                 continue;
             }
@@ -1037,6 +1070,196 @@ pub fn expand_import_renames(
             edits.push((r.start().into(), r.end().into(), real.clone()));
         }
     }
+    apply(text, map, &mut edits);
+    true
+}
+
+/// A `mod` file's public generic aliases (`pub type Grid<T> = Vec<Vec<T>>;`), used from the file
+/// that loads it: `use geo::Grid;` (or `use geo::*`) and `geo::Grid<u8>`. The module's alias
+/// items are copied into this file as `type Grid__geo<T> = ..;` (their bodies' paths to the
+/// module's own types written `geo::Point`), each imported name as an alias of that, and the
+/// qualified paths written `Grid__geo<u8>`, for `expand` to expand like the file's own. (Plain
+/// aliases are exported as types; the `use` stays, and resolves to the module's export.)
+pub fn expand_module_aliases(
+    text: &mut String,
+    map: &mut OffsetMap,
+    files: Option<(&str, crate::typeck::Resolver)>,
+) -> bool {
+    let Some((filename, resolver)) = files else {
+        return false;
+    };
+    if !text.contains("mod ") {
+        return false;
+    }
+    let file = crate::macros::parse_tree(text);
+    // module -> [(alias name, generic params text, parameter names, body with paths qualified)]
+    type Found = Vec<(String, String, Vec<String>, String)>;
+    let mut found: Vec<(String, Found)> = Vec::new();
+    for item in file.items() {
+        let ast::Item::Module(m) = item else { continue };
+        if m.item_list().is_some() || crate::adt::test_only(m.syntax()) {
+            continue;
+        }
+        let Some(mname) = m.name() else { continue };
+        let mname = mname.text().to_string();
+        let Some((_, src, _)) = crate::typeck::find_module_in(filename, text, &mname, resolver)
+        else {
+            continue;
+        };
+        if !src.contains("type ") {
+            continue;
+        }
+        let msrc = crate::macros::parse_tree(&src);
+        let generic: Vec<ast::TypeAlias> = msrc
+            .items()
+            .filter(|i| !crate::adt::test_only(i.syntax()))
+            .filter_map(|i| match i {
+                ast::Item::TypeAlias(t)
+                    if t.visibility().is_some() && t.generic_param_list().is_some() =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .collect();
+        if generic.is_empty() {
+            continue;
+        }
+        let generic_names: Vec<String> = generic
+            .iter()
+            .filter_map(|t| t.name().map(|n| n.text().to_string()))
+            .collect();
+        let items = crate::modclash::local_type_names(&msrc);
+        let mut out = Vec::new();
+        for t in &generic {
+            let (Some(name), Some(body), Some(gpl)) = (t.name(), t.ty(), t.generic_param_list())
+            else {
+                continue;
+            };
+            let params: Vec<String> = gpl
+                .type_or_const_params()
+                .filter_map(|p| match p {
+                    ast::TypeOrConstParam::Type(tp) => tp.name().map(|n| n.text().to_string()),
+                    ast::TypeOrConstParam::Const(cp) => cp.name().map(|n| n.text().to_string()),
+                })
+                .collect();
+            let mut qualified = String::new();
+            for tok in body
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+            {
+                let first_seg = tok.kind() == SyntaxKind::IDENT
+                    && tok
+                        .parent()
+                        .filter(|p| p.kind() == SyntaxKind::NAME_REF)
+                        .and_then(|p| p.parent())
+                        .and_then(ast::PathSegment::cast)
+                        .and_then(|s| s.syntax().parent())
+                        .and_then(ast::Path::cast)
+                        .is_some_and(|p| p.qualifier().is_none());
+                let x = tok.text();
+                if first_seg && !params.iter().any(|p| p == x) && items.contains(x) {
+                    if generic_names.iter().any(|g| g == x) {
+                        qualified.push_str(&format!("{x}__{mname}"));
+                    } else {
+                        qualified.push_str(&format!("{mname}::{x}"));
+                    }
+                } else {
+                    qualified.push_str(x);
+                }
+            }
+            out.push((name.text().to_string(), gpl.syntax().text().to_string(), params, qualified));
+        }
+        found.push((mname, out));
+    }
+    if found.is_empty() {
+        return false;
+    }
+    let lookup = |m: &str, n: &str| {
+        found
+            .iter()
+            .find(|(fm, _)| fm == m)
+            .and_then(|(_, a)| a.iter().find(|x| x.0 == n))
+    };
+    let local = crate::modclash::local_type_names(&file);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    // Imported names (local name, module, alias): `use geo::Grid;`, `use crate::geo::{Grid,
+    // sum};`, `use geo::*;`.
+    let mut imported: Vec<(String, String, String)> = Vec::new();
+    for u in file.items().filter_map(|i| match i {
+        ast::Item::Use(u) => Some(u),
+        _ => None,
+    }) {
+        let Some(tree) = u.use_tree() else { continue };
+        let mut stack = vec![(tree, Vec::<String>::new())];
+        while let Some((t, prefix)) = stack.pop() {
+            let mut path = prefix.clone();
+            if let Some(p) = t.path() {
+                path.extend(p.segments().filter_map(|s| s.name_ref()).map(|n| n.text().to_string()));
+            }
+            if let Some(list) = t.use_tree_list() {
+                stack.extend(list.use_trees().map(|c| (c, path.clone())));
+                continue;
+            }
+            let rel: Vec<&str> = path
+                .iter()
+                .map(String::as_str)
+                .skip_while(|s| matches!(*s, "crate" | "self"))
+                .collect();
+            if t.star_token().is_some() {
+                if let [m] = rel.as_slice()
+                    && let Some((_, aliases)) = found.iter().find(|(fm, _)| fm == m)
+                {
+                    for a in aliases {
+                        if !local.contains(&a.0) {
+                            imported.push((a.0.clone(), m.to_string(), a.0.clone()));
+                        }
+                    }
+                }
+            } else if let [m, n] = rel.as_slice()
+                && lookup(m, n).is_some()
+            {
+                let as_name = t
+                    .rename()
+                    .and_then(|r| r.name())
+                    .map_or(n.to_string(), |x| x.text().to_string());
+                imported.push((as_name, m.to_string(), n.to_string()));
+            }
+        }
+    }
+    // Qualified paths: `geo::Grid<u8>`, `crate::geo::Grid::<u8>::new()`.
+    for p in file.syntax().descendants().filter_map(ast::Path::cast) {
+        if p.syntax().ancestors().any(|a| ast::Use::can_cast(a.kind())) {
+            continue;
+        }
+        let (Some(q), Some(seg)) = (p.qualifier(), p.segment()) else {
+            continue;
+        };
+        let Some(nr) = seg.name_ref() else { continue };
+        let Some(m) = crate::modclash::module_of_path(&q) else {
+            continue;
+        };
+        if lookup(&m, &nr.text()).is_none() {
+            continue;
+        }
+        let start = usize::from(q.syntax().text_range().start());
+        let end = usize::from(nr.syntax().text_range().end());
+        edits.push((start, end, format!("{}__{m}", nr.text())));
+    }
+    let mut added = String::new();
+    for (m, aliases) in &found {
+        for (n, gpl, _, body) in aliases {
+            added.push_str(&format!("\ntype {n}__{m}{gpl} = {body};"));
+        }
+    }
+    for (local_name, m, n) in &imported {
+        if let Some((_, gpl, params, _)) = lookup(m, n) {
+            added.push_str(&format!("\ntype {local_name}{gpl} = {n}__{m}<{}>;", params.join(", ")));
+        }
+    }
+    added.push('\n');
+    edits.push((text.len(), text.len(), added));
     apply(text, map, &mut edits);
     true
 }

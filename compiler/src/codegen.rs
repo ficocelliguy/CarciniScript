@@ -1534,8 +1534,15 @@ impl<'a> Codegen<'a> {
             crate::adt::Conv::TryFrom { adt, key } => {
                 value.wrap(&format!("{}.{key}(", self.class(&adt)), ")")
             }
-            crate::adt::Conv::TryVec { len: Some(n), owned } => {
+            crate::adt::Conv::TryVec { len: Some(crate::typeck::TryLen::Lit(n)), owned } => {
                 value.wrap("κσ.$arrayTryFrom(", &format!(", {n}, {})", !owned))
+            }
+            // (`-> [u8; N]` of a `fn f<const N: usize>`: `N` as the function received it.)
+            crate::adt::Conv::TryVec { len: Some(crate::typeck::TryLen::Param(p)), owned } => {
+                match const_js_of(&p) {
+                    Some(js) => value.wrap("κσ.$arrayTryFrom(", &format!(", {js}, {})", !owned)),
+                    None => value.wrap("κσ.Ok(κσ.$clone(", "))"),
+                }
             }
             crate::adt::Conv::TryVec { len: None, .. } => value.wrap("κσ.Ok(κσ.$clone(", "))"),
             crate::adt::Conv::TryChar => value.wrap("κσ.$tryChar(", ")"),
@@ -3660,8 +3667,16 @@ impl<'a> Codegen<'a> {
                 by_mut_ref = false;
                 iterable.clone()
             }
+            // (An iterator has no `.length` to loop over by index: a mutable one enumerated too,
+            // `(&mut s).into_iter().enumerate()` of your `impl IntoIterator for &mut S`.)
             Ty::Iter { mutable: false, .. } | Ty::Set(_)
                 if !by_mut_ref && (enumerate || matches!(source_ty, Ty::Iter { .. })) =>
+            {
+                enumerate = false;
+                by_mut_ref = false;
+                iterable.clone()
+            }
+            Ty::Iter { mutable: true, .. } if !by_mut_ref && enumerate =>
             {
                 enumerate = false;
                 by_mut_ref = false;
@@ -3771,6 +3786,15 @@ impl<'a> Codegen<'a> {
                     let fields: Vec<ast::Pat> = tp.fields().collect();
                     self.lower_pat(&fields[0], &i, &mut pc);
                     self.lower_pat(&fields[1], &element, &mut pc);
+                }
+                // (`for e in v.iter_mut().enumerate()`: a pair whose `[1]` reads and writes the
+                // element, so `*e.1 += 1` reaches `v`.)
+                (_, true) if by_mut_ref => {
+                    let t = self.temp();
+                    self.line(Frag::text(format!(
+                        "const {t} = κσ.$enumPair({i}, () => {element}, ($v) => {{ {element} = $v; }});"
+                    )));
+                    self.lower_pat(&pat, &t, &mut pc);
                 }
                 (_, true) => self.lower_pat(&pat, &format!("[{i}, {element}]"), &mut pc),
                 (_, false) => self.lower_pat(&pat, &element, &mut pc),
@@ -4582,9 +4606,8 @@ impl<'a> Codegen<'a> {
                     }
                     // (A loop variable over a place, `a[$t1]`: a slot over that place.)
                     if local.js.ends_with(']') || local.js.contains('.') {
-                        let js = local.js.clone();
                         return (
-                            Frag::text(format!("κσ.$cell(() => {js}, ($v) => {{ {js} = $v; }})")),
+                            Frag::text(place_cell(&local.js)),
                             local.ty.clone(),
                         );
                     }
@@ -4601,9 +4624,8 @@ impl<'a> Codegen<'a> {
                 if self.types.cell_args.contains(&self.range_of(p.syntax()))
                     && (local.js.ends_with(']') || local.js.contains('.'))
                 {
-                    let js = local.js.clone();
                     return (
-                        Frag::text(format!("κσ.$cell(() => {js}, ($v) => {{ {js} = $v; }})")),
+                        Frag::text(place_cell(&local.js)),
                         local.ty.clone(),
                     );
                 }
@@ -9611,6 +9633,16 @@ impl<'a> Codegen<'a> {
             }
             "unwrap" => (helper("unwrap", vec![], Some(&loc)), inner.clone()),
             "expect" => (helper("expect", vec![a(0)], Some(&loc)), inner.clone()),
+            // (A default that may do something, `o.unwrap_or(next_id())`, runs even for `Some`,
+            // as in Rust: `??` would skip it.)
+            "unwrap_or"
+                if m
+                    .arg_list()
+                    .and_then(|l| l.args().next())
+                    .is_some_and(|d| !inert_expr(&d)) =>
+            {
+                (helper("or", vec![a(0)], None), inner.clone())
+            }
             "unwrap_or" => {
                 let mut f = rf.clone().wrap("(", " ?? ");
                 f.append(a(0)).push(")");
@@ -11311,6 +11343,45 @@ fn set_const_scope(m: Option<HashMap<String, String>>) -> HashMap<String, String
     })
 }
 
+/// Whether evaluating `e` can't do anything observable (call, index, write, print, panic), so
+/// skipping it is the same as evaluating it: a literal, a name, a field, a reference, a closure,
+/// and operators over those.
+fn inert_expr(e: &ast::Expr) -> bool {
+    match e {
+        ast::Expr::Literal(_) | ast::Expr::PathExpr(_) | ast::Expr::ClosureExpr(_) => true,
+        ast::Expr::ParenExpr(p) => p.expr().is_some_and(|x| inert_expr(&x)),
+        ast::Expr::FieldExpr(f) => f.expr().is_some_and(|x| inert_expr(&x)),
+        ast::Expr::RefExpr(r) => r.expr().is_some_and(|x| inert_expr(&x)),
+        ast::Expr::PrefixExpr(p) => p.expr().is_some_and(|x| inert_expr(&x)),
+        ast::Expr::CastExpr(c) => c.expr().is_some_and(|x| inert_expr(&x)),
+        ast::Expr::BinExpr(b) => {
+            !matches!(b.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+                && b.lhs().is_some_and(|x| inert_expr(&x))
+                && b.rhs().is_some_and(|x| inert_expr(&x))
+        }
+        ast::Expr::TupleExpr(t) => t.fields().all(|x| inert_expr(&x)),
+        ast::Expr::ArrayExpr(a) => a.exprs().all(|x| inert_expr(&x)),
+        ast::Expr::RecordExpr(r) => r
+            .record_expr_field_list()
+            .is_some_and(|l| l.spread().is_none() && l.fields().all(|f| f.expr().is_none_or(|x| inert_expr(&x)))),
+        // (`String::new()`, `Vec::new()` and the like make an empty value.)
+        ast::Expr::CallExpr(c) => {
+            c.arg_list().is_some_and(|l| l.args().next().is_none())
+                && matches!(c.expr(), Some(ast::Expr::PathExpr(p))
+                    if p.path().is_some_and(|p| matches!(
+                        p.syntax().text().to_string().as_str(),
+                        "String::new" | "Vec::new" | "HashMap::new" | "HashSet::new"
+                            | "BTreeMap::new" | "BTreeSet::new" | "VecDeque::new"
+                    )))
+        }
+        ast::Expr::MacroExpr(me) => me
+            .macro_call()
+            .and_then(|mc| crate::macros::macro_name(&mc))
+            .is_some_and(|n| n == "vec" && me.syntax().text().to_string().replace(' ', "").ends_with("vec![]")),
+        _ => false,
+    }
+}
+
 fn const_js_of(p: &str) -> Option<String> {
     CONST_SCOPE.with(|s| s.borrow().get(p).cloned())
 }
@@ -11413,7 +11484,7 @@ thread_local! {
 }
 
 /// The bits `{:x}` / `{:b}` show for an integer type (its two's complement).
-fn radix_bits(ty: &Ty) -> u32 {
+pub(super) fn radix_bits(ty: &Ty) -> u32 {
     match ty {
         Ty::Int(k) => match k {
             IntKind::I8 | IntKind::U8 => 8,
@@ -11690,6 +11761,27 @@ fn format_value(
         let d = debug_fn(ty).unwrap_or_else(|| "κσ.$dbg".into());
         return call_with_spec("κσ.$dbgSpec", f, vec![o, Frag::text(d)]);
     }
+    // `{:X}` / `{:o}` / `{:e}` .. of a struct (its `impl UpperHex`, ..) or a generic value (that
+    // impl, or a number's digits): the impl gets the spec through the Formatter.
+    if let Some(k) = spec.kind
+        && !spec.debug
+        && matches!(ty, Ty::Adt(..) | Ty::Param(_))
+    {
+        let opt = |v: Option<Frag>| v.unwrap_or_else(|| Frag::text("null"));
+        let mut o = Frag::text("{ w: ");
+        o.append(opt(width)).push(", p: ").append(opt(precision));
+        let align = spec
+            .align
+            .map(|c| js_string(&c.to_string()))
+            .unwrap_or_else(|| "null".into());
+        let fill = js_string(&spec.fill.unwrap_or(' ').to_string());
+        o.push(format!(
+            ", align: {align}, fill: {fill}, plus: {}, alt: {}, zero: {} }}",
+            spec.plus, spec.alt, spec.zero
+        ));
+        let tr = js_string(crate::adt::num_fmt_trait(k));
+        return call_with_spec("κσ.$fmtTr", f, vec![Frag::text(tr), o, Frag::text("null")]);
+    }
     // A user `Display` impl formats itself; like `write!`-based impls in Rust, it ignores width.
     if !spec.debug && matches!(ty, Ty::Adt(..)) {
         return call("κσ.$display", f, "");
@@ -11824,6 +11916,23 @@ fn format_value(
     if spec.debug && spec.alt {
         s = call("κσ.$pretty", s, "");
     }
+    // `{:>4?}` / `{:+?}`: each number, `bool` and `()` inside pads (and takes the sign) on its
+    // own, as Rust's Formatter does; strings and chars don't.
+    if spec.debug && (width.is_some() || spec.plus) {
+        let align = spec
+            .align
+            .map(|c| js_string(&c.to_string()))
+            .unwrap_or_else(|| "null".into());
+        let fill = js_string(&spec.fill.unwrap_or(' ').to_string());
+        return call_with(
+            "κσ.$padDbg",
+            s,
+            vec![
+                width.unwrap_or_else(|| Frag::text("0")),
+                Frag::text(format!("{align}, {fill}, {}, {}", spec.zero, spec.plus)),
+            ],
+        );
+    }
     if spec.plus && numeric {
         s = call("κσ.$plus", s, "");
     }
@@ -11847,6 +11956,33 @@ fn format_value(
 
 fn args_len(m: &ast::MethodCallExpr) -> usize {
     m.arg_list().map(|l| l.args().count()).unwrap_or(0)
+}
+
+/// The option `opt` of a place written `κσ.$unsome(opt)` (one call, not `$unsome(a) + f(b)`).
+fn unsome_place(js: &str) -> Option<&str> {
+    js.strip_prefix("κσ.$unsome(")
+        .and_then(|s| s.strip_suffix(')'))
+        .filter(|s| {
+            let mut depth = 0i32;
+            s.chars().all(|c| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth >= 0
+            }) && depth == 0
+        })
+}
+
+/// A cell over the place `js` (`a[$t1]`, `this.f`): `[0]` reads and writes it. An option's
+/// payload, `κσ.$unsome(o)` (`if let Some(ref mut v) = o` of a generic `Option<T>`), writes the
+/// option again.
+fn place_cell(js: &str) -> String {
+    match unsome_place(js) {
+        Some(opt) => format!("κσ.$cell(() => {js}, ($v) => {{ {opt} = κσ.$some($v); }})"),
+        None => format!("κσ.$cell(() => {js}, ($v) => {{ {js} = $v; }})"),
+    }
 }
 
 /// A top-level `|` pattern (through parentheses).

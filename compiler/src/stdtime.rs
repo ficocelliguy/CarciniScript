@@ -27,6 +27,8 @@ const TASK: &str = include_str!("task_prelude.rs");
 const OS: &str = include_str!("os_prelude.rs");
 const NET: &str = include_str!("net_prelude.rs");
 const ORDERED_FLOAT: &str = include_str!("ordered_float_prelude.rs");
+const STRSIM: &str = include_str!("strsim_prelude.rs");
+const TAP: &str = include_str!("tap_prelude.rs");
 const PETGRAPH: &str = include_str!("petgraph_prelude.rs");
 
 /// Whether `text` has `name` as a whole word: not inside a longer identifier (`Cow` isn't in
@@ -341,6 +343,23 @@ pub(crate) fn with_prelude(
         && !declares("OrderedFloat")
     {
         out.push(ORDERED_FLOAT);
+    }
+    // (After the rewrites: `strsim::levenshtein` is `__strsim_levenshtein`.)
+    if (text.contains("__strsim_") || text.contains("StrSimError"))
+        && !text.contains("// (strsim prelude)")
+        && !declares("StrSimError")
+    {
+        out.push(STRSIM);
+    }
+    // (`use tap::prelude::*;` / `tap::Pipe`: the `use` stays, naming the crate.)
+    if text.contains("tap::")
+        && ["Tap", "Pipe", "Conv", "TapOptional", "TapFallible"]
+            .iter()
+            .any(|n| text.contains(n) || text.contains("tap::prelude"))
+        && !text.contains("// (tap prelude)")
+        && !declares("TapFallible")
+    {
+        out.push(TAP);
     }
     // (After the rewrites: `petgraph::Graph` is `PgGraph`, `dijkstra(&g, ..)` `(&g).__pg_dijkstra(..)`.)
     if (text.contains("Pg") || text.contains("__pg_"))

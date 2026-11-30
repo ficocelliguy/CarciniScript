@@ -847,6 +847,10 @@ impl Checker<'_> {
                     // `r.into_iter()` of a `Result` holding `Ok(slot)`.
                     "into_iter" if self.result_slot_expr(&recv) => Some(SlotShape::Slot),
                     // A collected `Vec<&mut T>`.
+                    // (`(&mut s).into_iter()` of your `impl IntoIterator for &mut S`.)
+                    "into_iter" if matches!(strip_parens(&recv), ast::Expr::RefExpr(_)) => {
+                        self.iter_slot_shape(&recv)
+                    }
                     "iter" | "iter_mut" | "into_iter" => self.vec_slot_shape(&recv),
                     "skip" | "take" | "rev" | "step_by" | "peekable" | "by_ref" | "fuse"
                     | "cycle" | "filter" | "skip_while" | "take_while" | "inspect" => {
@@ -887,7 +891,19 @@ impl Checker<'_> {
                     None => self.returned_slots(e),
                 }
             }
-            ast::Expr::RefExpr(r) => self.vec_slot_shape(&r.expr()?),
+            ast::Expr::RefExpr(r) => self.vec_slot_shape(&r.expr()?).or_else(|| {
+                // `&mut s` with your `impl IntoIterator for &'a mut S { type Item = &'a mut u8 }`:
+                // its `into_iter()` hands on the slots of the `iter_mut()` it returns.
+                r.mut_token()?;
+                let t = self.raw.get(&self.range(r.expr()?.syntax()))?;
+                let Ty::Adt(n, targs) = self.zonk(t) else { return None };
+                if !(self.adts.into_iters.contains(&n) && self.adts.iter_mut_items.contains(&n)) {
+                    return None;
+                }
+                let map = self.adt_subst(&n, &targs);
+                let item = super::generic::subst(&self.adts.iter_items[&n], &map);
+                self.prim(&item).then_some(SlotShape::Slot)
+            }),
             // A call, or a field holding one (`self.it.next()`).
             _ => self.returned_slots(e),
         }

@@ -149,7 +149,21 @@ function classify(m, lineText, file) {
     return ["STD", kind + " " + (kind === "type" ? b : n.replace(/^(std|core|alloc)::/, ""))];
   }
   if (/^the iterator adapter `\.[^`]*\(\)` is not supported(?: yet)?/.test(m)) return ["STD", "iterator adapter " + n];
-  if (/^`(size_of|align_of|size_of_val|align_of_val)` of `/.test(m)) return ["LANG", "unsafe/memory: " + b];
+  // The layout or zero of a type from another file or crate (`{unknown}`, `windows_sys::core::GUID`,
+  // `super::Foundation::HANDLE`, a name this file doesn't define) is an external name; a type
+  // parameter's stays generic.
+  const elsewhere = t => {
+    const tb = base(t);
+    if (t === "{unknown}" || /\{unknown\}/.test(t)) return true;
+    if (PRIMS.has(tb) || isGenericParam(tb)) return false;
+    if (/::/.test(t.replace(/<.*$/s, ""))) return !/^(::)?(std|core|alloc)::/.test(t);
+    return /^[A-Z]/.test(tb) && !file.types.has(tb) && !STD.has(tb);
+  };
+  if (/^`(size_of|align_of|size_of_val|align_of_val)` of `/.test(m)) {
+    const t = (m.match(/ of `([^`]*)`/) || [])[1] || "";
+    return elsewhere(t) ? ["EXT", "layout of a type from elsewhere"] : ["LANG", "unsafe/memory: " + b];
+  }
+  if (/^the type `[^`]*` does not permit zero-initialization/.test(m) && elsewhere(n)) return ["EXT", "zero of a type from elsewhere"];
   // `dyn Debug` / `impl Display` of a trait the checker has no model for; `for<'a> ..` bounds.
   if (/^`(dyn |impl |for<)[^`]*` types are not supported(?: yet)?/.test(m)) {
     if (/^`for</.test(m)) return ["LANG", "higher-ranked trait bounds"];

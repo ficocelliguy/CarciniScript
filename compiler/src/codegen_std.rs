@@ -1118,6 +1118,9 @@ impl Codegen<'_> {
                 let root = self.file_root.clone();
                 match turbofish_type(c).zip(root).and_then(|(t, root)| layout::needs_drop(&t, &root)) {
                     Some(b) => Frag::mapped(start, b.to_string()),
+                    // A type parameter or a type with no layout here: `true`, which rustc
+                    // documents as allowed for any type (the answer is a hint).
+                    None if turbofish_type(c).is_some() => Frag::mapped(start, "true"),
                     None => {
                         let what = match turbofish_type(c) {
                             Some(t) => format!("`needs_drop` of `{}`", t.syntax().text()),

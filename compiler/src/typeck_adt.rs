@@ -1677,8 +1677,10 @@ impl Checker<'_> {
             // (`impl PartialEq<u32> for Id` compares with something else, not two `Id`s.)
             Some("PartialOrd" | "PartialEq") if foreign_rhs(imp, &type_name) => {}
             // (Not the file's own `trait Error`, serde's `de::Error`: a user trait.)
-            Some(t @ ("Ord" | "PartialOrd" | "PartialEq" | "Eq" | "Clone" | "Debug" | "Error"))
-                if !(t == "Error"
+            Some(
+                t @ ("Ord" | "PartialOrd" | "PartialEq" | "Eq" | "Clone" | "Debug" | "Error"
+                | "LowerHex" | "UpperHex" | "Octal" | "Binary" | "LowerExp" | "UpperExp"),
+            ) if !(t == "Error"
                     && self.adts.traits.get("Error").is_some_and(|d| d.module.is_none())
                     && imp
                         .trait_()
@@ -2119,6 +2121,20 @@ impl Checker<'_> {
                     at,
                     slice_index,
                 });
+                self.adts
+                    .methods
+                    .entry(type_name.clone())
+                    .or_default()
+                    .insert(key, method);
+                continue;
+            }
+            // `impl fmt::UpperHex` and the other radix and exponent traits: `fmt$UpperHex`, ..
+            if let Some(tr) = trait_name.as_deref().filter(|t| crate::adt::is_num_fmt_trait(t))
+                && name.text() == "fmt"
+            {
+                let key = format!("fmt${tr}");
+                let at = self.range(name.syntax()).0;
+                self.adts.alt_keys_at.insert(at, key.clone());
                 self.adts
                     .methods
                     .entry(type_name.clone())
@@ -2760,7 +2776,13 @@ impl Checker<'_> {
                             ty: self_ty.clone(),
                             mutable: sp.amp_token().is_none() && sp.mut_token().is_some(),
                             deferred: false,
-                            reference: sp.amp_token().map(|_| sp.mut_token().is_some()),
+                            // (A by-value `self` of `impl Tr for &'a mut S` is that `&mut`.)
+                            reference: sp.amp_token().map(|_| sp.mut_token().is_some()).or_else(
+                                || match imp.self_ty() {
+                                    Some(ast::Type::RefType(r)) => Some(r.mut_token().is_some()),
+                                    _ => None,
+                                },
+                            ),
                             owned: false,
                             js: false,
                             decl: None,
@@ -4551,6 +4573,7 @@ fn foreign_rhs(imp: &ast::Impl, type_name: &str) -> bool {
 /// The std traits `collect_impl` knows, by name (the `std::ops` operators too).
 fn impl_std_trait(t: &str) -> bool {
     crate::adt::op_method(t).is_some()
+        || crate::adt::is_num_fmt_trait(t)
         || matches!(
             t,
             "Default"

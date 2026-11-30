@@ -16,7 +16,7 @@ use std::rc::Rc;
 mod adt_check;
 #[path = "typeck_arrays.rs"]
 mod arrays;
-pub(crate) use arrays::{Decl, array_dims_in_file, array_type_dims, array_type_len, decl_at};
+pub(crate) use arrays::{Decl, TryLen, array_dims_in_file, array_type_dims, array_type_len, decl_at};
 #[path = "typeck_coll.rs"]
 mod coll;
 pub(crate) use coll::index_method as coll_index_method;
@@ -4437,6 +4437,36 @@ impl<'a> Checker<'a> {
     /// (`(Some(dst), Some(src))` against `(v.get_mut(a..b), w.get(c..d))`, `(Some(a), b)` against
     /// `(Some(&mut x), 2)`): written through without `mut`.
     fn mark_tuple_mut_refs(&mut self, e: Option<&ast::Expr>, pat: &ast::Pat) {
+        // `let (it, n) = if c { (&mut a, &mut i) } else { (&mut b, &mut j) };`: a position
+        // that holds a `&mut` in every branch binds one.
+        if let (Some(e), ast::Pat::TuplePat(tp)) = (e.map(strip_parens), pat)
+            && !matches!(e, ast::Expr::TupleExpr(_))
+        {
+            let mut branches = Vec::new();
+            if !branch_tuples(&e, &mut branches) || branches.is_empty() {
+                return;
+            }
+            let ps: Vec<ast::Pat> = tp.fields().collect();
+            for (i, p) in ps.iter().enumerate() {
+                let all = branches.iter().all(|t| {
+                    t.fields().nth(i).is_some_and(|x| self.mut_ref_expr(&x))
+                        && t.fields().count() == ps.len()
+                });
+                let ast::Pat::IdentPat(ip) = p else { continue };
+                if !all || ip.pat().is_some() {
+                    continue;
+                }
+                let Some(n) = ip.name() else { continue };
+                let Some(ty) = self.lookup(n.text()).map(|l| l.ty.clone()) else { continue };
+                if self.cellable(&ty) {
+                    continue;
+                }
+                if let Some(local) = self.scopes.last_mut().and_then(|s| s.get_mut(n.text())) {
+                    local.reference = Some(true);
+                }
+            }
+            return;
+        }
         let (Some(ast::Expr::TupleExpr(t)), ast::Pat::TuplePat(tp)) = (e.map(strip_parens), pat)
         else {
             return;
@@ -8688,6 +8718,16 @@ impl<'a> Checker<'a> {
             })
             .unwrap_or_default();
         self.mark_whole_slot_args(args, &whole);
+        // `take(vec![&mut rs[1]])` with `fn take(v: Vec<&mut (usize, &mut i32)>)`: the items go
+        // whole, their slots and all.
+        if let Some(s) = self.fns.get(name) {
+            let vs = s.vec_slot_params.clone();
+            for (a, s) in args.iter().zip(vs) {
+                if matches!(s, Some(slots::SlotShape::Tuple(_))) {
+                    self.mark_whole_slot_literal_items(a);
+                }
+            }
+        }
         let opt_slot_params = self
             .fns
             .get(name)
@@ -9344,19 +9384,11 @@ impl<'a> Checker<'a> {
             };
             // (The method's own type parameters' classes and those of its impl's that only the
             // trait's arguments name, for `E::default()` in its body.)
+            // (A turbofish names the method's own type parameters, which come first: `x.conv::<f64>()`
+            // of a blanket `impl<T> Conv for T`, needing no class.)
+            let own = std::mem::take(&mut self.last_type_args);
+            self.method_turbofish(m, &own);
             if dicts > 0 {
-                let own = std::mem::take(&mut self.last_type_args);
-                if let Some(gal) = m.generic_arg_list() {
-                    let given: Vec<Ty> = gal
-                        .generic_args()
-                        .collect::<Vec<_>>()
-                        .iter()
-                        .filter_map(|g| self.generic_arg_ty(g))
-                        .collect();
-                    for (v, t) in own.iter().zip(given) {
-                        self.unify(v, &t);
-                    }
-                }
                 let r = self.range(m.syntax());
                 let caller = self.cur_fn.clone().unwrap_or_default();
                 self.generic_calls
@@ -9411,6 +9443,9 @@ impl<'a> Checker<'a> {
             // The impl's `T` (and `Self`) is the receiver's type: `fn into_source(self) -> T`.
             let recv_ty = self.zonk(&rt);
             let sig = self.blanket_inst(&key, &sig, &recv_ty);
+            // (`3.conv::<f64>()` with `impl<T> Conv for T`.)
+            let own = std::mem::take(&mut self.last_type_args);
+            self.method_turbofish(m, &own);
             self.arg_count(m.syntax(), "method", sig.params.len(), args.len());
             for (a, p) in args.iter().zip(&sig.params) {
                 self.check(a, p);
@@ -9925,7 +9960,31 @@ impl<'a> Checker<'a> {
                     "len" => sig(self, &[], USIZE),
                     "is_empty" => sig(self, &[], Ty::Bool),
                     "push" => {
+                        // `v.push(&mut rs[1])` into a local Vec with `rs` a `Vec<(usize, &mut
+                        // i32)>` of slots: the item goes whole, and `v` is a Vec of them.
+                        let whole_push = match (args.first(), strip_parens(&recv)) {
+                            (Some(a), ast::Expr::PathExpr(p))
+                                if matches!(strip_parens(a), ast::Expr::RefExpr(re) if re.mut_token().is_some()) =>
+                            {
+                                let v = p.path().and_then(|p| p.as_single_name_ref()).map(|n| n.text().to_string());
+                                match (v, self.slot_tuple_item(a)) {
+                                    (Some(v), Some((ix, s @ slots::SlotShape::Tuple(_))))
+                                        if self.slot_locals.get(&v).is_none_or(|(vec, have)| *vec && *have == s) =>
+                                    {
+                                        let r = self.range(ix.syntax());
+                                        self.whole_slot_items.insert(r);
+                                        Some((v, s))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
                         let t = sig(self, &[elem.clone()], Ty::Unit);
+                        if let Some((v, s)) = whole_push {
+                            self.slot_locals.insert(v, (true, s));
+                            return t;
+                        }
                         if let Some(a) = args.first() {
                             self.check_ref_elem(&recv, a, &elem);
                         }
@@ -11379,6 +11438,7 @@ impl<'a> Checker<'a> {
             if let Some(k) = spec.kind
                 && !spec.debug
             {
+                let tr = crate::adt::num_fmt_trait(k);
                 let ok = match k {
                     'e' | 'E' => {
                         matches!(resolved, Ty::Int(_) | Ty::Float { .. } | Ty::Unknown)
@@ -11388,16 +11448,9 @@ impl<'a> Checker<'a> {
                         matches!(resolved, Ty::Int(_) | Ty::Unknown)
                             || self.var_kind(&ty) == Some(VarKind::Int)
                     }
-                };
+                } || (matches!(resolved, Ty::Adt(..) | Ty::Param(_))
+                    && self.implements(&resolved, tr));
                 if !ok {
-                    let tr = match k {
-                        'x' => "LowerHex",
-                        'X' => "UpperHex",
-                        'o' => "Octal",
-                        'b' => "Binary",
-                        'e' => "LowerExp",
-                        _ => "UpperExp",
-                    };
                     let (start, end) = (arg_start, arg_end);
                     let message = format!(
                         "`{}` doesn't implement `std::fmt::{tr}`",
@@ -13636,6 +13689,21 @@ impl Checker<'_> {
         self.diags.extend(errs);
     }
 
+    /// A method call's turbofish (`x.conv::<f64>()`) settles the method's own type parameters,
+    /// `own` (the variables `method_inst` made for them, first in `last_type_args`).
+    fn method_turbofish(&mut self, m: &ast::MethodCallExpr, own: &[Ty]) {
+        let Some(gal) = m.generic_arg_list() else { return };
+        let given: Vec<Ty> = gal
+            .generic_args()
+            .collect::<Vec<_>>()
+            .iter()
+            .filter_map(|g| self.generic_arg_ty(g))
+            .collect();
+        for (v, t) in own.iter().zip(given) {
+            self.unify(v, &t);
+        }
+    }
+
     /// A type or const generic argument (`i32`, `3`, `{ N }`); None for lifetimes and bindings.
     pub(super) fn generic_arg_ty(&mut self, g: &ast::GenericArg) -> Option<Ty> {
         match g {
@@ -14450,6 +14518,35 @@ fn range_conv_value(r: &ast::RangeExpr) -> bool {
     last.is_some_and(|n| matches!(n.text().to_string().as_str(), "from" | "try_from"))
         && p.path().and_then(|p| p.qualifier()).is_some()
         && c.arg_list().is_some_and(|l| l.args().count() == 1)
+}
+
+/// The tuple literals an `if` / `match` / block evaluates to, one per branch, into `out`; false
+/// when a branch ends in something else.
+fn branch_tuples(e: &ast::Expr, out: &mut Vec<ast::TupleExpr>) -> bool {
+    let tail = |b: &ast::BlockExpr, out: &mut Vec<ast::TupleExpr>| {
+        b.stmt_list()
+            .and_then(|l| l.tail_expr())
+            .is_some_and(|t| branch_tuples(&t, out))
+    };
+    match strip_parens(e) {
+        ast::Expr::TupleExpr(t) => {
+            out.push(t);
+            true
+        }
+        ast::Expr::BlockExpr(b) => tail(&b, out),
+        ast::Expr::IfExpr(i) => {
+            i.then_branch().is_some_and(|b| tail(&b, out))
+                && match i.else_branch() {
+                    Some(ast::ElseBranch::Block(b)) => tail(&b, out),
+                    Some(ast::ElseBranch::IfExpr(e)) => branch_tuples(&ast::Expr::IfExpr(e), out),
+                    None => false,
+                }
+        }
+        ast::Expr::MatchExpr(m) => m.match_arm_list().is_some_and(|l| {
+            l.arms().all(|a| a.expr().is_some_and(|e| branch_tuples(&e, out)))
+        }),
+        _ => false,
+    }
 }
 
 /// `e` without the `?`, `.unwrap()` and `.expect(..)` around it, and whether there were any.

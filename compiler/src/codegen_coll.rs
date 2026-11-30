@@ -156,9 +156,7 @@ impl Codegen<'_> {
             (Coll::VecDeque, "shift") => call("dqShift", vec![]),
             (Coll::VecDeque, "front") => call("first", vec![]),
             (Coll::VecDeque, "back") => call("last", vec![]),
-            (Coll::VecDeque, "insert") => {
-                method_call("splice", vec![arg(0), Frag::text("0"), arg(1)])
-            }
+            (Coll::VecDeque, "insert") => call("dqInsert", vec![arg(0), arg(1)]),
             (Coll::VecDeque, "remove") => call("dqRemove", vec![arg(0)]),
             // (The deque's contents made contiguous: its backing array, so writes reach it.)
             (Coll::VecDeque, "make_contiguous") => method_call("$arr", vec![]),

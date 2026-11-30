@@ -2970,6 +2970,63 @@ const ORDERED_FLOAT_RENAMES: Renames = Renames {
     result_err: None,
 };
 
+/// `strsim`'s functions are the strsim prelude's `__strsim_*` (`strsim::levenshtein(a, b)`, `use
+/// strsim::{jaro_winkler, StrSimError};`).
+const STRSIM_RENAMES: Renames = Renames {
+    roots: &["strsim", "::strsim"],
+    names: STRSIM_NAMES,
+    star: &[
+        "hamming",
+        "generic_hamming",
+        "jaro",
+        "generic_jaro",
+        "jaro_winkler",
+        "generic_jaro_winkler",
+        "levenshtein",
+        "generic_levenshtein",
+        "normalized_levenshtein",
+        "osa_distance",
+        "damerau_levenshtein",
+        "generic_damerau_levenshtein",
+        "normalized_damerau_levenshtein",
+        "sorensen_dice",
+        "StrSimError",
+    ],
+    result_err: None,
+};
+
+/// `tap`'s traits are the tap prelude's (`use tap::prelude::*;`, `use tap::{Pipe, Tap};`).
+const TAP_RENAMES: Renames = Renames {
+    roots: &["tap", "::tap", "tap::prelude", "tap::tap", "tap::pipe", "tap::conv"],
+    names: &[
+        ("Tap", "Tap"),
+        ("Pipe", "Pipe"),
+        ("Conv", "Conv"),
+        ("TapOptional", "TapOptional"),
+        ("TapFallible", "TapFallible"),
+    ],
+    star: &["Tap", "Pipe", "Conv", "TapOptional", "TapFallible"],
+    result_err: None,
+};
+
+pub(crate) const STRSIM_NAMES: &[(&str, &str)] = &[
+    ("hamming", "__strsim_hamming"),
+    ("generic_hamming", "__strsim_generic_hamming"),
+    ("jaro", "__strsim_jaro"),
+    ("generic_jaro", "__strsim_generic_jaro"),
+    ("jaro_winkler", "__strsim_jaro_winkler"),
+    ("generic_jaro_winkler", "__strsim_generic_jaro_winkler"),
+    ("levenshtein", "__strsim_levenshtein"),
+    ("generic_levenshtein", "__strsim_generic_levenshtein"),
+    ("normalized_levenshtein", "__strsim_normalized_levenshtein"),
+    ("osa_distance", "__strsim_osa_distance"),
+    ("damerau_levenshtein", "__strsim_damerau_levenshtein"),
+    ("generic_damerau_levenshtein", "__strsim_generic_damerau_levenshtein"),
+    ("normalized_damerau_levenshtein", "__strsim_normalized_damerau_levenshtein"),
+    ("sorensen_dice", "__strsim_sorensen_dice"),
+    ("StrSimError", "StrSimError"),
+];
+
 /// The types `itertools` methods return, as the itertools prelude's (`itertools::MinMaxResult`,
 /// `use itertools::FoldWhile::{Continue, Done};`).
 const ITERTOOLS_RENAMES: Renames = Renames {
@@ -3153,6 +3210,8 @@ const ALL_RENAMES: &[&Renames] = &[
         &CHRONO_TZ_RENAMES,
         &REACT_RENAMES,
         &ORDERED_FLOAT_RENAMES,
+        &STRSIM_RENAMES,
+        &TAP_RENAMES,
         &PETGRAPH_RENAMES,
         &ITERTOOLS_RENAMES,
 ];

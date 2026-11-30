@@ -1731,6 +1731,9 @@ struct Site {
     /// In an expression (its expansion is one expression), rather than in statement or item
     /// position (its statements or items go in as they are; an item's `;` goes away).
     in_expr: bool,
+    /// The path before the name (`types` of `types::make!(..)`, `super` and `types` of
+    /// `super::types::make!`), which picks among definitions in different modules.
+    quals: Vec<String>,
 }
 
 /// Whether a macro path names another crate's macro (`std::assert!`, `$crate::__priv::mem::
@@ -1818,6 +1821,7 @@ fn outer_sites(file: &SourceFile, defs: &HashMap<String, ast::MacroRules>) -> Ve
             range: (r.start().into(), r.end().into()),
             tt: tt.syntax().clone(),
             in_expr,
+            quals: segs.split_last().map(|(_, q)| q.to_vec()).unwrap_or_default(),
         });
     }
     // `name ! (..)` inside a token tree (`println!("{}", square!(3))`).
@@ -1864,6 +1868,7 @@ fn outer_sites(file: &SourceFile, defs: &HashMap<String, ast::MacroRules>) -> Ve
                     range: (start.into(), args.text_range().end().into()),
                     tt: args.clone(),
                     in_expr: true,
+                    quals: segs.split_last().map(|(_, q)| q.to_vec()).unwrap_or_default(),
                 });
             }
         }
@@ -2043,6 +2048,40 @@ fn pick_def(defs: &[ast::MacroRules], at: usize) -> ast::MacroRules {
         .map_or_else(|| defs[0].clone(), |d| (*d).clone())
 }
 
+/// `pick_def` for a call written with a path (`types::make!(..)`): among the definitions in a
+/// module whose path ends with the named modules (`crate`, `self` and `super` left out), when
+/// there are any, so it doesn't pick a same-named macro of another module (one that calls
+/// `types::make!` itself would expand forever).
+fn pick_def_in(defs: &[ast::MacroRules], at: usize, quals: &[String]) -> ast::MacroRules {
+    let named: Vec<&str> = quals
+        .iter()
+        .map(|q| q.as_str())
+        .filter(|q| !matches!(*q, "crate" | "self" | "super" | "$crate"))
+        .collect();
+    if named.is_empty() {
+        return pick_def(defs, at);
+    }
+    let in_module: Vec<ast::MacroRules> = defs
+        .iter()
+        .filter(|d| {
+            let mut path: Vec<String> = d
+                .syntax()
+                .ancestors()
+                .filter_map(ast::Module::cast)
+                .filter_map(|m| m.name().map(|n| n.text().to_string()))
+                .collect();
+            path.reverse();
+            path.len() >= named.len() && path[path.len() - named.len()..] == named[..]
+        })
+        .cloned()
+        .collect();
+    if in_module.is_empty() {
+        pick_def(defs, at)
+    } else {
+        pick_def(&in_module, at)
+    }
+}
+
 /// Expand every `macro_rules!` macro in `src`. Errors are (start, end, message) at original
 /// offsets.
 /// `expand` on text already rewritten by earlier passes, whose `map` leads back to the source.
@@ -2123,7 +2162,7 @@ fn expand_with(
                 )));
             }
             let name = site.name.clone();
-            let def = pick_def(&all[&name], a);
+            let def = pick_def_in(&all[&name], a, &site.quals);
             let rules = match rule_sets.get(&usize::from(def.syntax().text_range().start())) {
                 Some(r) => r.clone(),
                 None => {
@@ -2634,6 +2673,8 @@ pub fn preprocess_with(
     if crate::alias::has_use_renames(&text) {
         changed |= crate::alias::expand_use_renames(&mut text, &mut map);
     }
+    // `use geo::Grid;` of a `mod` file's `pub type Grid<T> = ..`: copied in, for the next one.
+    changed |= crate::alias::expand_module_aliases(&mut text, &mut map, procs);
     if crate::alias::has_aliases(&text) {
         crate::alias::expand(&mut text, &mut map);
         changed = true;

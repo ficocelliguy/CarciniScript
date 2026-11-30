@@ -550,6 +550,12 @@ impl Codegen<'_> {
                     "alternate" => ("alt", "false"),
                     "sign_aware_zero_pad" => ("zero", "false"),
                     "sign_minus" => return Some((Frag::text("false"), Ty::Bool)),
+                    // `{:<}` / `{:>}` / `{:^}` as a `fmt::Alignment`, `None` without one.
+                    "align" => {
+                        let mut f = Frag::text("({\"<\": FmtAlignment.Left, \">\": FmtAlignment.Right, \"^\": FmtAlignment.Center}[");
+                        f.append(rf.clone()).push(".o?.align] ?? null)");
+                        return Some((f, result_ty.clone()));
+                    }
                     _ => return None,
                 };
                 let mut f = Frag::text("(");

@@ -139,6 +139,25 @@ if (wanted("panics: pointer arithmetic on a pointer to a local struct")) {
   }
 }
 
+// (std reports the panic at its own source line, which a fixture can't match.)
+if (wanted("panics: `VecDeque::insert` past the end")) {
+  const name = "panics: `VecDeque::insert` past the end";
+  try {
+    const file = path.join(outDir, "vecdeque_insert_past_end.rs");
+    fs.writeFileSync(
+      file,
+      "use std::collections::VecDeque;\nfn main() {\n    let mut d: VecDeque<i32> = VecDeque::new();\n    d.push_back(1);\n    d.insert(2, 9);\n    println!(\"{:?}\", d);\n}\n",
+    );
+    const { jsPath } = compileFixture(file);
+    const js = await runJs(jsPath);
+    const want = "index out of bounds";
+    if (js.code === 101 && js.panic.includes(want) && js.stdout === "") pass(name);
+    else fail(name, `want a panic with "${want}", got exit ${js.code}: ${js.panic}`);
+  } catch (e) {
+    fail(name, e.message);
+  }
+}
+
 if (wanted("panics: a cast into `MaybeUninit` of a plain buffer")) {
   const name = "panics: a cast into `MaybeUninit` of a plain buffer";
   try {
@@ -1023,7 +1042,6 @@ const rejected = [
   ["a std type the compiler doesn't model, imported by name", "}\nuse std::sync::Condvar;\nfn f() {\n    let c: Condvar = Condvar::new();", "5:12 the standard library type `Condvar` is not supported"],
   ["`mem::zeroed` of a reference", "let r: &i32 = unsafe { std::mem::zeroed() };", "2:28 the type `&i32` does not permit zero-initialization"],
   ["`mem::zeroed` of a struct holding a String", "}\nstruct S { n: u8, s: String }\nfn f() {\n    let v = unsafe { std::mem::zeroed::<S>() };", "5:22 the type `String` does not permit zero-initialization"],
-  ["`needs_drop` of a type parameter", "}\nfn f<T>() -> bool {\n    std::mem::needs_drop::<T>()", "4:5 `needs_drop` of `T` is not supported"],
   ["a constructor of a misspelled type", "}\nstruct Stack { n: i32 }\nfn f() {\n    let s = Stak::make();", "5:13 cannot find type `Stak` in this scope: use of undeclared type `Stak` (a struct with a similar name exists: `Stack`)"],
   ["a missing associated function", "}\nstruct Stack { n: i32 }\nfn f() {\n    let s = Stack::make();", "5:13 no function or associated item named `make` found for struct `Stack` in the current scope"],
   [
@@ -1375,11 +1393,6 @@ const rejected = [
     "itertools' `set_from` on `iter()`",
     "}\nuse itertools::Itertools;\nfn g() {\n    let mut v = vec![1];\n    v.iter().set_from(vec![2]);",
     "6:5 `set_from` assigns through the items: call it on `iter_mut()`",
-  ],
-  [
-    "a whole `&mut` item of a `Vec<(usize, &mut i32)>` collected from `iter_mut()`, passed on",
-    "let mut w = vec![1, 2];\n    let mut rs: Vec<(usize, &mut i32)> = w.iter_mut().enumerate().collect();\n    let mut v = Vec::new();\n    v.push(&mut rs[1]);",
-    "5:17 using a whole item of a `Vec<(_, &mut T)>` collected from `iter_mut()` over numbers, strings or bools by value or as `&mut` isn't supported; bind it (`let (i, r) = &mut v[1];`), write through its fields (`*v[1].1 = ..`) or pass `&v[1]` to read it",
   ],
   [
     "a kept `ok_or` of `get_mut` over numbers, used other than matched or unwrapped",
@@ -2139,6 +2152,10 @@ const quiet = [
   ["an index assignment reading the same Vec", "fn main() {\n    let mut nums = vec![vec![1, 2, 3], vec![4, 5]];\n    nums[0][2] = nums[1][1];\n    let mut grid = vec![vec![0; 3]; 3];\n    grid[1][2] = grid[0][0] + 1;\n    let row = &grid[1];\n    let total: usize = row.iter().sum();\n    grid[0][0] = total;\n    println!(\"{:?} {:?}\", nums, grid);\n}\n"],
   ["`mem::swap` and `mem::take`", "fn main() {\n    let mut a = vec![1];\n    let mut b = vec![2];\n    std::mem::swap(&mut a, &mut b);\n    let t = std::mem::take(&mut a);\n    println!(\"{:?} {:?} {:?}\", a, b, t);\n}\n"],
   ["format arguments evaluated before the captures are borrowed", "fn bump(v: &mut Vec<i32>) -> usize { v.push(0); v.len() }\nfn main() {\n    let mut v = vec![1];\n    println!(\"{} {v:?}\", bump(&mut v));\n}\n"],
+  // rustc skips zero-sized positional fields in its never-read lint (`()`, `PhantomData`, `[T; 0]`).
+  // (rustc's `unused_mut` is about `mut` bindings, not `ref mut` ones.)
+  ["an unchanged `ref mut` binding", "fn main() {\n    let mut s = Some(1);\n    if let Some(ref mut v) = s {\n        println!(\"{}\", v);\n    }\n    println!(\"{:?}\", s);\n}\n"],
+  ["unread zero-sized tuple fields","use std::marker::PhantomData;\n#[derive(Debug)]\nstruct U(());\n#[derive(Debug)]\nstruct P(u8, PhantomData<u8>, [u8; 0]);\nfn main() {\n    let p = P(1, PhantomData, []);\n    println!(\"{:?} {:?} {}\", U(()), p, p.0);\n}\n"],
 ];
 for (const [label, src] of quiet) {
   const name = `no warning: ${label}`;

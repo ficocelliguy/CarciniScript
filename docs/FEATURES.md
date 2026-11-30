@@ -162,7 +162,8 @@ These work with no `Cargo.toml`. Most are diff-tested against the real crates.
 | `log`, `env_logger`, `simple_logger` | |
 | `num`, `num-traits`, `num-integer` | |
 | `petgraph` | |
-| `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`, `indexmap`, `ordered-float` | |
+| `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`, `indexmap`, `ordered-float`, `strsim` | |
+| `tap` | `Tap`, `Pipe`, `Conv`, `TapOptional`, `TapFallible`; not `TryConv` |
 | `hashbrown`, `rustc_hash`, `smallvec` | Backed by std's `HashMap` / `HashSet` / `Vec` |
 | `react` | `jsx!` and hooks; see below |
 

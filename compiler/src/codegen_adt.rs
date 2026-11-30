@@ -1532,7 +1532,9 @@ impl Codegen<'_> {
             {
                 continue;
             }
-            let prefix = format!("{}.{}", super::module_js(&m), escape_ident(tr));
+            // (A module's trait renamed here for a clash, `Show__shapes`, is `Show` in its JS.)
+            let js_tr = self.types.adts.js_names.get(tr).unwrap_or(tr);
+            let prefix = format!("{}.{}", super::module_js(&m), escape_ident(js_tr));
             // (A trait with const parameters: its defaults are a factory over this impl's
             // arguments, see `emit_trait_defaults`.)
             let (defaults, statics) = match self.trait_const_args.get(&(key.to_string(), tr.clone())) {
@@ -1544,7 +1546,7 @@ impl Codegen<'_> {
             };
             self.line(Frag::text(format!(
                 "κσ.$mixin($ext${key}, {defaults}, {}, {statics});",
-                super::js_string(tr)
+                super::js_string(js_tr)
             )));
             if !modules.contains(&m) {
                 modules.push(m);
@@ -1783,6 +1785,8 @@ impl Codegen<'_> {
         impls.sort();
         for (adt, traits) in impls {
             for tr in traits {
+                // (A module's trait renamed here for a clash, `Show__shapes`, is `Show` in its JS.)
+                let js_tr = self.types.adts.js_names.get(&tr).unwrap_or(&tr).clone();
                 let prefix = match self
                     .types
                     .adts
@@ -1790,7 +1794,7 @@ impl Codegen<'_> {
                     .get(&tr)
                     .and_then(|d| d.module.clone())
                 {
-                    Some(m) => format!("{}.{}", super::module_js(&m), escape_ident(&tr)),
+                    Some(m) => format!("{}.{}", super::module_js(&m), escape_ident(&js_tr)),
                     None => escape_ident(&tr),
                 };
                 let cls = self.class(&adt);
@@ -1802,7 +1806,7 @@ impl Codegen<'_> {
                 };
                 self.line(Frag::text(format!(
                     "κσ.$mixin({cls}, {prefix}$defaults{call}, {}, {prefix}$statics{call});",
-                    super::js_string(&tr)
+                    super::js_string(&js_tr)
                 )));
                 // (Impls of the trait for other instantiations, `W<u16>` next to `W<u8>`: their
                 // inherited defaults under their keys, with `self`'s calls going to that impl's

@@ -642,7 +642,8 @@ impl Checker<'_> {
                 }
                 k
             }
-            [.., "fmt", "Display" | "Debug", "fmt"] | ["Display" | "Debug", "fmt"] => {
+            [.., "fmt", tr, "fmt"] | [tr, "fmt"]
+                if matches!(*tr, "Display" | "Debug") || crate::adt::is_num_fmt_trait(tr) => {
                 count(self, 2);
                 if let Some(a) = a0 {
                     self.infer(a, None);

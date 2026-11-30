@@ -69,9 +69,6 @@ The gaps fall into three parts:
 - **Overflow wraps by default.** Arithmetic follows rustc's release-mode semantics (two's-complement
   wrapping). With overflow checks on (`setOverflowChecks(true)`, or Bitburner's "Rust: panic on
   integer overflow" option) it panics like a debug build.
-- **Index panics on underflowed `usize`s show a negative index.** `usize` arithmetic doesn't wrap
-  (see above), so `v[i - 1]` with `i == 0` panics with "the index is -1" instead of rustc's
-  18446744073709551615.
 
 ## Scripts split over several files
 
@@ -79,9 +76,8 @@ The gaps fall into three parts:
   `util.rs` when there is one, since each Bitburner script is compiled on its own (and may be run
   directly); otherwise `x/mod.rs`, then `util/x.rs` like rustc. For the same reason `super::`
   works only inside inline `mod x { .. }` blocks, not at the top of a module file, and `crate::`
-  names this file. A module file's generic `pub type` aliases (`pub type Grid<T> = ..`) aren't
-  usable from the file that loads it (plain ones are).
-- **Types share one namespace across files.** A `mod` file's struct or enum named like one of
+  names this file.
+- **Types share one namespace across files.** A `mod` file's struct, enum or trait named like one of
   the loading file's, or like one an earlier `mod` file exports, goes by a mangled name there
   (`bytes::Shlex` is `Shlex__bytes`), which hover and error messages show. A file's own
   struct or enum named like a std or bundled type the compiler models (`Vec`, `String`,
@@ -89,12 +85,11 @@ The gaps fall into three parts:
   `Vec__file` in the same way, so the bundled preludes keep std's (a top-level one is exported
   under its own name too, for the files that import it; `fixtures/own_std_names.rs`). One in an
   inline module is `fmt__Formatter` already; one in a function body or a `#[cfg(test)]` module
-  is renamed within that block or module (`fixtures/own_std_names_nested.rs`). Traits, type aliases
-  and constants aren't renamed that way: a `mod` file's trait named like this file's is still
+  is renamed within that block or module (`fixtures/own_std_names_nested.rs`). Type aliases and
+  constants aren't renamed that way: a `mod` file's constant named like this file's is still
   "defined multiple times". A renamed import of another file's or a crate's type, trait or
   constant (`use geo::Point as P;`, `pub use area::Error as AreaError;`) is written back under
-  its own name, so such a rename inside a block is an error. A renamed re-export reaches other
-  files through a named `use` (`use geo::AreaError;`), not through `use geo::*`.
+  its own name, so such a rename inside a block is an error.
 - **Macros from other files come through `mod`**: a file sees the `#[macro_export]` macros of the
   files it loads with `mod x;` (and all of them with `#[macro_use]`), not those of files further
   away. A macro's path import is dropped: `pub(crate) use my_macro;` and `use crate::{my_macro,
@@ -111,16 +106,7 @@ The gaps fall into three parts:
 
 ## Not supported yet
 
-Compile errors in code a script could plausibly contain:
-
-- **A whole item of a `Vec<(usize, &mut T)>` collected from `iter_mut()`** over numbers,
-  strings or bools, pushed or passed on inside a new value (`v.push(&mut rs[1])`,
-  `f(vec![&mut rs[1]])`). (Bound, in a `let` of a `Some(..)`, `vec![..]`, array or tuple
-  literal (`let t = (&mut rs[1], 2);`), in your struct's `&'a mut (usize, &'b mut i32)` field,
-  as an argument to your `&mut (usize, &mut i32)` / `Option<&mut (usize, &mut i32)>`
-  parameter, or through `rs.get_mut(i)` / `first_mut()` / `last_mut()`, it works.) Build the
-  Vec in a `let` (`let mut v = vec![&mut rs[1]];`), or pass `&rs[1]` (a copy with the values
-  read, which is all a `&(usize, &mut T)` can see).
+Compile errors in code a script could plausibly contain: none known at the moment.
 
 ## Silent differences in common code
 
@@ -166,14 +152,20 @@ Compile errors in code a script could plausibly contain:
   the function's return type, a field of one of the file's structs or enum variants (`S { a:
   v.try_into()? }`, `T(v.try_into()?)`, `v.try_into().map(|a| S { a })`, `Ok(a) => S { a }`),
   a generic struct's field where the struct's type is written around it (`let g: G<[u8; 4]> =
-  G { g: v.try_into()? }`, a return type `Result<G<[u8; 4]>, E>`), or `u32::from_le_bytes(..)`
-  and the like, through `?`, `.unwrap()`, `.expect(..)`, `.ok()`, `.map_err(..)`, `Some(..)` /
-  `Ok(..)` and `if` / `match` branches, or the local it's bound to and where that goes (`let a =
-  s.try_into()?;` then `u32::from_le_bytes(a)`, `Some(a)` returned, `S { a }`) or assigned to
-  (`a = s.try_into()?`, or `Ok(b) => a = b` in a `match` / `if let` / `while let`, with `let
-  mut a: [u8; 4]`), with the length a literal or a `const` of the file. Elsewhere (a closure's
-  parameter, a generic function's `T`, an item pushed into a `Vec<[u8; 4]>`) array lengths aren't in the
-  types, and the conversion is `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)`
+  G { g: v.try_into()? }`, a return type `Result<G<[u8; 4]>, E>`), `u32::from_le_bytes(..)`
+  and the like, or an item pushed or inserted into a local or parameter written as a collection
+  of arrays (`out.push(..)` with `out: Vec<[u8; 4]>` or `&mut Vec<[u8; 4]>`, a `VecDeque`'s
+  `push_back`, a set's `insert`, a map's value; a struct field written so, `o.out.push(..)` or
+  `self.out.push(..)`), a `.map(|c| c.try_into())` closure's items collected into a written
+  `Vec<[u8; 4]>` / `Vec<Result<[u8; 4], _>>` / `Result<Vec<[u8; 4]>, _>` (a `let`, a turbofish or
+  the function's return type), the `[u8; N]` a `fn f<const N: usize>` returns, through `?`, `.unwrap()`, `.expect(..)`,
+  `.ok()`, `.map_err(..)`, `Some(..)` / `Ok(..)` and `if` / `match` branches, or the local it's
+  bound to and where that goes (`let a = s.try_into()?;` then `u32::from_le_bytes(a)`, `Some(a)`
+  returned, `S { a }`, `Ok(a) => out.push(a)`) or assigned to (`a = s.try_into()?`, or `Ok(b) =>
+  a = b` in a `match` / `if let` / `while let`, with `let mut a: [u8; 4]`), with the length a
+  literal or a `const` of the file. Elsewhere (a closure's parameter used otherwise, a generic
+  function's `T`) array lengths aren't in the types, and the conversion is
+  `Ok` of a copy whatever the length. `<[T; N]>::try_from(v)`
   always checks.
 - **Seeded random numbers are rand 0.8's, except where a `u64` is involved.** `StdRng`
   (ChaCha12) and `SmallRng` (Xoshiro256++) seeded with `seed_from_u64` or `from_seed` give
@@ -197,8 +189,8 @@ Compile errors in code a script could plausibly contain:
 - **The bundled crates are `rand`, `itertools`, `anyhow`, `thiserror`, `bitflags`, `once_cell`,
   `lazy_static`, `either`, `cfg_if`, `hashbrown`, `serde`, `serde_json`, `regex`, `rayon`, `log`
   (with `env_logger` / `simple_logger`), `num` (`num-traits`, `num-integer`), `tokio`,
-  `futures`, `rand_distr`, `chrono`, `clap`, `rustc_hash`, `smallvec`, `indexmap`, `ordered_float`
-  and `petgraph`**; any other crate is an error. Their smaller gaps are under
+  `futures`, `rand_distr`, `chrono`, `clap`, `rustc_hash`, `smallvec`, `indexmap`, `ordered_float`,
+  `petgraph`, `strsim` and `tap`**; any other crate is an error. Their smaller gaps are under
   [Bundled crates' details](#bundled-crates-details).
 
 ## JS globals (the `js` crate)
@@ -304,7 +296,8 @@ There is one JS thread, and scripts share it with the game.
   follow rustc's 64-bit layout rules, including `repr` attributes and niche filling for
   enums whose other variants fit beside the niche; rustc's newer niche placements across
   several large variants may come out a few bytes bigger here, and a type it can't lay out
-  (a type parameter, `HashMap`, a trait object) is an error.
+  (a type parameter, `HashMap`, a trait object) is an error, except that `needs_drop` of one
+  is `true`, which rustc allows of any type (it is a hint).
 - **`{:p}` prints a made-up address** (`0x10000` and up): the same for one object each time,
   but a number or string gets a new one each time it's formatted, and two references to one
   number variable don't print the same address. A pointer into a buffer prints the buffer's
@@ -547,7 +540,6 @@ There is one JS thread, and scripts share it with the game.
   buffer (`κσ.Deque`): `pop_front` / `push_front` are O(1); `q[i]` goes through its index method,
   and the `Vec` methods it shares run on its contents made contiguous (`make_contiguous()` is that
   array).
-- **`VecDeque::insert` past the end appends instead of panicking.**
 - **`VecDeque::as_slices()` is its contents and an empty slice**, where std's split depends on
   where the ring buffer wraps; `capacity()` is its length, as a `Vec`'s is.
 - **`Cow::from(&path)` is `Owned`.** `Path` and `PathBuf` are one type here, so a `Cow<Path>` made
@@ -600,8 +592,6 @@ There is one JS thread, and scripts share it with the game.
   slot anywhere else (`it.next()`) prints the slot object. A generic wrapper's `values_mut()`
   (`fn vm(&mut self) -> ValuesMut<'_, K, V>`) doesn't make slots for a caller whose `V` is a
   number: `*v += 1` through it throws a JS `TypeError`.
-- **`unwrap_or(default)` evaluates `default` lazily** (it lowers to `??`). Rust evaluates it
-  eagerly, so the difference shows only if the default expression has side effects.
 - **A range made by `a..b` is an iterator until something asks for a `Range`** (a `let r =
   a..b`, a `Range<T>` field, parameter or return type, or with your `impl Tr for Range<T>`, a
   call of its method, `&(a..b)` or an array element), so `(0..5).start` isn't there.
@@ -821,12 +811,9 @@ There is one JS thread, and scripts share it with the game.
 - **`self.0.fmt(f)` on a generic value** picks `Display` or `Debug` by the impl it's in when both
   could apply, and a whole-number float in it takes no precision (`{:.2}` of `Wrap(2.0)` prints
   `2`).
-- **A width on a derived `{:?}` pads the whole value.** Rust passes the width to each field
-  (`{:>8?}` of `P { x: 1 }` is `P { x:        1 }`, and of `vec![1]` is `[       1]`); here the
-  result is padded as one string. Hand-written `Debug` / `Display` impls get the width through
-  the Formatter, as in Rust, and so do the numbers and bools their builders are given
-  (`.field("x", &self.0)`); a derived value given to a builder (`Some(1.0)`, `vec![1]`) takes
-  only the precision, and no width.
+- **A width on `{:?}` pads the numbers, `bool`s and `()` inside one by one, as Rust's does,
+  found by their spelling in the formatted text.** So a hand-written `Debug` nested in a derived
+  value has its numbers padded too, where Rust gives that impl the width to use or ignore.
 - **`{:>10}` on a type with a `Display` impl ignores the width**, which matches Rust for impls
   that use `write!` (rather than `f.pad`).
 - **`{:x?}` doesn't reach into structs, enums or generic values**: their `Debug` is compiled
@@ -836,6 +823,11 @@ There is one JS thread, and scripts share it with the game.
   the impl wrote: a serde_json `Value` in `{:#?}` shows `Bool(` / `true,` / `)` for
   `Bool(true)`.
 - **`fmt::Arguments` is a `String`**: `format_args!(..)` formats when it's made.
+- **`{:x}` / `{:b}` / `{:o}` of a negative number through a type parameter** print the two's
+  complement of an `i32` (of an `i64` past `i32`'s range), since the value doesn't carry its
+  type: `{:x}` of `-1i8` passed as a `T: LowerHex` is `ffffffff` (Rust: `ff`). Your own
+  `impl LowerHex` / `UpperHex` / `Octal` / `Binary` / `LowerExp` / `UpperExp`, and numbers of a
+  known type, print as in Rust.
 
 ## Drop
 
@@ -929,6 +921,11 @@ There is one JS thread, and scripts share it with the game.
   Float methods go through `Deref` (`x.sqrt()` is an `f64`, as without `use num_traits::Float`);
   `Sum` / `Product`, `NotNan` with plain floats (`n + 1.0`), comparisons with plain floats
   (`OrderedFloat(1.0) == 1.0`), `NotNan::try_from` and serde aren't there.
+- **`tap`:** `TryConv` (`.try_conv::<T>()`) and the `Borrow` / `AsRef` / `Deref` forms (`tap_borrow`,
+  `tap_ref`, `tap_deref`, `pipe_borrow`, `pipe_as_ref`, `pipe_deref` and their `_mut`s) aren't there;
+  write `T::try_from(x)` and `.tap(|v| ..)` instead.
+- **`strsim`:** the `generic_*` functions take slices of one element type (`&[T]`), not two
+  different `IntoIterator`s (`generic_hamming` takes any two `IntoIterator`s of one type).
 - **`indexmap`:** a number index is a position and a reference a key, by how it's written (the
   types don't keep references), so `map[k]` with `k: &u32` indexes by position here.
 - **`log` writes `[LEVEL] message`** to stderr, without env_logger's timestamp and target, and

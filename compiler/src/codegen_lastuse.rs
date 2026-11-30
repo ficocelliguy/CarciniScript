@@ -62,17 +62,67 @@ impl Codegen<'_> {
 /// The ranges of the path expressions that are a qualifying binding's last use.
 fn last_uses(root: &SyntaxNode, ty: &dyn Fn(&SyntaxNode) -> Option<Ty>) -> HashSet<(usize, usize)> {
     let mut out = HashSet::new();
+    let as_values = fn_values(root);
     for ip in root.descendants().filter_map(ast::IdentPat::cast) {
         if ip.ref_token().is_some() || ip.pat().is_some() {
             continue;
         }
         let Some(name) = ip.name() else { continue };
-        let Some(scope) = scope_of(&ip) else { continue };
+        let Some(scope) = scope_of(&ip).or_else(|| param_scope(&ip, &as_values)) else {
+            continue;
+        };
         if let Some(r) = last_use(&ip, &name, scope, ty) {
             out.insert((r.start().into(), r.end().into()));
         }
     }
     out
+}
+
+/// The names of functions mentioned other than as the callee of a call (`.map(parse)`,
+/// `let f = S::new;`): such a function may be called by the runtime with values it didn't copy.
+fn fn_values(root: &SyntaxNode) -> HashSet<String> {
+    root.descendants()
+        .filter_map(ast::PathExpr::cast)
+        .filter(|p| {
+            !p.syntax()
+                .parent()
+                .and_then(ast::CallExpr::cast)
+                .and_then(|c| c.expr())
+                .is_some_and(|e| e.syntax() == p.syntax())
+        })
+        .filter_map(|p| p.path()?.segment()?.name_ref().map(|n| n.text().to_string()))
+        .collect()
+}
+
+/// Where a parameter is visible (its function's body), when its value is its own: the caller
+/// copies a `Copy` value it passes from a place, so only a function the runtime may call with
+/// a shared value (one passed as a value, a trait impl's method, a closure) is left out. Its
+/// last use then moves it, as a by-value parameter's does in Rust: a `&mut c` given as a
+/// generic `R` stays that `&mut` (`BufReader::new(&mut cursor)`).
+fn param_scope(
+    ip: &ast::IdentPat,
+    as_values: &HashSet<String>,
+) -> Option<(TextRange, SyntaxNode)> {
+    let param = ip.syntax().parent().and_then(ast::Param::cast)?;
+    let f = param.syntax().ancestors().find_map(ast::Fn::cast)?;
+    if f.param_list()?.syntax() != &param.syntax().parent()? {
+        return None;
+    }
+    if as_values.contains(&f.name()?.text().to_string()) {
+        return None;
+    }
+    // (A free function, or an inherent impl's.)
+    if let Some(n) = f.syntax().parent().and_then(|p| p.parent()) {
+        if let Some(imp) = ast::Impl::cast(n.clone()) {
+            if imp.trait_().is_some() {
+                return None;
+            }
+        } else if ast::Trait::can_cast(n.kind()) {
+            return None;
+        }
+    }
+    let body = f.body()?;
+    Some((body.syntax().text_range(), param.syntax().clone()))
 }
 
 /// Where a `let` binding is visible, from the end of its `let` to the end of the block, when its

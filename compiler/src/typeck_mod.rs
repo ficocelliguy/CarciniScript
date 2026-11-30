@@ -454,6 +454,13 @@ fn normal_exports_of(
                     out.aliases.insert(n.text().to_string(), c.zonk(&lowered));
                 }
             }
+            // `pub type Grid<T> = Vec<Vec<T>>;`: the loading file copies it in (see
+            // `alias::expand_module_aliases`); the name is exported for its `use`.
+            ast::Item::TypeAlias(t) if public(t.visibility()) => {
+                if let Some(n) = t.name() {
+                    out.aliases.insert(n.text().to_string(), Ty::Unknown);
+                }
+            }
             ast::Item::Trait(t) if public(t.visibility()) => {
                 if let Some(n) = t.name()
                     && let Some(def) = c.adts.traits.get(n.text().to_string().as_str())

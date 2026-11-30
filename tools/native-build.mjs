@@ -33,6 +33,8 @@ const VERSIONS = {
   rustc_hash: "2",
   smallvec: "1",
   indexmap: "2",
+  strsim: "0.11",
+  tap: "1",
 };
 const CRATES = Object.keys(VERSIONS).concat(["lazy_static", "hashbrown"]).join("|");
 const uses = (src, c) => new RegExp(`\\b${c}(::|!)|\\b(use|extern crate) ${c}\\b`).test(src);

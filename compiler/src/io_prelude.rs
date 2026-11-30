@@ -607,8 +607,8 @@ pub trait IoRead {
         }
         out.into_iter()
     }
-    // (No `by_ref`: a `&mut` reader given to a by-value `R` is copied, so `r.by_ref().take(n)`
-    // wouldn't move `r` on. See PLAN "Known bugs".)
+    // (No `by_ref`: `take` / `chain` copy the generic `self` they read, so `r.by_ref().take(n)`
+    // wouldn't move `r` on.)
     fn take(self, limit: u64) -> IoTake<Self>
     where
         Self: Sized,

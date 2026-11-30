@@ -72,7 +72,7 @@ pub fn local_type_names(file: &ast::SourceFile) -> HashSet<String> {
         .collect()
 }
 
-/// A module file's public top-level structs and enums.
+/// A module file's public top-level structs, enums and traits.
 pub fn pub_adt_names(text: &str) -> Vec<String> {
     let file = crate::macros::parse_tree(text);
     file.items()
@@ -80,6 +80,7 @@ pub fn pub_adt_names(text: &str) -> Vec<String> {
         .filter_map(|i| match i {
             ast::Item::Struct(s) if s.visibility().is_some() => s.name(),
             ast::Item::Enum(e) if e.visibility().is_some() => e.name(),
+            ast::Item::Trait(t) if t.visibility().is_some() => t.name(),
             _ => None,
         })
         .map(|n| n.text().to_string())
@@ -225,7 +226,7 @@ pub fn expand(
 }
 
 /// `bytes` / `crate::bytes` / `self::bytes`: the module it names.
-fn module_of_path(p: &ast::Path) -> Option<String> {
+pub(crate) fn module_of_path(p: &ast::Path) -> Option<String> {
     let mut segs: Vec<String> = Vec::new();
     let mut cur = Some(p.clone());
     while let Some(c) = cur {
@@ -259,7 +260,7 @@ pub fn rename_in_module(text: &str, module: &str, names: &[String]) -> String {
             // `pub struct Shlex` / `pub enum Shlex`
             SyntaxKind::NAME => parent
                 .parent()
-                .is_some_and(|p| matches!(p.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM)),
+                .is_some_and(|p| matches!(p.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::TRAIT)),
             // In macro arguments: not after `.` (a field) or another path segment.
             SyntaxKind::TOKEN_TREE => match prev_tokens(&tok, 2).as_slice() {
                 [p, ..] if p.0 == SyntaxKind::DOT => false,

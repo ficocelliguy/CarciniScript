@@ -7,7 +7,7 @@ use ra_ap_syntax::{
 };
 
 use super::adt_gen::prop;
-use super::{Codegen, Frag, format_value, js_string};
+use super::{Codegen, Frag, format_value, js_string, radix_bits};
 use crate::macros;
 use crate::ty::{IntKind, Ty};
 
@@ -483,6 +483,23 @@ impl Codegen<'_> {
                 };
                 let f = self.gap_arg(a1);
                 self.fmt_delegate(x, &xt, f, debug)
+            }
+            [.., "fmt", tr, "fmt"] | [tr, "fmt"] if crate::adt::is_num_fmt_trait(tr) => {
+                let (x, xt) = match a0 {
+                    Some(a) => self.emit_expr(a, None),
+                    None => (Frag::text("undefined"), Ty::Unknown),
+                };
+                let f = self.gap_arg(a1);
+                let bits = match xt.view() {
+                    t @ Ty::Int(_) => radix_bits(&t).to_string(),
+                    _ => "null".into(),
+                };
+                let mut g = Frag::text("κσ.$fmtTrInto(");
+                g.append(f)
+                    .push(", ")
+                    .append(x)
+                    .push(format!(", {}, {bits})", js_string(tr)));
+                g
             }
             [.., "Ref" | "RefMut", "map"] => {
                 let (x, f) = (self.gap_arg(a0), self.gap_arg(a1));

@@ -163,8 +163,8 @@ These crates are built in and need no `Cargo.toml` (`extern crate x;` also works
 `chrono`, `chrono-tz`, `tokio` and `futures` (run on the JavaScript event loop), `rayon` (runs
 on one thread), `clap`, `log` / `env_logger` / `simple_logger`, `num` / `num-traits` /
 `num-integer`, `petgraph`, `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`,
-`indexmap`, `ordered-float`, `hashbrown`, `rustc_hash`, `smallvec` and `react` (`jsx!` and
-hooks).
+`indexmap`, `ordered-float`, `strsim`, `tap`, `hashbrown`, `rustc_hash`, `smallvec` and `react`
+(`jsx!` and hooks).
 
 For JavaScript interop there are also `js` (below) and `serde_wasm_bindgen`, and proc-macro
 crates get built-in stand-ins for `proc_macro2`, `quote` and `syn` (see [Proc macros](#proc-macros)).

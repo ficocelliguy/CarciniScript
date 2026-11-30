@@ -14,6 +14,12 @@ use crate::ty::Ty;
 
 /// The trait bounds a type parameter may have.
 pub(super) const KNOWN_BOUNDS: &[&str] = &[
+    "LowerHex",
+    "UpperHex",
+    "Octal",
+    "Binary",
+    "LowerExp",
+    "UpperExp",
     "Copy",
     "Clone",
     "Debug",
