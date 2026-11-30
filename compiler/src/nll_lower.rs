@@ -2786,7 +2786,7 @@ impl<'e, 'a> Lower<'e, 'a> {
                         vec![(0, r(e.clone(), false, self)), (1, r(e, false, self))]
                     }
                     ("reduce", 0) => vec![(0, e.clone()), (1, e)],
-                    ("fold" | "try_fold", 1) => {
+                    ("fold" | "try_fold" | "try_rfold", 1) => {
                         let init = prev.first().map(|p| p.rty.clone()).unwrap_or(RTy::opaque());
                         vec![(0, init), (1, e)]
                     }

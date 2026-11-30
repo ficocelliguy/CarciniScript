@@ -917,7 +917,7 @@ impl Codegen<'_> {
                 "is_sorted" => "isSorted",
                 "is_sorted_by_key" => "isSortedByKey",
                 "is_sorted_by" => "isSortedBy",
-                "remainder" => "remainder",
+                "remainder" | "into_remainder" => "remainder",
                 _ => "",
             }
         };
@@ -992,16 +992,16 @@ impl Codegen<'_> {
                     vec![Frag::text("(y) => κσ.$eq(y, ").append(x).push(")").clone()],
                 )
             }
-            "try_fold" | "try_for_each" => {
-                let (init, f) = if method == "try_fold" {
+            "try_fold" | "try_rfold" | "try_for_each" => {
+                let (init, f) = if method != "try_for_each" {
                     (self.fn_arg(a0), self.fn_arg(a1))
                 } else {
                     (Frag::text("undefined"), self.fn_arg(a0))
                 };
                 let option = matches!(result_ty, Ty::Option(_));
-                let fold = method == "try_fold";
+                let fold = method != "try_for_each";
                 call(
-                    "tryFold",
+                    if method == "try_rfold" { "tryRfold" } else { "tryFold" },
                     vec![init, f, Frag::text(format!("{option}, {fold}"))],
                 )
             }

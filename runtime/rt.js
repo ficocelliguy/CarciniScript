@@ -1637,6 +1637,9 @@
       }
       return option ? acc : new Res(0, acc);
     }
+    $tryRfold(acc, f, option, fold) {
+      return this.$rev().$tryFold(acc, f, option, fold);
+    }
     // Lexicographic comparison with another iterable (`eqOnly`: just equality, so floats and
     // unordered items compare too).
     $cmpWith(other, eqOnly) {
@@ -3240,7 +3243,10 @@
           out.push(rt.$sliceMut(v, lo, Math.min(v.length, lo + n), false, location));
         }
       }
-      return new Iter(out[Symbol.iterator]());
+      const it = out[Symbol.iterator]();
+      // (`chunks_exact_mut(n).into_remainder()`: a view of what's past the last whole chunk.)
+      if (exact) it.remainder = () => rt.$sliceMut(v, v.length - (v.length % n), v.length, false, location);
+      return new Iter(it);
     },
     $copyWithin(v, lo, hi, inclusive, dest, location) {
       v = arr(v);
@@ -3340,6 +3346,15 @@
       if (typeof v === "string") return /^[\0-\x7f]*$/.test(v);
       for (let i = 0; i < v.length; i++) if (v[i] > 127) return false;
       return true;
+    },
+    // `bytes.to_ascii_uppercase()` (a new Vec) / `bytes.make_ascii_uppercase()` (in place).
+    $bytesAsciiCase(v, upper, inPlace) {
+      const out = inPlace ? v : new Array(v.length);
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i];
+        out[i] = upper ? (x >= 97 && x <= 122 ? x - 32 : x) : x >= 65 && x <= 90 ? x + 32 : x;
+      }
+      return inPlace ? undefined : out;
     },
     $bytesEqIgnoreCase(a, b) {
       if (a.length !== b.length) return false;
@@ -4461,6 +4476,10 @@
       else if (typeof h.$write === "function") h.$write(v);
       else ownMethod(h, "write")(rt.$hashBytes(v));
     },
+    // `Hash::hash_slice(&v, &mut h)`: each item in turn, with no length before them.
+    $hashSlice(v, h) {
+      for (const x of v) rt.$hashInto(x, h);
+    },
     // `b.hash_one(x)`: the hasher `b` builds (std's `Hasher` for a `RandomState`, or your own),
     // fed `x`, finished.
     $hashOne(b, x) {
@@ -4551,6 +4570,14 @@
     },
     $iterOnce(x) {
       return new Iter(new ArrayIt([x], 0, 1));
+    },
+    // `core::ascii::escape_default(b)`: the escape's bytes (`\t \r \n \' \" \\`, printable ASCII
+    // as it is, anything else `\xNN` in lowercase hex).
+    $asciiEscape(b) {
+      const named = { 9: "\\t", 10: "\\n", 13: "\\r", 34: '\\"', 39: "\\'", 92: "\\\\" };
+      const s = named[b] ?? (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : "\\x" + b.toString(16).padStart(2, "0"));
+      const out = Array.from(s, (c) => c.charCodeAt(0));
+      return new Iter(new ArrayIt(out, 0, out.length));
     },
     $iterEmpty() {
       return new Iter(new ArrayIt([], 0, 0));

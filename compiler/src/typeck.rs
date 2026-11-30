@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 #[path = "typeck_adt.rs"]
 mod adt_check;
+pub use adt_check::range_record;
 #[path = "typeck_arrays.rs"]
 mod arrays;
 pub(crate) use arrays::{Decl, TryLen, array_dims_in_file, array_type_dims, array_type_len, decl_at};
@@ -301,6 +302,9 @@ pub struct Types {
     pub param_froms: HashMap<(usize, usize), String>,
     /// `S::default()` for a map's hasher parameter: `undefined` (see `param_static_call`).
     pub hasher_defaults: std::collections::HashSet<(usize, usize)>,
+    /// `mem::take(&mut r)` / `Default::default()` of a range: the range type, for its `0..0`
+    /// (codegen sees ranges as iterators).
+    pub range_defaults: HashMap<(usize, usize), Ty>,
     /// `<T as Tr>::make()` / `Tr::make()` where a `T` is expected, for a type parameter `T`: `T`,
     /// by the call's range (emitted as `T::make()`).
     pub param_paths: HashMap<(usize, usize), String>,
@@ -565,6 +569,7 @@ impl<'a> Checker<'a> {
             stored_uses: Default::default(),
             param_froms: HashMap::new(),
             hasher_defaults: Default::default(),
+            range_defaults: Default::default(),
             param_paths: HashMap::new(),
             unbound_targs: Default::default(),
             generic_calls: Vec::new(),
@@ -953,6 +958,8 @@ pub fn check(
     let js_calls = std::mem::take(&mut c.js_calls);
     let param_froms = std::mem::take(&mut c.param_froms);
     let hasher_defaults = std::mem::take(&mut c.hasher_defaults);
+    let range_defaults: HashMap<(usize, usize), Ty> =
+        std::mem::take(&mut c.range_defaults).into_iter().map(|(k, t)| (k, c.zonk(&t))).collect();
     let param_paths = std::mem::take(&mut c.param_paths);
     let mut crate_calls = std::mem::take(&mut c.crate_calls);
     for cc in crate_calls.values_mut() {
@@ -1030,6 +1037,7 @@ pub fn check(
             js_calls,
             param_froms,
             hasher_defaults,
+            range_defaults,
             param_paths,
             stored,
             crate_calls,
@@ -1328,6 +1336,7 @@ struct Checker<'a> {
     /// `T::from(x)` calls: `X`'s name by range.
     param_froms: HashMap<(usize, usize), String>,
     hasher_defaults: std::collections::HashSet<(usize, usize)>,
+    range_defaults: HashMap<(usize, usize), Ty>,
     /// `<T as Tr>::make()` calls: `T` by range.
     param_paths: HashMap<(usize, usize), String>,
     /// Struct literals of structs with const parameters: (range, struct, type arguments).
@@ -4110,9 +4119,51 @@ impl<'a> Checker<'a> {
             }
             ast::Expr::RefExpr(r) => r.mut_token().is_some(),
             ast::Expr::IfExpr(i) => {
-                i.then_branch().is_some_and(|b| self.block_tail_mut_ref(&b))
+                // (`if let Some(t) = o.as_mut() { t } else { .. }`: matched through a `&mut`, the
+                // pattern's own binding is one too; its scope is gone by now. Only for an object,
+                // which the binding shares: a number's would be a copy, not a slot.)
+                let object = self.raw.get(&self.range(i.syntax())).is_some_and(|t| {
+                    matches!(
+                        self.zonk(t),
+                        Ty::Adt(..) | Ty::Vec(_) | Ty::Map(..) | Ty::Set(_) | Ty::Coll(..)
+                    )
+                });
+                let let_binding = || {
+                    if !object {
+                        return false;
+                    }
+                    let Some(ast::Expr::LetExpr(l)) = i.condition() else {
+                        return false;
+                    };
+                    let Some(ast::Expr::PathExpr(p)) = i
+                        .then_branch()
+                        .and_then(|b| b.stmt_list())
+                        .and_then(|s| s.tail_expr())
+                        .map(|t| strip_parens(&t))
+                    else {
+                        return false;
+                    };
+                    let Some(n) = p.path().and_then(|p| p.as_single_name_ref()) else {
+                        return false;
+                    };
+                    l.expr().is_some_and(|s| self.mut_ref_expr(&s))
+                        && l.pat().is_some_and(|pat| {
+                            pat.syntax()
+                                .descendants()
+                                .filter_map(ast::IdentPat::cast)
+                                .any(|ip| ip.name().is_some_and(|m| m.text() == n.text()))
+                        })
+                };
+                (i.then_branch().is_some_and(|b| self.block_tail_mut_ref(&b)) || let_binding())
                     && match i.else_branch() {
-                        Some(ast::ElseBranch::Block(b)) => self.block_tail_mut_ref(&b),
+                        // (`else { return }`: no value, as a diverging `match` arm.)
+                        Some(ast::ElseBranch::Block(b)) => {
+                            self.block_tail_mut_ref(&b)
+                                || self
+                                    .raw
+                                    .get(&self.range(b.syntax()))
+                                    .is_some_and(|t| matches!(self.zonk(t), Ty::Never))
+                        }
                         Some(ast::ElseBranch::IfExpr(e)) => {
                             self.mut_ref_expr(&ast::Expr::IfExpr(e))
                         }
@@ -4182,6 +4233,20 @@ impl<'a> Checker<'a> {
                 f.syntax().text().to_string().ends_with("from_raw_parts_mut")
             }) => true,
             ast::Expr::RefExpr(r) => r.mut_token().is_some(),
+            // `o.insert(x)` / `o.get_or_insert_with(f)` of an `Option`: a `&mut` to its value.
+            ast::Expr::MethodCallExpr(m)
+                if m.name_ref().is_some_and(|n| {
+                    matches!(
+                        n.text(),
+                        "insert" | "get_or_insert" | "get_or_insert_with" | "get_or_insert_default"
+                    )
+                }) && m
+                    .receiver()
+                    .and_then(|r| self.raw.get(&self.range(r.syntax())))
+                    .is_some_and(|t| matches!(self.zonk(t), Ty::Option(_))) =>
+            {
+                true
+            }
             ast::Expr::MethodCallExpr(m) => {
                 m.name_ref().is_some_and(|n| {
                     matches!(
@@ -4203,6 +4268,8 @@ impl<'a> Checker<'a> {
                             | "split_first_mut"
                             | "split_last_mut"
                             | "as_mut_slice"
+                            | "into_remainder"
+                            | "into_slice"
                     )
                 }) || mut_element(&ast::Expr::MethodCallExpr(m.clone()), &|e| {
                     self.typed_mut_iter(e)
@@ -6147,6 +6214,11 @@ impl<'a> Checker<'a> {
                                 true
                             }
                             Ty::Extern(n) => self.iface_has_default(&n),
+                            other @ Ty::Range(..) => {
+                                let r = self.range(c.syntax());
+                                self.range_defaults.insert(r, other.clone());
+                                other.has_default()
+                            }
                             other => other.has_default(),
                         };
                         if !ok {
@@ -6798,6 +6870,12 @@ impl<'a> Checker<'a> {
         }
         if let [.., "Ordering", "Less" | "Equal" | "Greater"] = segs.as_slice() {
             return Ty::Ordering;
+        }
+        // `std::time::UNIX_EPOCH` written out: the time prelude's constant.
+        if let ["std" | "core", "time", "UNIX_EPOCH"] = segs.as_slice()
+            && let Some(t) = self.consts.get("UNIX_EPOCH").cloned()
+        {
+            return t;
         }
         if let Some((_, ty)) = std_const(std_tail(&segs))
             .or_else(|| crate::ty::std_alias_const(&self.std_fns, &segs))
@@ -8133,7 +8211,20 @@ impl<'a> Checker<'a> {
             // `Range::from(1..3)` / `RangeInclusive::from(a..=b)`: std's `impl<T> From<T> for T`,
             // the range itself.
             [kind, "from"] if args.len() == 1 && crate::ty::RangeKind::from_name(kind).is_some() => {
-                let t = self.infer(&args[0], expected);
+                // (Or your `impl From<Span> for Range<usize>`, for a value that isn't a range.)
+                let user = self.adts.from_impls.contains_key(*kind);
+                let t = self.infer(&args[0], if user { None } else { expected });
+                if user
+                    && !matches!(self.shallow(&t), Ty::Range(..))
+                    && let Some((key, ret)) = self.pick_from_inst(kind, &t)
+                {
+                    let adt = kind.to_string();
+                    // (A generic impl's result comes with it; otherwise the `from` it declares.)
+                    let ret = ret.or_else(|| self.adts.method(kind, &key).map(|s| s.ret.clone()));
+                    self.record_conv(c.syntax(), crate::adt::Conv::From { adt, key });
+                    let k = crate::ty::RangeKind::from_name(kind).unwrap();
+                    return ret.unwrap_or_else(|| Ty::Range(Box::new(self.fresh(VarKind::General)), k));
+                }
                 if !matches!(self.shallow(&t), Ty::Range(_, k) if Some(k) == crate::ty::RangeKind::from_name(kind))
                 {
                     let msg = format!(
@@ -9116,6 +9207,11 @@ impl<'a> Checker<'a> {
                     self.note_dict(&p, &node);
                     true
                 }
+                other @ Ty::Range(..) => {
+                    let r = self.range(&node);
+                    self.range_defaults.insert(r, other.clone());
+                    other.has_default()
+                }
                 other => other.has_default(),
             };
             if !ok {
@@ -9679,7 +9775,10 @@ impl<'a> Checker<'a> {
             loose(self);
             return Ty::Unknown;
         }
-        if method == "clone" || method == "to_owned" {
+        if (method == "clone" || method == "to_owned")
+            // (`impl ToOwned for Name { type Owned = NameBuf; .. }`: its own `to_owned`.)
+            && !matches!(&resolved, Ty::Adt(n, _) if method == "to_owned" && self.adts.method(n, "to_owned").is_some())
+        {
             self.arg_count(m.syntax(), "method", 0, args.len());
             return rt;
         }
@@ -14172,6 +14271,10 @@ impl Checker<'_> {
             name,
             "Iter" | "IntoIter" | "IterMut" | "Bytes" | "Lines" | "Split"
         ) && (qualified || self.std_imported(name)))
+            || (matches!(
+                name,
+                "Cloned" | "Copied" | "Map" | "Filter" | "Inspect" | "TakeWhile" | "SkipWhile"
+            ) && (qualified || self.std_imported(name)))
             || (qualified
                 && matches!(
                     name,
@@ -14210,6 +14313,14 @@ impl Checker<'_> {
         };
         Some(match name {
             "Peekable" | "Fuse" | "Rev" | "Skip" | "Take" | "StepBy" | "Cycle" => inner(&args),
+            // (`Cloned<Iter<'_, T>>`: shared references are erased, so the same items. `Filter<I, P>`
+            // and friends keep `I`'s.)
+            "Cloned" | "Copied" | "Filter" | "Inspect" | "TakeWhile" | "SkipWhile" => inner(&args),
+            // (`Map<I, fn(&T) -> U>`: what the function returns.)
+            "Map" => match args.as_slice() {
+                [_, Ty::Closure { ret, .. }] => iter((**ret).clone(), false),
+                _ => iter(Ty::Unknown, false),
+            },
             // (`Chain<A, B>`: `A`'s items; `Zip<A, B>`: pairs of both.)
             "Chain" => inner(&args),
             "Zip" => match args.as_slice() {

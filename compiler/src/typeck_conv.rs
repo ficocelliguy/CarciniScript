@@ -290,7 +290,7 @@ impl Checker<'_> {
 
     /// `pick_from`, with the impl's result type: `impl<T> From<T> for Wrap<T>` takes any `T`
     /// (its parameters fresh), and makes a `Wrap` of it.
-    fn pick_from_inst(&mut self, adt: &str, src: &Ty) -> Option<(String, Option<Ty>)> {
+    pub(super) fn pick_from_inst(&mut self, adt: &str, src: &Ty) -> Option<(String, Option<Ty>)> {
         let mut impls: Vec<FromImpl> = self.adts.from_impls.get(adt).cloned().unwrap_or_default();
         let mut rets: std::collections::HashMap<String, Ty> = std::collections::HashMap::new();
         for i in &mut impls {
@@ -1200,6 +1200,8 @@ impl Checker<'_> {
                     | ast::Expr::RefExpr(_)
                     | ast::Expr::IndexExpr(_)
                     | ast::Expr::MacroExpr(_)
+                    // (`x as u64`: the cast's type, as a suffixed literal's.)
+                    | ast::Expr::CastExpr(_)
             )
         {
             return self.check(a, p);

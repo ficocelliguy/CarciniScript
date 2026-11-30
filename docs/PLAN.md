@@ -312,45 +312,23 @@ FFI account for 80% of the files that still fail.
 
 ### Fixable gaps, by files affected
 
-- [ ] **Std iterator types written in signatures and fields.** `Cloned<Iter<'_, usize>>`,
-  `Copied<..>`, `Map<Iter<'_, T>, fn(&T) -> U>`, `slice::Iter<'a, T>` as a return type or a
-  struct field: "the standard library type `..` is not supported". 16 files (Map 7, Cloned 5,
-  Copied 2, Iter 2) in clap_builder, winnow, petgraph, litemap, fixedbitset, bitvec. 1 flip.
-  Probe `s5_std_type_names.rs`. The values already work (all iterators are one `Iter`), so the
-  likely fix is to accept the names as aliases of that type. Importance: medium (a script
-  returning `iter::Map<..>` hits it).
-- [ ] **Std functions called by path.** `TryFrom::try_from(x)` and `TryFrom::try_from` as a value
-  (5 files, http; 2 flips), `core::ascii::escape_default` (4 files: aho-corasick, jiff,
-  regex-automata, regex-syntax; 2 flips), `std::iter::zip` (3), `Hash::hash(&x, &mut h)` /
-  `Hash::hash_slice` (4), `core::slice::from_mut` (2; 2 flips), `std::time::UNIX_EPOCH` written as
-  a full path (2; it works when imported). About 20 files and 6 flips together. Probes
-  `s3_misc_fns.rs`, `s11_prelude_io.rs`. Importance: medium.
-- [ ] **`impl ToOwned for MyType`.** 12 files in 9 crates (ascii, bitvec, icu_provider, rowan, ..),
-  2 flips. Usually paired with `Borrow` for a `Cow<'_, MyStr>`. Probe `s2b_toowned_sized.rs`.
-  Importance: low.
-- [ ] **Slice iterator leftovers.** `ChunksExactMut::into_remainder()` (6 files: fastrand,
-  getrandom; 2 flips), `IterMut::into_slice()` (2), `.try_rfold(..)` (2). Probes
-  `s4_iter_methods.rs`, `s4b_into_remainder.rs`. Importance: low.
-- [ ] **`Range` as a type to build and convert into.** `Range { start, end }` as a struct literal
-  ("cannot find struct .. `Range`"), and `Range::from(span)` through your own `impl From<Span> for
-  Range<usize>` ("mismatched types"; `span.into()` works). aho-corasick and regex-automata
-  `util/search.rs`, 2 flips. `mem::take(&mut range)` also fails ("`Range<usize>: Default` is not
-  satisfied"; bitvec). Probes `g3_range_from.rs`, `g3b.rs`, `s7_misc_types.rs`. Importance: low.
+- [ ] **Slice leftovers.** `IterMut::into_slice()` (2 files; probe `s4_iter_methods.rs`), which
+  over numbers would need a view of the slots `iter_mut()` hands out. `slice::from_mut(&mut x)` of
+  a number, string or bool is a compile error for the same reason (a write through the slice
+  wouldn't reach `x`); of a struct or collection it works. Importance: low.
 - [ ] **Const arguments and associated types in a few positions.** A const fn method call as a
   const argument (`Buf<{ C.enc() }>`, time's `Config::DEFAULT.encode()`; LANG "const generics", 7
   files, 3 flips), an associated type that is an array of `Self` (`type W = [Self; Self::ROUNDS]`,
   ring; "cannot find type `Self`"), and the qualified type `<RandomState as BuildHasher>::Hasher`
   (hashbrown 0.16/0.17 `hasher.rs`, 3 files, all flips). Probes `s10_const_arg.rs`,
   `g5_assoc_array.rs`, `s7_misc_types.rs`. Importance: low.
-- [ ] **`<[u8]>::to_ascii_uppercase()` / `to_ascii_lowercase()`** (returns a `Vec<u8>`): "no method
-  named `to_ascii_uppercase` found for struct `Vec<u8>`". Found while probing (`s1`, `s11`). The
-  corpus files that call it fail on something else first. Importance: low.
 - [ ] **Cross-file buckets (same-file probes pass).** These need a type or impl from another
   module. "type annotations needed" (`.into()` / `Into::into` / `Default::default()` needing an
   expected type): 66 files, 29 solo (+17 for "type annotations needed for _"). "unsupported
   construct" (mostly `.0` / `.1` on a value of unknown type): 81 files, 25 solo. Generic
-  "mismatched types": 113 files, 36 solo. Of the 36 solo files, the same-file shapes are the
-  `Range` item above and the `as u64` bug in "Known bugs" (foldhash, 2 files). The rest are other
+  "mismatched types": 113 files, 36 solo. Of the 36 solo files, the same-file shapes were
+  `Range` built and converted into (aho-corasick, regex-automata) and an `as u64` argument to a
+  `T: Into<u128>` method (foldhash, 2 files), both fixed since. The rest are other
   files' types or `cfg(feature)` artifacts: serde's `type ErrorImpl` is `()` with the features
   off, so `&self.err` as `&str` is a mismatch under rustc's cfg too. "the trait bound .. is not
   satisfied" (43 files) and "references into containers" (10, heck's `transform` closures whose
@@ -456,30 +434,54 @@ the entry once nothing is left in it. Not planned: `gen::<u64>()` / `next_u64()`
 Found in passing and not fixed yet (checked against the current tree, 2026-11-29). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
-- [ ] **"cannot borrow `h` as mutable" on a `&mut` bound from an `if let .. else` whose branches
-  are `&mut`s.** False positive: rustc accepts it, which breaks the zero-borrow-errors corpus
-  oracle (cc `parallel/job_token.rs`). The tuple form was fixed. The single-value form still fails:
+- [ ] **"cannot borrow `h` as mutable" on a number bound from an `if let .. else` whose branches
+  are `&mut`s.** False positive: rustc accepts it. The same shape over a struct or collection
+  compiles (`if let Some(t) = o.as_mut() { t } else { o.insert(H { .. }) }`, cc
+  `parallel/job_token.rs`). For a number the binding would need to be the `Option`'s slot, so
+  until that is followed it stays an error rather than a silent copy:
+  ```rust
+  fn main() {
+      let mut o: Option<u32> = None;
+      let h = if let Some(t) = o.as_mut() { t } else { o.insert(4) };
+      *h += 1;
+      println!("{:?}", o);
+  }
+  ```
+- [ ] **A `char` range kept as a value prints as an iterator, and `contains` is wrong.** Silent.
+  Integer ranges are values (`let r = 0..n;` prints `0..5`); char ranges are always the runtime's
+  iterator (`κσ.$range` with `isChar`), so rustc prints `'a'..'d' / 'a'..='c' true`, and the JS
+  prints `Iter(['a', 'b', 'c'])` twice and `false`:
+  ```rust
+  fn main() { let r = 'a'..'d'; println!("{:?}", r); let s = 'a'..='c'; println!("{:?} {}", s, s.contains(&'b')); }
+  ```
+- [ ] **A generic `impl<R: BufRead> BufRead for Cr<R>` over a `&[u8]` panics in `read_line`.**
+  It compiles; at run time `c.read_line(&mut s)` throws `x[name] is not a function` (rustc
+  prints `"ab\n" 3`). From the 2026-11-29 probe `s11_prelude_io.rs`:
+  ```rust
+  use std::io;
+  use std::io::prelude::*;
+  pub struct Cr<R> { inner: R, n: usize }
+  impl<R: Read> Read for Cr<R> { fn read(&mut self, into: &mut [u8]) -> io::Result<usize> { let a = self.inner.read(into)?; self.n += a; Ok(a) } }
+  impl<R: BufRead> BufRead for Cr<R> {
+      fn fill_buf(&mut self) -> io::Result<&[u8]> { self.inner.fill_buf() }
+      fn consume(&mut self, amt: usize) { self.n += amt; self.inner.consume(amt) }
+  }
+  fn main() { let mut c = Cr { inner: &b"ab\ncd"[..], n: 0 }; let mut s = String::new(); c.read_line(&mut s).unwrap(); println!("{:?} {}", s, c.n); }
+  ```
+
+- [ ] **`f(&mut None)` into a `&mut Option<H>` parameter passes no cell.** It compiles; at run
+  time the parameter's read (`s[0]`) throws `Cannot read properties of null (reading '0')`
+  (rustc prints `2 0`). A local works (`let mut z = None; f(&mut z)`):
   ```rust
   struct H { n: u32 }
   impl H { fn bump(&mut self) { self.n += 1; } }
-  struct S { h: Option<H> }
-  impl S { fn go(&mut self) -> u32 {
-      let h = if let Some(t) = self.h.as_mut() { t } else { self.h.insert(H { n: 0 }) };
-      h.bump(); h.bump(); h.n } }
-  fn main() { let mut s = S { h: None }; println!("{}", s.go()); }
+  fn first_bump(s: &mut Option<H>) -> u32 {
+      let g = match s.as_mut() { Some(t) => t, None => return 0 };
+      g.bump();
+      g.n
+  }
+  fn main() { let mut o = Some(H { n: 1 }); println!("{} {}", first_bump(&mut o), first_bump(&mut None)); }
   ```
-- [ ] **`self.write_num(i as u64)` into `fn write_num<T: Into<u128>>(&mut self, x: T)`, with `i:
-  usize`, is "mismatched types".** `write_num(5u64)` compiles. It looks like the cast's type
-  doesn't reach the generic argument when the operand is a `usize` variable. foldhash 0.1.5 and 0.2.0
-  `fast.rs` (2 corpus files, both flips):
-  ```rust
-  struct H { s: u128 }
-  impl H { fn write_num<T: Into<u128>>(&mut self, x: T) { self.s = self.s.wrapping_add(x.into()); }
-    fn wu(&mut self, i: usize) { self.write_num(i as u64); } }
-  fn main() { let mut h = H { s: 0 }; h.wu(5); println!("{}", h.s); }
-  ```
-
-None at the moment.
 
 ## Risks
 

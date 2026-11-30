@@ -2496,6 +2496,20 @@ impl Codegen<'_> {
             if let Some(r) = self.emit_iface_record(r, &segs) {
                 return r;
             }
+            // `Range { start: 1, end: 3 }`: `1..3`, as a value.
+            if let Some((kind, lo, hi)) = crate::typeck::range_record(&segs, r) {
+                let ty = self.ty_of(r.syntax()).unwrap_or(Ty::Unknown);
+                let lo = lo.map(|e| self.emit_expr(&e, None));
+                let hi = hi.map(|e| self.emit_expr(&e, None));
+                let is_char = matches!(lo.as_ref().or(hi.as_ref()).map(|(_, t)| t), Some(Ty::Char));
+                let inclusive = kind == crate::ty::RangeKind::ToInclusive;
+                let mut f = Frag::mapped(self.off(r.syntax()), "κσ.$range(");
+                f.append(lo.map(|x| x.0).unwrap_or_else(|| Frag::text("null")))
+                    .push(", ")
+                    .append(hi.map(|x| x.0).unwrap_or_else(|| Frag::text("null")))
+                    .push(format!(", {inclusive}, {is_char})"));
+                return (f, ty);
+            }
             self.error(r.syntax(), "cannot find this struct or variant");
             return (Frag::text("undefined"), Ty::Unknown);
         };

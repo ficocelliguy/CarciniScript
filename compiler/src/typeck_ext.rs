@@ -984,7 +984,7 @@ impl Checker<'_> {
             "filter" | "find" | "position" | "any" | "all" | "map" | "filter_map" | "inspect"
             | "skip_while" | "take_while" | "max_by_key" | "min_by_key" | "for_each"
             | "try_for_each" | "find_map" | "partition" => &[0],
-            "fold" | "try_fold" => &[1],
+            "fold" | "try_fold" | "try_rfold" => &[1],
             "max_by" | "min_by" => &[0, 1],
             _ => &[],
         };
@@ -1198,8 +1198,8 @@ impl Checker<'_> {
             }
             // `try_fold(init, |acc, x| ..)` / `try_for_each(|x| ..)`: the closure returns a
             // `Result` or `Option`; the first `Err` / `None` ends it.
-            "try_fold" | "try_for_each" => {
-                let fold = method == "try_fold";
+            "try_fold" | "try_rfold" | "try_for_each" => {
+                let fold = method != "try_for_each";
                 count(self, if fold { 2 } else { 1 });
                 let (acc, params, f) = if fold {
                     let acc = args
@@ -1285,7 +1285,7 @@ impl Checker<'_> {
                 USIZE
             }
             // `v.chunks_exact(n).remainder()`: the leftover elements.
-            "remainder" if matches!(self.shallow(&e), Ty::Vec(_)) => {
+            "remainder" | "into_remainder" if matches!(self.shallow(&e), Ty::Vec(_)) => {
                 count(self, 0);
                 e
             }

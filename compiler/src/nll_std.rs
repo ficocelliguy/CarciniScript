@@ -13,7 +13,7 @@ pub fn recv_mode(base: &RTy, name: &str) -> Recv {
     match base {
         RTy::Iter { .. } => match name {
             "next" | "next_back" | "nth" | "nth_back" | "peek" | "peek_mut" | "by_ref" | "any"
-            | "all" | "find" | "find_map" | "position" | "rposition" | "try_fold"
+            | "all" | "find" | "find_map" | "position" | "rposition" | "try_fold" | "try_rfold"
             | "try_for_each" | "advance_by" | "next_if" | "next_if_eq" | "size_hint" | "len"
             | "is_empty" | "key" => {
                 if matches!(name, "size_hint" | "len" | "is_empty" | "key") {
@@ -398,7 +398,7 @@ pub fn result(
                 | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp" | "for_each"
                 | "is_sorted" | "len" | "size_hint" | "is_empty" | "try_for_each"
                 | "advance_by" => RTy::opaque(),
-                "fold" | "try_fold" => {
+                "fold" | "try_fold" | "try_rfold" => {
                     let init = args.first().cloned().unwrap_or(RTy::opaque());
                     return (
                         init.clone(),

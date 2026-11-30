@@ -283,6 +283,11 @@ impl Codegen<'_> {
                 helper("firstChunk", vec![n, Frag::text(format!("{last}, {mutable}, {loc}"))])
             }
             (Ty::Vec(_), "is_ascii") => helper("isAscii", vec![]),
+            (Ty::Vec(_), m @ ("to_ascii_uppercase" | "to_ascii_lowercase" | "make_ascii_uppercase" | "make_ascii_lowercase")) => {
+                let upper = m.ends_with("uppercase");
+                let in_place = m.starts_with("make");
+                helper("bytesAsciiCase", vec![Frag::text(format!("{upper}, {in_place}"))])
+            }
             (Ty::Vec(_), "eq_ignore_ascii_case") => {
                 helper("bytesEqIgnoreCase", vec![self.gap_arg(a0)])
             }
@@ -415,6 +420,15 @@ impl Codegen<'_> {
         };
         let f = match tail {
             ["Option", "from"] => call("some", vec![self.gap_arg(a0)]),
+            ["slice", "from_mut"] => {
+                let x = match a0 {
+                    Some(a) => self.emit_expr(a, None).0,
+                    None => Frag::text("undefined"),
+                };
+                let mut f = Frag::mapped(start, "[");
+                f.append(x).push("]");
+                f
+            }
             ["slice", "from_ref"] => {
                 let mut f = Frag::mapped(start, "[");
                 f.append(self.gap_arg(a0)).push("]");

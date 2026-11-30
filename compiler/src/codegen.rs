@@ -3720,7 +3720,8 @@ impl<'a> Codegen<'a> {
         let custom_iter =
             matches!(&st, Ty::Adt(n, _) if self.types.adts.iter_items.contains_key(n));
         // (`for x in &mut c` of your iterator loops over `c` itself, advancing it: not by index.)
-        if custom_iter {
+        // (So does `for x in &mut it` of a std iterator: `it` keeps what the loop didn't take.)
+        if custom_iter || matches!(st, Ty::Iter { .. }) {
             by_mut_ref = false;
         }
         // (`for x in c` of a `Copy` iterator loops over a copy; `for x in &mut c` doesn't.)
@@ -4311,6 +4312,8 @@ impl<'a> Codegen<'a> {
                 let js = self
                     .let_array_default(c)
                     .or(adt_default)
+                    // (A range: `0..0`; codegen sees ranges as iterators.)
+                    .or_else(|| self.types.range_defaults.get(&self.range_of(c.syntax())).and_then(default_value))
                     .or_else(|| default_value(&ty))
                     .unwrap_or_else(|| "undefined".into());
                 (Frag::mapped(self.off(c.syntax()), js), ty)
@@ -4753,6 +4756,13 @@ impl<'a> Codegen<'a> {
         }
         if let [.., "Option", "None"] = segs.as_slice() {
             return (Frag::text("null"), Ty::Option(Box::new(Ty::Unknown)));
+        }
+        // `std::time::UNIX_EPOCH` written out: the time prelude's constant.
+        if let ["std" | "core", "time", "UNIX_EPOCH"] = segs.as_slice()
+            && let Some(js) = self.consts.get("UNIX_EPOCH")
+        {
+            let ty = self.ty_of(p.syntax()).unwrap_or(Ty::Unknown);
+            return (Frag::text(js.clone()), ty);
         }
         if let Some(r) = self.emit_jsvalue_path(&segs) {
             return r;
@@ -7291,6 +7301,19 @@ impl<'a> Codegen<'a> {
                     f.wrap("κσ.$clone(", ")")
                 };
                 (f, ty)
+            }
+            // `Range::from(span)` through your `impl From<Span> for Range<usize>`.
+            [kind, "from"]
+                if crate::ty::RangeKind::from_name(kind).is_some()
+                    && matches!(self.conv_of(c.syntax()), Some(crate::adt::Conv::From { .. })) =>
+            {
+                let ty = self.ty_of(c.syntax()).unwrap_or(Ty::Unknown);
+                let conv = self.conv_of(c.syntax()).unwrap();
+                let Some(arg) = c.arg_list().and_then(|l| l.args().next()) else {
+                    return (Frag::text("undefined"), ty);
+                };
+                let (f, _) = self.emit_expr(&arg, None);
+                (self.convert(conv, f), ty)
             }
             // `Range::from(1..3)`: the range itself.
             [kind, "from"]
@@ -11300,6 +11323,16 @@ fn default_value(ty: &Ty) -> Option<String> {
         ),
         Ty::Unit => "undefined".into(),
         Ty::Iter { .. } => "κσ.$iterEmpty()".into(),
+        // (`Range::default()`: `0..0`.)
+        Ty::Range(e, crate::ty::RangeKind::Range) => {
+            let d = match &**e {
+                Ty::Char => r#""\0""#,
+                Ty::Int(k) if k.is_big() => "0n",
+                _ => "0",
+            };
+            format!("κσ.$range({d}, {d}, false, {})", **e == Ty::Char)
+        }
+        Ty::Range(_, crate::ty::RangeKind::Full) => "κσ.$range(null, null, false, false)".into(),
         Ty::RefCell(inner) => format!("new κσ.RefCell({}, \"RefCell\")", default_value(inner)?),
         // (An NS interface whose fields are all optional: the type checker made sure.)
         Ty::Extern(n) if n == "JsValue" => "undefined".into(),

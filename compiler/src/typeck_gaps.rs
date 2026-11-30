@@ -314,6 +314,20 @@ impl Checker<'_> {
                 count(self, 0);
                 Ty::Bool
             }
+            // `bytes.to_ascii_uppercase()`: a new `Vec<u8>`; `make_ascii_uppercase()` in place.
+            (Ty::Vec(e), "to_ascii_uppercase" | "to_ascii_lowercase")
+                if matches!(self.shallow(&e), Ty::Int(IntKind::U8)) =>
+            {
+                count(self, 0);
+                Ty::Vec(e)
+            }
+            (Ty::Vec(e), "make_ascii_uppercase" | "make_ascii_lowercase")
+                if matches!(self.shallow(&e), Ty::Int(IntKind::U8)) =>
+            {
+                self.check_mutable(recv, Mutation::Borrow);
+                count(self, 0);
+                Ty::Unit
+            }
             (Ty::Vec(e), "eq_ignore_ascii_case")
                 if matches!(self.shallow(&e), Ty::Int(IntKind::U8)) =>
             {
@@ -575,6 +589,27 @@ impl Checker<'_> {
                     None => Ty::Unknown,
                 };
                 Ty::Option(Box::new(t))
+            }
+            // `slice::from_mut(&mut x)`: a one-element slice sharing `x`. (A number, string or bool
+            // can't be shared that way: a write through the slice wouldn't reach `x`.)
+            ["slice", "from_mut"] => {
+                count(self, 1);
+                let t = match a0 {
+                    Some(a) => self.infer(a, None),
+                    None => Ty::Unknown,
+                };
+                let t = match self.shallow(&t) {
+                    Ty::MutRef(inner) => self.shallow(&inner),
+                    t => t,
+                };
+                if matches!(t, Ty::Int(_) | Ty::IntLit | Ty::Float { .. } | Ty::Bool | Ty::Char | Ty::Str) {
+                    let msg = format!(
+                        "`slice::from_mut` over a `{}` isn't supported (a write through the slice wouldn't reach the original); use `std::slice::from_ref` or a one-element array",
+                        self.describe(&t)
+                    );
+                    self.error(c.syntax(), msg);
+                }
+                Ty::Vec(Box::new(t))
             }
             // `slice::from_ref(&x)`: a one-element slice.
             ["slice", "from_ref"] => {

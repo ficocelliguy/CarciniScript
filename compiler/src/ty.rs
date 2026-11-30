@@ -539,6 +539,11 @@ impl Ty {
             Ty::Iter { .. } => true,
             Ty::RefCell(inner) => inner.has_default(),
             Ty::Extern(n) => n == "JsValue",
+            // (`Range<Idx: Default>` is `0..0`, and `..` is `..`; the other ranges have none.)
+            Ty::Range(e, RangeKind::Range) => {
+                matches!(**e, Ty::Int(_) | Ty::IntLit | Ty::Char | Ty::Unknown | Ty::Var(_))
+            }
+            Ty::Range(_, RangeKind::Full) => true,
             _ => false,
         }
     }

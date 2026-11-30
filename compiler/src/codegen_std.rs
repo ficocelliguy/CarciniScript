@@ -862,6 +862,7 @@ impl Codegen<'_> {
                 f
             }
             ["DefaultHasher", "new" | "default"] => Frag::mapped(start, "new κσ.Hasher()"),
+            [.., "Hash", "hash_slice"] => call("hashSlice", vec![emit(self, 0), emit(self, 1)]),
             ["char", "try_from"] => call("tryChar", vec![emit(self, 0)]),
             [t, "try_from"] if matches!(Ty::from_name(t), Ty::Int(_)) => {
                 let Ty::Int(k) = Ty::from_name(t) else {
@@ -903,6 +904,14 @@ impl Codegen<'_> {
                 out
             }
             ["iter", "from_fn"] => call("fromFn", vec![emit(self, 0)]),
+            ["ascii", "escape_default"] => call("asciiEscape", vec![emit(self, 0)]),
+            ["iter", "zip"] => {
+                let a = self.iterable_arg(args.first().cloned());
+                let b = self.iterable_arg(args.get(1).cloned());
+                let mut f = call("iter", vec![a]);
+                f.push(".$zip(").append(b).push(")");
+                f
+            }
             ["iter", "successors"] => call("successors", vec![emit(self, 0), emit(self, 1)]),
             [t @ ("f64" | "f32"), "from_bits"] => {
                 let names = if *t == "f32" {
@@ -1156,7 +1165,7 @@ impl Codegen<'_> {
                 let a = args.first()?.clone();
                 let (af, _) = self.emit_expr(&strip_refs(&a), None);
                 let new = if tail[1] == "take" {
-                    Frag::text(default_value(&ty).unwrap_or_else(|| "undefined".into()))
+                    Frag::text(default_value(self.types.range_defaults.get(&self.range_of(c.syntax())).unwrap_or(&ty)).unwrap_or_else(|| "undefined".into()))
                 } else {
                     emit(self, 1)
                 };

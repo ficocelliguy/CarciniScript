@@ -1714,6 +1714,8 @@ impl Checker<'_> {
             Some("Deref") => {}
             // `as_ref()` / `as_mut()` / `borrow()`: ordinary methods too (`impl AsRef<str> for Host`).
             Some("AsRef" | "AsMut" | "Borrow" | "BorrowMut") => {}
+            // `to_owned()`: an ordinary method of the type, ahead of the `Clone` one.
+            Some("ToOwned") => {}
             // `from_str` is an associated function; `s.parse::<T>()` calls it.
             Some("FromStr") => {}
             // `x.try_into()` / `T::try_from(x)`, `collect()` into the type, `t.extend(..)`.
@@ -1996,7 +1998,7 @@ impl Checker<'_> {
                 // (`type Err` / `type Error`; a `BuildHasher`'s `type Hasher`.)
                 let from_str = matches!(
                     trait_name.as_deref(),
-                    Some("FromStr" | "TryFrom" | "BuildHasher")
+                    Some("FromStr" | "TryFrom" | "BuildHasher" | "ToOwned")
                 );
                 let user_trait = trait_name
                     .as_deref()
@@ -2707,6 +2709,7 @@ impl Checker<'_> {
                             | "AsMut"
                             | "Borrow"
                             | "BorrowMut"
+                            | "ToOwned"
                             | "Drop"
                             | "DoubleEndedIterator"
                             | "ExactSizeIterator"
@@ -3390,6 +3393,14 @@ impl Checker<'_> {
             // `RunOptions { .. }`: an interface of the NS bindings.
             if let Some(t) = self.iface_record(r, &segs) {
                 return t;
+            }
+            // `Range { start: 1, end: 3 }`: `1..3`.
+            if let Some((kind, lo, hi)) = range_record(&segs, r) {
+                let e = self.fresh(VarKind::General);
+                for x in [lo, hi].iter().flatten() {
+                    self.check(x, &e);
+                }
+                return Ty::Range(Box::new(e), kind);
             }
             let text = r
                 .path()
@@ -4325,6 +4336,41 @@ pub(super) fn path_segs(path: Option<ast::Path>) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// `Range { start, end }` (also `RangeFrom { start }`, `RangeTo { end }`, `RangeToInclusive {
+/// end }`, under `std::ops::` or not) when no struct of that name resolves: the range kind and
+/// its `start` / `end` expressions, as `a..b` would have them.
+pub fn range_record(
+    segs: &[String],
+    r: &ast::RecordExpr,
+) -> Option<(crate::ty::RangeKind, Option<ast::Expr>, Option<ast::Expr>)> {
+    use crate::ty::RangeKind;
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    let name = match segs.as_slice() {
+        [n] | ["ops", n] | ["std" | "core", "ops", n] => *n,
+        _ => return None,
+    };
+    let kind = RangeKind::from_name(name)?;
+    let list = r.record_expr_field_list()?;
+    if list.spread().is_some() || list.dotdot_token().is_some() {
+        return None;
+    }
+    let (mut start, mut end) = (None, None);
+    for f in list.fields() {
+        match f.field_name()?.text().to_string().as_str() {
+            "start" if start.is_none() => start = Some(f.expr()?),
+            "end" if end.is_none() => end = Some(f.expr()?),
+            _ => return None,
+        }
+    }
+    let ok = match kind {
+        RangeKind::Range => start.is_some() && end.is_some(),
+        RangeKind::From => start.is_some() && end.is_none(),
+        RangeKind::To | RangeKind::ToInclusive => start.is_none() && end.is_some(),
+        _ => false,
+    };
+    ok.then_some((kind, start, end))
+}
+
 /// `a`, `a and b`, `a, b and c`.
 pub(super) fn join_and(items: &[String]) -> String {
     match items {
@@ -4608,6 +4654,7 @@ fn impl_std_trait(t: &str) -> bool {
                 | "AsMut"
                 | "Borrow"
                 | "BorrowMut"
+                | "ToOwned"
                 | "FromStr"
                 | "TryFrom"
                 | "FromIterator"

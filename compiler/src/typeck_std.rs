@@ -839,6 +839,18 @@ impl Checker<'_> {
                 }
                 USIZE
             }
+            // `Hash::hash_slice(&v, &mut h)`: each item hashed in turn.
+            [.., "Hash", "hash_slice"] if !self.adts.traits.contains_key("Hash") => {
+                count(self, 2);
+                if let Some(a) = a0 {
+                    let t = self.fresh(VarKind::General);
+                    self.check(a, &Ty::Vec(Box::new(t)));
+                }
+                if let Some(a) = a1 {
+                    self.infer(a, None);
+                }
+                Ty::Unit
+            }
             ["DefaultHasher", "new" | "default"] => {
                 count(self, 0);
                 Ty::Hasher
@@ -941,6 +953,32 @@ impl Checker<'_> {
                     );
                 }
                 Ty::Vec(Box::new(t))
+            }
+            // `core::ascii::escape_default(b)`: an iterator over the escape's bytes.
+            ["ascii", "escape_default"] => {
+                count(self, 1);
+                if let Some(a) = a0 {
+                    self.check(a, &Ty::Int(IntKind::U8));
+                }
+                iter_of(Ty::Int(IntKind::U8))
+            }
+            // `std::iter::zip(a, b)`: `a.into_iter().zip(b)`.
+            ["iter", "zip"] => {
+                count(self, 2);
+                let mut elems = vec![];
+                for a in [a0, a1].into_iter().flatten() {
+                    let t = self.infer(a, None);
+                    let e = match self.iter_elem(&t) {
+                        Some(e) => e,
+                        None => {
+                            let msg = format!("`{}` is not an iterator", self.describe(&t));
+                            self.error(a.syntax(), msg);
+                            Ty::Unknown
+                        }
+                    };
+                    elems.push(e);
+                }
+                iter_of(Ty::Tuple(elems))
             }
             ["iter", "from_fn"] => {
                 count(self, 1);
@@ -1074,6 +1112,10 @@ impl Checker<'_> {
                         self.describe(&t)
                     );
                     self.error(c.syntax(), msg);
+                }
+                if let Ty::Range(..) = self.shallow(&t) {
+                    let r = self.range(c.syntax());
+                    self.range_defaults.insert(r, t.clone());
                 }
                 t
             }

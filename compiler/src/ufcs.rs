@@ -21,7 +21,7 @@ const PRIMS: &[&str] = &[
 /// `std::error::Error::source`); their receivers' types aren't written into the closures.
 const OTHERS: &[&str] = &[
     "Vec", "Option", "Result", "Into", "From", "Clone", "ToString", "Error", "Deref", "DerefMut",
-    "AsRef", "AsMut", "Borrow", "BorrowMut",
+    "AsRef", "AsMut", "Borrow", "BorrowMut", "TryFrom", "Hash",
 ];
 
 /// The std conversion traits of `OTHERS` whose argument may be written on the trait
@@ -73,6 +73,9 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
         ("Result", "expect" | "expect_err" | "unwrap_or") => return Some(1),
         // (`From::from(x)` is `x.into()`, see `emitted`.)
         ("From", "from") => return Some(0),
+        // (`TryFrom::try_from(x)` is `x.try_into()`; `Hash::hash(&x, &mut h)` is `x.hash(&mut h)`.)
+        ("TryFrom", "try_from") => return Some(0),
+        ("Hash", "hash") => return Some(1),
         ("Into", "into") | ("Clone", "clone") | ("ToString", "to_string") => return Some(0),
         ("Error", "source" | "description") => return Some(0),
         ("Deref", "deref") | ("DerefMut", "deref_mut") => return Some(0),
@@ -80,7 +83,7 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
             return Some(0);
         }
         ("Vec" | "Option" | "Result" | "Into" | "From" | "Clone" | "ToString" | "Error" | "Deref" | "DerefMut"
-        | "AsRef" | "AsMut" | "Borrow" | "BorrowMut", _) => {
+        | "AsRef" | "AsMut" | "Borrow" | "BorrowMut" | "TryFrom" | "Hash", _) => {
             return None;
         }
         // `u64::from_str(s)` is `s.parse::<u64>()`, see `emitted`.
@@ -162,6 +165,7 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
 fn emitted(prim: &str, method: &str) -> String {
     match (prim, method) {
         ("From", "from") => "into".to_string(),
+        ("TryFrom", "try_from") => "try_into".to_string(),
         (p, "from_str") => format!("parse::<{p}>"),
         _ => method.to_string(),
     }
@@ -716,6 +720,7 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) -> bool {
                             | "result"
                             | "ops"
                             | "borrow"
+                            | "hash"
                     )
             };
             loop {
@@ -747,6 +752,8 @@ pub fn expand(text: &mut String, map: &mut OffsetMap) -> bool {
         };
         if !ok
             || !(PRIMS.contains(&prim.as_str()) || other || nonzero)
+            // (A trait of the file's own named `Hash` / `TryFrom` isn't std's.)
+            || (matches!(prim.as_str(), "TryFrom" | "Hash") && traits.contains(&prim))
             || matches!(prev.as_str(), "::" | ":" | "." | "<" | "as")
             || toks[m].kind() != SyntaxKind::IDENT
             || skip(&toks[i])
