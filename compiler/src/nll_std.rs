@@ -37,7 +37,7 @@ pub fn recv_mode(base: &RTy, name: &str) -> Recv {
                     Recv::Ref
                 }
             }
-            "as_mut" | "take" | "replace" | "insert" | "get_or_insert" | "get_or_insert_with"
+            "as_mut" | "take" | "take_if" | "replace" | "insert" | "get_or_insert" | "get_or_insert_with"
             | "iter_mut" | "as_deref_mut" | "as_mut_slice" => Recv::MutRef,
             _ => Recv::Value,
         },
@@ -49,7 +49,7 @@ pub fn recv_mode(base: &RTy, name: &str) -> Recv {
             | "sort_unstable_by_key" | "sort_by_cached_key" | "reverse" | "extend"
             | "extend_from_slice" | "extend_from_within" | "append" | "drain" | "split_off"
             | "resize" | "resize_with" | "fill" | "fill_with" | "swap" | "rotate_left"
-            | "rotate_right" | "iter_mut" | "get_mut" | "first_mut" | "last_mut"
+            | "rotate_right" | "iter_mut" | "get_mut" | "first_mut" | "last_mut" | "select_nth_unstable" | "select_nth_unstable_by" | "select_nth_unstable_by_key" | "get_disjoint_mut"
             | "values_mut" | "entry" | "as_mut" | "as_mut_slice" | "as_mut_str"
             | "chunks_mut" | "chunks_exact_mut" | "split_at_mut" | "split_first_mut"
             | "split_last_mut" | "make_ascii_uppercase" | "make_ascii_lowercase" | "reserve"
@@ -151,7 +151,7 @@ pub fn result(
                 },
                 "as_slice" | "as_ref" | "borrow" | "deref" => rf(RTy::Vec(Box::new(e))),
                 "as_mut_slice" | "as_mut" | "borrow_mut" | "deref_mut" => rm(RTy::Vec(Box::new(e))),
-                "windows" | "chunks" | "chunks_exact" | "rchunks" | "split" | "splitn"
+                "windows" | "chunks" | "chunks_exact" | "rchunks" | "rchunks_exact" | "split" | "splitn" | "rsplitn"
                 | "rsplit" | "group_by" | "chunk_by" => iter(Some(r), false, rf(RTy::Vec(Box::new(e)))),
                 "chunks_mut" | "chunks_exact_mut" | "split_mut" => {
                     iter(Some(r), true, rm(RTy::Vec(Box::new(e))))
@@ -160,6 +160,12 @@ pub fn result(
                 "split_at_mut" => RTy::Tuple(vec![rm(RTy::Vec(Box::new(e.clone()))), rm(RTy::Vec(Box::new(e)))]),
                 "split_first" | "split_last" => opt(RTy::Tuple(vec![rf(e.clone()), rf(RTy::Vec(Box::new(e)))])),
                 "split_first_mut" | "split_last_mut" => opt(RTy::Tuple(vec![rm(e.clone()), rm(RTy::Vec(Box::new(e)))])),
+                "select_nth_unstable" | "select_nth_unstable_by" | "select_nth_unstable_by_key" => RTy::Tuple(vec![
+                    rm(RTy::Vec(Box::new(e.clone()))),
+                    rm(e.clone()),
+                    rm(RTy::Vec(Box::new(e))),
+                ]),
+                "get_disjoint_mut" => RTy::Result(Box::new(RTy::Vec(Box::new(rm(e)))), Box::new(RTy::opaque())),
                 "pop" | "pop_back" | "pop_front" | "swap_remove" | "pop_first" | "pop_last" => opt(e),
                 "remove" => match ty {
                     Some(Ty::Option(_)) => opt(e),

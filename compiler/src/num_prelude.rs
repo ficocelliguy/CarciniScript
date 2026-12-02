@@ -1876,3 +1876,2315 @@ pub fn __num_clamp<T: PartialOrd>(x: T, lo: T, hi: T) -> T {
         x
     }
 }
+
+// ---- num-bigint: `BigUint` / `BigInt` over a JS BigInt (`κσ.$bn`). The value is in `__v`
+// (typed `u128` in both, so the derives compare, hash and clone it as a BigInt; never cast or
+// computed on in Rust, which would wrap it to 128 bits: only `js::__bn_*` makes one).
+
+/// `num::bigint::Sign`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NumBigSign {
+    Minus,
+    NoSign,
+    Plus,
+}
+
+impl std::ops::Neg for NumBigSign {
+    type Output = NumBigSign;
+    fn neg(self) -> NumBigSign {
+        match self {
+            NumBigSign::Minus => NumBigSign::Plus,
+            NumBigSign::NoSign => NumBigSign::NoSign,
+            NumBigSign::Plus => NumBigSign::Minus,
+        }
+    }
+}
+
+/// `num::bigint::ParseBigIntError`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NumParseBigIntError {
+    __empty: bool,
+}
+
+impl std::fmt::Debug for NumParseBigIntError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.__empty {
+            f.write_str("ParseBigIntError { kind: Empty }")
+        } else {
+            f.write_str("ParseBigIntError { kind: InvalidDigit }")
+        }
+    }
+}
+
+impl std::fmt::Display for NumParseBigIntError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.__empty {
+            f.write_str("cannot parse integer from empty string")
+        } else {
+            f.write_str("invalid digit found in string")
+        }
+    }
+}
+
+impl std::error::Error for NumParseBigIntError {}
+
+/// `num::Num` (for `from_str_radix`).
+pub trait NumNum: Sized {
+    type FromStrRadixErr;
+    fn from_str_radix(s: &str, radix: u32) -> Result<Self, Self::FromStrRadixErr>;
+}
+
+/// `num::bigint::ToBigUint`.
+pub trait NumToBigUint {
+    fn to_biguint(&self) -> Option<NumBigUint>;
+}
+
+/// `num::bigint::ToBigInt`.
+pub trait NumToBigInt {
+    fn to_bigint(&self) -> Option<NumBigInt>;
+}
+
+/// `num::BigUint`: an unsigned integer of any size.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct NumBigUint {
+    __v: u128,
+}
+
+/// `num::BigInt`: a signed integer of any size.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct NumBigInt {
+    __v: u128,
+}
+
+/// (What a `BigUint` operator takes on the right: a `BigUint` or an unsigned primitive.)
+pub trait NumBigUintOperand {}
+impl NumBigUintOperand for NumBigUint {}
+impl NumBigUintOperand for &NumBigUint {}
+
+/// (What a `BigInt` operator takes on the right: a `BigInt` or a primitive integer.)
+pub trait NumBigIntOperand {}
+impl NumBigIntOperand for NumBigInt {}
+impl NumBigIntOperand for &NumBigInt {}
+
+/// (A shift amount.)
+pub trait NumBigShift {}
+
+impl NumBigShift for u8 {}
+impl NumBigShift for u16 {}
+impl NumBigShift for u32 {}
+impl NumBigShift for u64 {}
+impl NumBigShift for u128 {}
+impl NumBigShift for usize {}
+impl NumBigShift for i8 {}
+impl NumBigShift for i16 {}
+impl NumBigShift for i32 {}
+impl NumBigShift for i64 {}
+impl NumBigShift for i128 {}
+impl NumBigShift for isize {}
+impl NumBigUintOperand for u8 {}
+impl NumBigUintOperand for u16 {}
+impl NumBigUintOperand for u32 {}
+impl NumBigUintOperand for u64 {}
+impl NumBigUintOperand for u128 {}
+impl NumBigUintOperand for usize {}
+impl NumBigIntOperand for u8 {}
+impl NumBigIntOperand for u16 {}
+impl NumBigIntOperand for u32 {}
+impl NumBigIntOperand for u64 {}
+impl NumBigIntOperand for u128 {}
+impl NumBigIntOperand for usize {}
+impl NumBigIntOperand for i8 {}
+impl NumBigIntOperand for i16 {}
+impl NumBigIntOperand for i32 {}
+impl NumBigIntOperand for i64 {}
+impl NumBigIntOperand for i128 {}
+impl NumBigIntOperand for isize {}
+
+impl<T: NumBigUintOperand> std::ops::Add<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn add(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Add<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn add(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::AddAssign<T> for NumBigUint {
+    fn add_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("+", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Sub<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn sub(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Sub<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn sub(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::SubAssign<T> for NumBigUint {
+    fn sub_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("-", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Mul<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn mul(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Mul<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn mul(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::MulAssign<T> for NumBigUint {
+    fn mul_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("*", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Div<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn div(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Div<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn div(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::DivAssign<T> for NumBigUint {
+    fn div_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("/", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Rem<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn rem(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::Rem<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn rem(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::RemAssign<T> for NumBigUint {
+    fn rem_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("%", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitAnd<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn bitand(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("&", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitAnd<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn bitand(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("&", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitAndAssign<T> for NumBigUint {
+    fn bitand_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("&", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitOr<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn bitor(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("|", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitOr<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn bitor(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("|", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitOrAssign<T> for NumBigUint {
+    fn bitor_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("|", self.__v, o, false);
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitXor<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn bitxor(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("^", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitXor<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn bitxor(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("^", self.__v, o, false) }
+    }
+}
+impl<T: NumBigUintOperand> std::ops::BitXorAssign<T> for NumBigUint {
+    fn bitxor_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("^", self.__v, o, false);
+    }
+}
+impl<T: NumBigShift> std::ops::Shl<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn shl(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("<<", self.__v, o, false) }
+    }
+}
+impl<T: NumBigShift> std::ops::Shl<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn shl(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("<<", self.__v, o, false) }
+    }
+}
+impl<T: NumBigShift> std::ops::ShlAssign<T> for NumBigUint {
+    fn shl_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("<<", self.__v, o, false);
+    }
+}
+impl<T: NumBigShift> std::ops::Shr<T> for NumBigUint {
+    type Output = NumBigUint;
+    fn shr(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op(">>", self.__v, o, false) }
+    }
+}
+impl<T: NumBigShift> std::ops::Shr<T> for &NumBigUint {
+    type Output = NumBigUint;
+    fn shr(self, o: T) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op(">>", self.__v, o, false) }
+    }
+}
+impl<T: NumBigShift> std::ops::ShrAssign<T> for NumBigUint {
+    fn shr_assign(&mut self, o: T) {
+        self.__v = js::__bn_op(">>", self.__v, o, false);
+    }
+}
+impl From<u8> for NumBigUint {
+    fn from(n: u8) -> NumBigUint {
+        NumBigUint { __v: js::__bn_of(n) }
+    }
+}
+impl From<u16> for NumBigUint {
+    fn from(n: u16) -> NumBigUint {
+        NumBigUint { __v: js::__bn_of(n) }
+    }
+}
+impl From<u32> for NumBigUint {
+    fn from(n: u32) -> NumBigUint {
+        NumBigUint { __v: js::__bn_of(n) }
+    }
+}
+impl From<u64> for NumBigUint {
+    fn from(n: u64) -> NumBigUint {
+        NumBigUint { __v: js::__bn_of(n) }
+    }
+}
+impl From<u128> for NumBigUint {
+    fn from(n: u128) -> NumBigUint {
+        NumBigUint { __v: js::__bn_of(n) }
+    }
+}
+impl From<usize> for NumBigUint {
+    fn from(n: usize) -> NumBigUint {
+        NumBigUint { __v: js::__bn_of(n) }
+    }
+}
+// `2u32 * n` / `10 - &n`: a primitive on the left.
+impl std::ops::Add<NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn add(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Add<&NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn add(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Sub<NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn sub(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Sub<&NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn sub(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Mul<NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn mul(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Mul<&NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn mul(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Div<NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn div(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Div<&NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn div(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Rem<NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn rem(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Rem<&NumBigUint> for u8 {
+    type Output = NumBigUint;
+    fn rem(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Add<NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn add(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Add<&NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn add(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Sub<NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn sub(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Sub<&NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn sub(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Mul<NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn mul(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Mul<&NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn mul(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Div<NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn div(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Div<&NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn div(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Rem<NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn rem(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Rem<&NumBigUint> for u16 {
+    type Output = NumBigUint;
+    fn rem(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Add<NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn add(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Add<&NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn add(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Sub<NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn sub(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Sub<&NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn sub(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Mul<NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn mul(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Mul<&NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn mul(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Div<NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn div(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Div<&NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn div(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Rem<NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn rem(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Rem<&NumBigUint> for u32 {
+    type Output = NumBigUint;
+    fn rem(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Add<NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn add(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Add<&NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn add(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Sub<NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn sub(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Sub<&NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn sub(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Mul<NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn mul(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Mul<&NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn mul(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Div<NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn div(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Div<&NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn div(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Rem<NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn rem(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Rem<&NumBigUint> for u64 {
+    type Output = NumBigUint;
+    fn rem(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Add<NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn add(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Add<&NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn add(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Sub<NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn sub(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Sub<&NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn sub(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Mul<NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn mul(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Mul<&NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn mul(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Div<NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn div(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Div<&NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn div(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Rem<NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn rem(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Rem<&NumBigUint> for u128 {
+    type Output = NumBigUint;
+    fn rem(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Add<NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn add(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Add<&NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn add(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("+", self, o, false) }
+    }
+}
+impl std::ops::Sub<NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn sub(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Sub<&NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn sub(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("-", self, o, false) }
+    }
+}
+impl std::ops::Mul<NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn mul(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Mul<&NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn mul(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("*", self, o, false) }
+    }
+}
+impl std::ops::Div<NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn div(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Div<&NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn div(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("/", self, o, false) }
+    }
+}
+impl std::ops::Rem<NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn rem(self, o: NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Rem<&NumBigUint> for usize {
+    type Output = NumBigUint;
+    fn rem(self, o: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_op("%", self, o, false) }
+    }
+}
+impl std::ops::Add<NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for u8 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for u16 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for u32 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for u64 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for u128 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for usize {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for i8 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for i16 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for i32 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for i64 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for i128 {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Add<NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn add(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Add<&NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn add(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self, o, true) }
+    }
+}
+impl std::ops::Sub<NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn sub(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Sub<&NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn sub(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self, o, true) }
+    }
+}
+impl std::ops::Mul<NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn mul(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Mul<&NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn mul(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self, o, true) }
+    }
+}
+impl std::ops::Div<NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn div(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Div<&NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn div(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self, o, true) }
+    }
+}
+impl std::ops::Rem<NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn rem(self, o: NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::ops::Rem<&NumBigInt> for isize {
+    type Output = NumBigInt;
+    fn rem(self, o: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self, o, true) }
+    }
+}
+impl std::fmt::Display for NumBigUint {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 10, "", false);
+        Ok(())
+    }
+}
+impl std::fmt::Debug for NumBigUint {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 10, "", false);
+        Ok(())
+    }
+}
+impl std::fmt::LowerHex for NumBigUint {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 16, "0x", false);
+        Ok(())
+    }
+}
+impl std::fmt::UpperHex for NumBigUint {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 16, "0x", true);
+        Ok(())
+    }
+}
+impl std::fmt::Binary for NumBigUint {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 2, "0b", false);
+        Ok(())
+    }
+}
+impl std::fmt::Octal for NumBigUint {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 8, "0o", false);
+        Ok(())
+    }
+}
+impl std::str::FromStr for NumBigUint {
+    type Err = NumParseBigIntError;
+    fn from_str(s: &str) -> Result<NumBigUint, NumParseBigIntError> {
+        NumBigUint::from_str_radix(s, 10)
+    }
+}
+
+impl NumNum for NumBigUint {
+    type FromStrRadixErr = NumParseBigIntError;
+    fn from_str_radix(s: &str, radix: u32) -> Result<NumBigUint, NumParseBigIntError> {
+        match js::__bn_parse(s, radix, false) {
+            Some(v) => Ok(NumBigUint { __v: v }),
+            None => Err(NumParseBigIntError { __empty: js::__bn_parse_empty(s, false) }),
+        }
+    }
+}
+
+impl NumZero for NumBigUint {
+    fn zero() -> NumBigUint {
+        NumBigUint { __v: 0 }
+    }
+    fn is_zero(&self) -> bool {
+        self.__v == 0
+    }
+}
+
+impl NumOne for NumBigUint {
+    fn one() -> NumBigUint {
+        NumBigUint { __v: 1 }
+    }
+    fn is_one(&self) -> bool {
+        self.__v == 1
+    }
+}
+
+impl NumInteger for NumBigUint {
+    fn gcd(&self, other: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("gcd", self.__v, other.__v, false) }
+    }
+    fn lcm(&self, other: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("lcm", self.__v, other.__v, false) }
+    }
+    fn div_floor(&self, other: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("div_floor", self.__v, other.__v, false) }
+    }
+    fn mod_floor(&self, other: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("mod_floor", self.__v, other.__v, false) }
+    }
+    fn is_even(&self) -> bool {
+        !js::__bn_bit(self.__v, 0)
+    }
+    fn is_odd(&self) -> bool {
+        js::__bn_bit(self.__v, 0)
+    }
+    fn is_multiple_of(&self, other: &NumBigUint) -> bool {
+        if other.__v == 0 {
+            self.__v == 0
+        } else {
+            js::__bn_op("%", self.__v, other.__v, false) == 0
+        }
+    }
+    fn div_rem(&self, other: &NumBigUint) -> (NumBigUint, NumBigUint) {
+        (
+            NumBigUint { __v: js::__bn_op("/", self.__v, other.__v, false) },
+            NumBigUint { __v: js::__bn_op("%", self.__v, other.__v, false) },
+        )
+    }
+}
+
+impl NumToPrimitive for NumBigUint {
+    fn to_i64(&self) -> Option<i64> {
+        js::__bn_to_i64(self.__v, -9223372036854775808, 9223372036854775807).map(|x| x as i64)
+    }
+    fn to_u64(&self) -> Option<u64> {
+        js::__bn_to_u64(self.__v, 0, 18446744073709551615).map(|x| x as u64)
+    }
+    fn to_i32(&self) -> Option<i32> {
+        js::__bn_to(self.__v, -2147483648, 2147483647).map(|x| x as i32)
+    }
+    fn to_u32(&self) -> Option<u32> {
+        js::__bn_to(self.__v, 0, 4294967295).map(|x| x as u32)
+    }
+    fn to_usize(&self) -> Option<usize> {
+        js::__bn_to_u64(self.__v, 0, 18446744073709551615).map(|x| x as usize)
+    }
+    fn to_isize(&self) -> Option<isize> {
+        js::__bn_to_i64(self.__v, -9223372036854775808, 9223372036854775807).map(|x| x as isize)
+    }
+    fn to_u8(&self) -> Option<u8> {
+        js::__bn_to(self.__v, 0, 255).map(|x| x as u8)
+    }
+    fn to_i8(&self) -> Option<i8> {
+        js::__bn_to(self.__v, -128, 127).map(|x| x as i8)
+    }
+    fn to_u16(&self) -> Option<u16> {
+        js::__bn_to(self.__v, 0, 65535).map(|x| x as u16)
+    }
+    fn to_i16(&self) -> Option<i16> {
+        js::__bn_to(self.__v, -32768, 32767).map(|x| x as i16)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(js::__bn_to_f64(self.__v))
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(js::__bn_to_f64(self.__v) as f32)
+    }
+}
+
+impl std::iter::Sum for NumBigUint {
+    fn sum<I: Iterator<Item = NumBigUint>>(iter: I) -> NumBigUint {
+        let mut acc = NumBigUint { __v: 0 };
+        for x in iter {
+            acc.__v = js::__bn_op("+", acc.__v, x.__v, false);
+        }
+        acc
+    }
+}
+
+impl<'a> std::iter::Sum<&'a NumBigUint> for NumBigUint {
+    fn sum<I: Iterator<Item = &'a NumBigUint>>(iter: I) -> NumBigUint {
+        let mut acc = NumBigUint { __v: 0 };
+        for x in iter {
+            acc.__v = js::__bn_op("+", acc.__v, x.__v, false);
+        }
+        acc
+    }
+}
+
+impl std::iter::Product for NumBigUint {
+    fn product<I: Iterator<Item = NumBigUint>>(iter: I) -> NumBigUint {
+        let mut acc = NumBigUint { __v: 1 };
+        for x in iter {
+            acc.__v = js::__bn_op("*", acc.__v, x.__v, false);
+        }
+        acc
+    }
+}
+
+impl<'a> std::iter::Product<&'a NumBigUint> for NumBigUint {
+    fn product<I: Iterator<Item = &'a NumBigUint>>(iter: I) -> NumBigUint {
+        let mut acc = NumBigUint { __v: 1 };
+        for x in iter {
+            acc.__v = js::__bn_op("*", acc.__v, x.__v, false);
+        }
+        acc
+    }
+}
+
+impl NumBigUint {
+    /// `to_str_radix`: the digits in `radix` (2..=36), lowercase.
+    pub fn to_str_radix(&self, radix: u32) -> String {
+        js::__bn_str(self.__v, radix)
+    }
+    pub fn pow(&self, exponent: u32) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("pow", self.__v, exponent, false) }
+    }
+    pub fn modpow(&self, exponent: &NumBigUint, modulus: &NumBigUint) -> NumBigUint {
+        NumBigUint { __v: js::__bn_modpow(self.__v, exponent.__v, modulus.__v, false) }
+    }
+    /// The integer square root, rounded down.
+    pub fn sqrt(&self) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("sqrt", self.__v, 0u32, false) }
+    }
+    pub fn cbrt(&self) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("cbrt", self.__v, 0u32, false) }
+    }
+    pub fn nth_root(&self, n: u32) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("nth_root", self.__v, n, false) }
+    }
+    /// How many bits the magnitude takes (0 for zero).
+    pub fn bits(&self) -> u64 {
+        js::__bn_num("bits", self.__v)
+    }
+    pub fn trailing_zeros(&self) -> Option<u64> {
+        js::__bn_num_opt("trailing_zeros", self.__v)
+    }
+    pub fn bit(&self, bit: u64) -> bool {
+        js::__bn_bit(self.__v, bit)
+    }
+    pub fn set_bit(&mut self, bit: u64, value: bool) {
+        self.__v = js::__bn_set_bit(self.__v, bit, value);
+    }
+}
+
+impl<T: NumBigIntOperand> std::ops::Add<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn add(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Add<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn add(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("+", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::AddAssign<T> for NumBigInt {
+    fn add_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("+", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Sub<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn sub(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Sub<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn sub(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("-", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::SubAssign<T> for NumBigInt {
+    fn sub_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("-", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Mul<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn mul(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Mul<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn mul(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("*", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::MulAssign<T> for NumBigInt {
+    fn mul_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("*", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Div<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn div(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Div<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn div(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("/", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::DivAssign<T> for NumBigInt {
+    fn div_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("/", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Rem<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn rem(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::Rem<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn rem(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("%", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::RemAssign<T> for NumBigInt {
+    fn rem_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("%", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitAnd<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn bitand(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("&", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitAnd<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn bitand(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("&", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitAndAssign<T> for NumBigInt {
+    fn bitand_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("&", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitOr<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn bitor(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("|", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitOr<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn bitor(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("|", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitOrAssign<T> for NumBigInt {
+    fn bitor_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("|", self.__v, o, true);
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitXor<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn bitxor(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("^", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitXor<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn bitxor(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("^", self.__v, o, true) }
+    }
+}
+impl<T: NumBigIntOperand> std::ops::BitXorAssign<T> for NumBigInt {
+    fn bitxor_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("^", self.__v, o, true);
+    }
+}
+impl<T: NumBigShift> std::ops::Shl<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn shl(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("<<", self.__v, o, true) }
+    }
+}
+impl<T: NumBigShift> std::ops::Shl<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn shl(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("<<", self.__v, o, true) }
+    }
+}
+impl<T: NumBigShift> std::ops::ShlAssign<T> for NumBigInt {
+    fn shl_assign(&mut self, o: T) {
+        self.__v = js::__bn_op("<<", self.__v, o, true);
+    }
+}
+impl<T: NumBigShift> std::ops::Shr<T> for NumBigInt {
+    type Output = NumBigInt;
+    fn shr(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op(">>", self.__v, o, true) }
+    }
+}
+impl<T: NumBigShift> std::ops::Shr<T> for &NumBigInt {
+    type Output = NumBigInt;
+    fn shr(self, o: T) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op(">>", self.__v, o, true) }
+    }
+}
+impl<T: NumBigShift> std::ops::ShrAssign<T> for NumBigInt {
+    fn shr_assign(&mut self, o: T) {
+        self.__v = js::__bn_op(">>", self.__v, o, true);
+    }
+}
+impl From<u8> for NumBigInt {
+    fn from(n: u8) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<u16> for NumBigInt {
+    fn from(n: u16) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<u32> for NumBigInt {
+    fn from(n: u32) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<u64> for NumBigInt {
+    fn from(n: u64) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<u128> for NumBigInt {
+    fn from(n: u128) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<usize> for NumBigInt {
+    fn from(n: usize) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<i8> for NumBigInt {
+    fn from(n: i8) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<i16> for NumBigInt {
+    fn from(n: i16) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<i32> for NumBigInt {
+    fn from(n: i32) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<i64> for NumBigInt {
+    fn from(n: i64) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<i128> for NumBigInt {
+    fn from(n: i128) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl From<isize> for NumBigInt {
+    fn from(n: isize) -> NumBigInt {
+        NumBigInt { __v: js::__bn_of(n) }
+    }
+}
+impl std::fmt::Display for NumBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 10, "", false);
+        Ok(())
+    }
+}
+impl std::fmt::Debug for NumBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 10, "", false);
+        Ok(())
+    }
+}
+impl std::fmt::LowerHex for NumBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 16, "0x", false);
+        Ok(())
+    }
+}
+impl std::fmt::UpperHex for NumBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 16, "0x", true);
+        Ok(())
+    }
+}
+impl std::fmt::Binary for NumBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 2, "0b", false);
+        Ok(())
+    }
+}
+impl std::fmt::Octal for NumBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        js::__bn_fmt(f, self.__v, 8, "0o", false);
+        Ok(())
+    }
+}
+impl std::str::FromStr for NumBigInt {
+    type Err = NumParseBigIntError;
+    fn from_str(s: &str) -> Result<NumBigInt, NumParseBigIntError> {
+        NumBigInt::from_str_radix(s, 10)
+    }
+}
+
+impl NumNum for NumBigInt {
+    type FromStrRadixErr = NumParseBigIntError;
+    fn from_str_radix(s: &str, radix: u32) -> Result<NumBigInt, NumParseBigIntError> {
+        match js::__bn_parse(s, radix, true) {
+            Some(v) => Ok(NumBigInt { __v: v }),
+            None => Err(NumParseBigIntError { __empty: js::__bn_parse_empty(s, true) }),
+        }
+    }
+}
+
+impl NumZero for NumBigInt {
+    fn zero() -> NumBigInt {
+        NumBigInt { __v: 0 }
+    }
+    fn is_zero(&self) -> bool {
+        self.__v == 0
+    }
+}
+
+impl NumOne for NumBigInt {
+    fn one() -> NumBigInt {
+        NumBigInt { __v: 1 }
+    }
+    fn is_one(&self) -> bool {
+        self.__v == 1
+    }
+}
+
+impl NumInteger for NumBigInt {
+    fn gcd(&self, other: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("gcd", self.__v, other.__v, true) }
+    }
+    fn lcm(&self, other: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("lcm", self.__v, other.__v, true) }
+    }
+    fn div_floor(&self, other: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("div_floor", self.__v, other.__v, true) }
+    }
+    fn mod_floor(&self, other: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("mod_floor", self.__v, other.__v, true) }
+    }
+    fn is_even(&self) -> bool {
+        !js::__bn_bit(self.__v, 0)
+    }
+    fn is_odd(&self) -> bool {
+        js::__bn_bit(self.__v, 0)
+    }
+    fn is_multiple_of(&self, other: &NumBigInt) -> bool {
+        if other.__v == 0 {
+            self.__v == 0
+        } else {
+            js::__bn_op("%", self.__v, other.__v, true) == 0
+        }
+    }
+    fn div_rem(&self, other: &NumBigInt) -> (NumBigInt, NumBigInt) {
+        (
+            NumBigInt { __v: js::__bn_op("/", self.__v, other.__v, true) },
+            NumBigInt { __v: js::__bn_op("%", self.__v, other.__v, true) },
+        )
+    }
+}
+
+impl NumToPrimitive for NumBigInt {
+    fn to_i64(&self) -> Option<i64> {
+        js::__bn_to_i64(self.__v, -9223372036854775808, 9223372036854775807).map(|x| x as i64)
+    }
+    fn to_u64(&self) -> Option<u64> {
+        js::__bn_to_u64(self.__v, 0, 18446744073709551615).map(|x| x as u64)
+    }
+    fn to_i32(&self) -> Option<i32> {
+        js::__bn_to(self.__v, -2147483648, 2147483647).map(|x| x as i32)
+    }
+    fn to_u32(&self) -> Option<u32> {
+        js::__bn_to(self.__v, 0, 4294967295).map(|x| x as u32)
+    }
+    fn to_usize(&self) -> Option<usize> {
+        js::__bn_to_u64(self.__v, 0, 18446744073709551615).map(|x| x as usize)
+    }
+    fn to_isize(&self) -> Option<isize> {
+        js::__bn_to_i64(self.__v, -9223372036854775808, 9223372036854775807).map(|x| x as isize)
+    }
+    fn to_u8(&self) -> Option<u8> {
+        js::__bn_to(self.__v, 0, 255).map(|x| x as u8)
+    }
+    fn to_i8(&self) -> Option<i8> {
+        js::__bn_to(self.__v, -128, 127).map(|x| x as i8)
+    }
+    fn to_u16(&self) -> Option<u16> {
+        js::__bn_to(self.__v, 0, 65535).map(|x| x as u16)
+    }
+    fn to_i16(&self) -> Option<i16> {
+        js::__bn_to(self.__v, -32768, 32767).map(|x| x as i16)
+    }
+    fn to_f64(&self) -> Option<f64> {
+        Some(js::__bn_to_f64(self.__v))
+    }
+    fn to_f32(&self) -> Option<f32> {
+        Some(js::__bn_to_f64(self.__v) as f32)
+    }
+}
+
+impl std::iter::Sum for NumBigInt {
+    fn sum<I: Iterator<Item = NumBigInt>>(iter: I) -> NumBigInt {
+        let mut acc = NumBigInt { __v: 0 };
+        for x in iter {
+            acc.__v = js::__bn_op("+", acc.__v, x.__v, true);
+        }
+        acc
+    }
+}
+
+impl<'a> std::iter::Sum<&'a NumBigInt> for NumBigInt {
+    fn sum<I: Iterator<Item = &'a NumBigInt>>(iter: I) -> NumBigInt {
+        let mut acc = NumBigInt { __v: 0 };
+        for x in iter {
+            acc.__v = js::__bn_op("+", acc.__v, x.__v, true);
+        }
+        acc
+    }
+}
+
+impl std::iter::Product for NumBigInt {
+    fn product<I: Iterator<Item = NumBigInt>>(iter: I) -> NumBigInt {
+        let mut acc = NumBigInt { __v: 1 };
+        for x in iter {
+            acc.__v = js::__bn_op("*", acc.__v, x.__v, true);
+        }
+        acc
+    }
+}
+
+impl<'a> std::iter::Product<&'a NumBigInt> for NumBigInt {
+    fn product<I: Iterator<Item = &'a NumBigInt>>(iter: I) -> NumBigInt {
+        let mut acc = NumBigInt { __v: 1 };
+        for x in iter {
+            acc.__v = js::__bn_op("*", acc.__v, x.__v, true);
+        }
+        acc
+    }
+}
+
+impl NumBigInt {
+    /// `to_str_radix`: the digits in `radix` (2..=36), lowercase.
+    pub fn to_str_radix(&self, radix: u32) -> String {
+        js::__bn_str(self.__v, radix)
+    }
+    pub fn pow(&self, exponent: u32) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("pow", self.__v, exponent, true) }
+    }
+    pub fn modpow(&self, exponent: &NumBigInt, modulus: &NumBigInt) -> NumBigInt {
+        NumBigInt { __v: js::__bn_modpow(self.__v, exponent.__v, modulus.__v, true) }
+    }
+    /// The integer square root, rounded down.
+    pub fn sqrt(&self) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("sqrt", self.__v, 0u32, true) }
+    }
+    pub fn cbrt(&self) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("cbrt", self.__v, 0u32, true) }
+    }
+    pub fn nth_root(&self, n: u32) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("nth_root", self.__v, n, true) }
+    }
+    /// How many bits the magnitude takes (0 for zero).
+    pub fn bits(&self) -> u64 {
+        js::__bn_num("bits", self.__v)
+    }
+    pub fn trailing_zeros(&self) -> Option<u64> {
+        js::__bn_num_opt("trailing_zeros", self.__v)
+    }
+    pub fn bit(&self, bit: u64) -> bool {
+        js::__bn_bit(self.__v, bit)
+    }
+    pub fn set_bit(&mut self, bit: u64, value: bool) {
+        self.__v = js::__bn_set_bit(self.__v, bit, value);
+    }
+}
+
+impl NumBigUint {
+    pub fn count_ones(&self) -> u64 {
+        js::__bn_num("count_ones", self.__v)
+    }
+}
+
+impl NumBigInt {
+    pub fn sign(&self) -> NumBigSign {
+        if self.__v < 0 {
+            NumBigSign::Minus
+        } else if self.__v == 0 {
+            NumBigSign::NoSign
+        } else {
+            NumBigSign::Plus
+        }
+    }
+    pub fn from_biguint(sign: NumBigSign, n: NumBigUint) -> NumBigInt {
+        match sign {
+            NumBigSign::Minus => NumBigInt { __v: js::__bn_op("neg", n.__v, 0u32, true) },
+            NumBigSign::NoSign => NumBigInt { __v: 0 },
+            NumBigSign::Plus => NumBigInt { __v: n.__v },
+        }
+    }
+    pub fn into_parts(self) -> (NumBigSign, NumBigUint) {
+        (self.sign(), self.unsigned_abs())
+    }
+    pub fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(self.__v).map(|v| NumBigUint { __v: v })
+    }
+    pub fn unsigned_abs(&self) -> NumBigUint {
+        NumBigUint { __v: js::__bn_fn("abs", self.__v, 0u32, true) }
+    }
+    pub fn magnitude(&self) -> NumBigUint {
+        self.unsigned_abs()
+    }
+}
+
+impl From<NumBigUint> for NumBigInt {
+    fn from(n: NumBigUint) -> NumBigInt {
+        NumBigInt { __v: n.__v }
+    }
+}
+
+impl std::ops::Neg for NumBigInt {
+    type Output = NumBigInt;
+    fn neg(self) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("neg", self.__v, 0u32, true) }
+    }
+}
+
+impl std::ops::Neg for &NumBigInt {
+    type Output = NumBigInt;
+    fn neg(self) -> NumBigInt {
+        NumBigInt { __v: js::__bn_op("neg", self.__v, 0u32, true) }
+    }
+}
+
+impl NumSigned for NumBigInt {
+    fn abs(&self) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("abs", self.__v, 0u32, true) }
+    }
+    fn signum(&self) -> NumBigInt {
+        NumBigInt { __v: js::__bn_fn("signum", self.__v, 0u32, true) }
+    }
+    fn is_positive(&self) -> bool {
+        self.__v > 0
+    }
+    fn is_negative(&self) -> bool {
+        self.__v < 0
+    }
+    fn abs_sub(&self, other: &NumBigInt) -> NumBigInt {
+        if self.__v <= other.__v {
+            NumBigInt { __v: 0 }
+        } else {
+            NumBigInt { __v: js::__bn_op("-", self.__v, other.__v, true) }
+        }
+    }
+}
+
+impl NumToBigUint for NumBigUint {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        Some(self.clone())
+    }
+}
+
+impl NumToBigInt for NumBigUint {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        Some(NumBigInt { __v: self.__v })
+    }
+}
+
+impl NumToBigInt for NumBigInt {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        Some(self.clone())
+    }
+}
+
+impl NumToBigUint for u8 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for u8 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for u16 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for u16 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for u32 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for u32 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for u64 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for u64 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for u128 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for u128 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for usize {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for usize {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for i8 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for i8 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for i16 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for i16 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for i32 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for i32 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for i64 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for i64 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for i128 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for i128 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for isize {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for isize {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for f32 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for f32 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}
+impl NumToBigUint for f64 {
+    fn to_biguint(&self) -> Option<NumBigUint> {
+        js::__bn_to_unsigned(*self).map(|v| NumBigUint { __v: v })
+    }
+}
+impl NumToBigInt for f64 {
+    fn to_bigint(&self) -> Option<NumBigInt> {
+        js::__bn_to_signed(*self).map(|v| NumBigInt { __v: v })
+    }
+}

@@ -26,6 +26,7 @@ const VERSIONS = {
   log: "0.4",
   env_logger: "0.11",
   num_traits: "0.2",
+  num: "0.4",
   rand_distr: "0.4",
   chrono: "0.4",
   chrono_tz: "0.10",
@@ -39,8 +40,9 @@ const VERSIONS = {
   static_assertions: "1",
 };
 const CRATES = Object.keys(VERSIONS).concat(["lazy_static", "hashbrown"]).join("|");
-const uses = (src, c) => new RegExp(`\\b${c}(::|!)|\\b(use|extern crate) ${c}\\b`).test(src);
-export const usesCrates = (src) => new RegExp(`\\b(${CRATES})(::|!)|\\b(use|extern crate) (${CRATES})\\b`).test(src);
+// (`(?<!::)`: `std::num::ParseIntError` isn't the `num` crate.)
+const uses = (src, c) => new RegExp(`(?<!::)\\b${c}(::|!)|\\b(use|extern crate) ${c}\\b`).test(src);
+export const usesCrates = (src) => new RegExp(`(?<!::)\\b(${CRATES})(::|!)|\\b(use|extern crate) (${CRATES})\\b`).test(src);
 
 // How to build `file` into `exe`: the command, and for a program using the bundled crates the
 // cargo project to write first and the binary to copy out after.

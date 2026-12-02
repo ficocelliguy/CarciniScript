@@ -174,19 +174,14 @@ impl Codegen<'_> {
             },
             // ---- Vec and slices
             (Ty::Vec(_), "into_boxed_slice" | "into_vec") => rf.clone(),
-            (Ty::Vec(_), "capacity") => {
-                let mut f = rf.clone();
-                f.push(".length");
-                f
-            }
+            (Ty::Vec(_), "capacity") => helper("capacity", vec![]),
             (Ty::Str, "capacity") => helper("utf8len", vec![]),
-            (Ty::Vec(_), "reserve" | "reserve_exact" | "shrink_to") => {
-                let a = self.gap_arg(a0);
-                let mut f = Frag::text("void (");
-                f.append(a).push(")");
-                f
+            (Ty::Vec(e), "reserve" | "reserve_exact") => {
+                let exact = Frag::text(format!("{}, {}", method == "reserve_exact", min_cap(e)));
+                helper("reserve", vec![self.gap_arg(a0), exact])
             }
-            (Ty::Vec(_), "shrink_to_fit") => Frag::text("undefined"),
+            (Ty::Vec(_), "shrink_to") => helper("shrinkTo", vec![self.gap_arg(a0)]),
+            (Ty::Vec(_), "shrink_to_fit") => helper("shrinkTo", vec![Frag::text("0")]),
             (Ty::Vec(_), "resize") => {
                 let (n, x) = (self.gap_arg(a0), self.gap_arg(a1));
                 helper("resize", vec![n, x])
@@ -266,9 +261,61 @@ impl Codegen<'_> {
                 };
                 helper("sliceSplit", vec![self.gap_arg(a0), Frag::text(mode)])
             }
-            (Ty::Vec(_), "try_reserve" | "try_reserve_exact") => {
-                let mut f = Frag::text("(void (");
-                f.append(self.gap_arg(a0)).push("), κσ.$okOf(undefined))");
+            (Ty::Vec(_), "chunk_by") => helper("chunkBy", vec![self.gap_arg(a0)]),
+            (Ty::Vec(_), "rchunks" | "rchunks_exact") => {
+                let n = self.gap_arg(a0);
+                let exact = method == "rchunks_exact";
+                helper("rchunks", vec![n, Frag::text(format!("{exact}, {loc}"))])
+            }
+            (Ty::Vec(_), "splitn" | "rsplitn") => {
+                let (n, f) = (self.gap_arg(a0), self.gap_arg(a1));
+                let rev = method == "rsplitn";
+                helper("sliceSplitN", vec![n, f, Frag::text(rev.to_string())])
+            }
+            (Ty::Vec(_), "select_nth_unstable" | "select_nth_unstable_by" | "select_nth_unstable_by_key") => {
+                let i = self.gap_arg(a0);
+                let (f, mode) = match method {
+                    "select_nth_unstable" => (Frag::text("null"), 0),
+                    "select_nth_unstable_by" => (self.gap_arg(a1), 1),
+                    _ => (self.gap_arg(a1), 2),
+                };
+                helper("selectNth", vec![i, f, Frag::text(format!("{mode}, {loc}"))])
+            }
+            (
+                Ty::Vec(_),
+                "split_first_chunk" | "split_last_chunk" | "split_first_chunk_mut" | "split_last_chunk_mut"
+                | "as_chunks" | "as_rchunks" | "as_chunks_mut" | "as_rchunks_mut",
+            ) => {
+                use ra_ap_syntax::ast::HasGenericArgs;
+                let n = match m.generic_arg_list()?.generic_args().next()? {
+                    ast::GenericArg::ConstArg(c) => self.gap_arg(c.expr().as_ref()),
+                    ast::GenericArg::TypeArg(t) => Frag::text(t.syntax().text().to_string()),
+                    _ => return None,
+                };
+                let mutable = method.ends_with("_mut");
+                let base = method.trim_end_matches("_mut");
+                if base.starts_with("split_") {
+                    let last = base == "split_last_chunk";
+                    helper("splitChunk", vec![n, Frag::text(format!("{last}, {mutable}, {loc}"))])
+                } else {
+                    let rev = base == "as_rchunks";
+                    helper("asChunks", vec![n, Frag::text(format!("{rev}, {mutable}, {loc}"))])
+                }
+            }
+            (Ty::Vec(_), "get_disjoint_mut") => {
+                let slots = self.types.slot_calls.contains(&self.range_of(m.syntax()));
+                helper("getDisjointMut", vec![self.gap_arg(a0), Frag::text(slots.to_string())])
+            }
+            (Ty::Vec(_), "extract_if") => {
+                let r = self.gap_range(a0)?;
+                let f = self.gap_arg(a1);
+                helper("extractIf", vec![r, f, Frag::text(loc)])
+            }
+            (Ty::Vec(e), "try_reserve" | "try_reserve_exact") => {
+                let exact = Frag::text(format!("{}, {}", method == "try_reserve_exact", min_cap(e)));
+                let mut f = Frag::text("(");
+                f.append(helper("reserve", vec![self.gap_arg(a0), exact]))
+                    .push(", κσ.$okOf(undefined))");
                 f
             }
             (Ty::Vec(_), "first_chunk" | "last_chunk" | "first_chunk_mut" | "last_chunk_mut") => {
@@ -554,5 +601,15 @@ impl Codegen<'_> {
             _ => return None,
         };
         Some((f, ty))
+    }
+}
+
+/// std's smallest non-zero `Vec` capacity for this element type: 8 for byte-sized elements, else
+/// 4 (1 for elements over 1 KiB, which aren't sized here).
+pub(crate) fn min_cap(e: &Ty) -> u32 {
+    use crate::ty::IntKind;
+    match e {
+        Ty::Int(IntKind::U8 | IntKind::I8) | Ty::Bool => 8,
+        _ => 4,
     }
 }

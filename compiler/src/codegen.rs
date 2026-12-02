@@ -742,6 +742,51 @@ fn type_last_name(t: &ast::Type) -> Option<String> {
     }
 }
 
+/// The methods that read or set a `String`'s capacity.
+fn is_capacity_method(m: &str) -> bool {
+    matches!(
+        m,
+        "capacity" | "reserve" | "reserve_exact" | "try_reserve" | "try_reserve_exact" | "shrink_to"
+            | "shrink_to_fit"
+    )
+}
+
+/// Whether the block around a `let` reads or sets the binding's capacity (`s.capacity()`,
+/// `s.reserve(n)`, ..). A `String` is a JS string, which can't carry one, so such a binding gets
+/// a variable for it.
+fn uses_capacity(l: &ast::LetStmt, name: &str) -> bool {
+    let Some(scope) = l.syntax().parent() else {
+        return false;
+    };
+    // (By tokens, so `println!("{}", s.capacity())` counts too.)
+    let tokens: Vec<_> = scope
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .collect();
+    tokens.windows(3).any(|w| {
+        w[0].text() == name && w[1].text() == "." && is_capacity_method(w[2].text())
+    })
+}
+
+/// `n` of `String::with_capacity(n)`.
+fn string_with_capacity_arg(e: &ast::Expr) -> Option<ast::Expr> {
+    let ast::Expr::CallExpr(c) = strip_parens_expr(e) else {
+        return None;
+    };
+    let ast::Expr::PathExpr(p) = c.expr()? else {
+        return None;
+    };
+    let path = p.path()?;
+    let owner = path.qualifier()?.segment()?.name_ref()?;
+    if owner.text() != "String" || path.segment()?.name_ref()?.text() != "with_capacity" {
+        return None;
+    }
+    let mut args = c.arg_list()?.args();
+    let n = args.next()?;
+    args.next().is_none().then_some(n)
+}
+
 fn strip_parens_expr(e: &ast::Expr) -> ast::Expr {
     match e {
         ast::Expr::ParenExpr(p) => p
@@ -990,6 +1035,7 @@ fn compile_text(
         param_drops: Vec::new(),
         guards: HashMap::new(),
         pending_guard: None,
+        str_caps: HashMap::new(),
         async_body: false,
         src,
         filename,
@@ -1173,6 +1219,9 @@ struct Codegen<'a> {
     /// just made to the block.
     guards: HashMap<String, String>,
     pending_guard: Option<String>,
+    /// `String` locals whose capacity is asked for or set: the local's JS name -> the JS variable
+    /// holding its capacity (0: what `len()` is; see `$capGrow`).
+    str_caps: HashMap<String, String>,
     /// The next block body is an `async` block's (emitted as a function body).
     async_body: bool,
     filename: &'a str,
@@ -2943,7 +2992,21 @@ impl<'a> Codegen<'a> {
         }
         let block_like = matches!(init, ast::Expr::BlockExpr(_) | ast::Expr::LoopExpr(_))
             || matches!(&init, ast::Expr::IfExpr(i) if !if_is_ternary(i));
-        let (js, ty) = if block_like {
+        // `let mut s = String::with_capacity(n);` with `s.capacity()` asked for later: `n` goes
+        // in `s`'s capacity variable.
+        let tracks_cap = uses_capacity(l, &name.text());
+        let mut cap_var = None;
+        let (js, ty) = if tracks_cap && let Some(n) = string_with_capacity_arg(&init) {
+            let (nf, _) = self.emit_expr(&n, Some(&Ty::Int(IntKind::Usize)));
+            let cap = self.temp();
+            self.line(Frag::mapped(start, format!("let {cap} = ")).append(nf).push(";").clone());
+            cap_var = Some(cap);
+            let js = self.fresh(name.text());
+            let mut f = Frag::mapped(start, "let ");
+            f.append(Frag::mapped(self.off(name.syntax()), js.clone())).push(" = \"\";");
+            self.line(f);
+            (js, Ty::Str)
+        } else if block_like {
             let js = self.fresh(name.text());
             self.line(Frag::mapped(start, format!("let {js};")));
             let ty = self.emit_into(&init, &Dest::Assign(js.clone()), declared.as_ref());
@@ -2972,6 +3035,14 @@ impl<'a> Codegen<'a> {
         } else {
             js
         };
+        if tracks_cap && ty == Ty::Str {
+            let cap = cap_var.unwrap_or_else(|| {
+                let cap = self.temp();
+                self.line(Frag::text(format!("let {cap} = 0;")));
+                cap
+            });
+            self.str_caps.insert(js.clone(), cap);
+        }
         self.declare(name.text(), Some(name.syntax()), Local { js, ty });
     }
 
@@ -5952,6 +6023,8 @@ impl<'a> Codegen<'a> {
                 f.wrap("Math.fround(", ")")
             }
             (Ty::Int(_) | Ty::Float { .. } | Ty::Unknown, Ty::Float { f32: false }) => f,
+            // `ordering as i32`: -1, 0 or 1 already.
+            (Ty::Ordering, Ty::Int(_)) => f,
             (a, b) if a == b => f,
             // `as Box<dyn Trait>` / `as Box<dyn Fn(..)>`: the same JS value.
             (_, Ty::Dyn(_, _) | Ty::Closure { .. }) => f,
@@ -7375,7 +7448,12 @@ impl<'a> Codegen<'a> {
                     Ty::Set(Box::new(Ty::Unknown)),
                 )
             }
-            // Capacity is only a hint; JS arrays grow on their own.
+            // JS arrays grow on their own; the runtime only remembers the capacity for
+            // `capacity()`.
+            ["Vec" | "vec", "with_capacity"] if c.arg_list().is_some_and(|l| l.args().count() == 1) => {
+                let n = self.emit_args(c.arg_list(), &[]).into_iter().next().unwrap();
+                (n.wrap("κσ.$withCap(", ")"), Ty::Vec(Box::new(Ty::Unknown)))
+            }
             ["Vec" | "vec", "new" | "with_capacity" | "default"] => {
                 (Frag::text("[]"), Ty::Vec(Box::new(Ty::Unknown)))
             }
@@ -8918,8 +8996,9 @@ impl<'a> Codegen<'a> {
                         rf.clone().wrap("(", " ** ").append(a(0)).push(")").clone(),
                         rt.clone(),
                     ),
+                    // Rust ignores a NaN operand; `Math.max` / `Math.min` return NaN.
                     "min" | "max" => (
-                        fcall(&format!("Math.{m}"), vec![rf.clone(), a(0)]),
+                        fcall(&format!("κσ.$f{m}"), vec![rf.clone(), a(0)]),
                         rt.clone(),
                     ),
                     "atan2" => (fcall("Math.atan2", vec![rf.clone(), a(0)]), rt.clone()),
@@ -9649,6 +9728,23 @@ impl<'a> Codegen<'a> {
             out.append(f).push(")(").append(cell).push(")");
             return (out, ty);
         }
+        // `Some(2).get_or_insert_with(..)` / `None.take()`: a temporary, bound to a fresh
+        // variable that's the place.
+        if matches!(
+            method,
+            "take" | "take_if" | "replace" | "get_or_insert" | "get_or_insert_with" | "get_or_insert_default" | "insert"
+        ) && self.recv_override.is_none()
+            && is_option_literal(&strip_parens_expr(recv))
+        {
+            let t = self.temp();
+            let rty = self.ty_of(recv.syntax()).unwrap_or(Ty::Unknown);
+            self.recv_override = Some((self.range_of(recv.syntax()), t.clone(), rty));
+            let (f, ty) = self.emit_method(m);
+            self.recv_override = None;
+            let mut out = Frag::text(format!("(({t}) => "));
+            out.append(f).push(")(").append(rf).push(")");
+            return (out, ty);
+        }
         let bound = |cg: &Self| {
             cg.recv_override
                 .as_ref()
@@ -9786,6 +9882,49 @@ impl<'a> Codegen<'a> {
                 None => self.no_method(m.syntax(), method, &opt),
             },
             "take" => (swap(self, Frag::text("null")), opt),
+            // `o.take_if(|x| ..)`: taken when it holds a value the predicate accepts.
+            // (A number, string or bool the closure may write: it gets a slot over the place.)
+            "take_if"
+                if matches!(
+                    m.arg_list().and_then(|l| l.args().next()).map(|a| strip_parens_expr(&a)),
+                    Some(ast::Expr::ClosureExpr(c)) if c
+                        .param_list()
+                        .and_then(|l| l.params().next())
+                        .and_then(|p| match p.pat()? {
+                            ast::Pat::IdentPat(ip) => ip.name(),
+                            _ => None,
+                        })
+                        .is_some_and(|n| self.types.slot_bindings.contains(&self.range_of(n.syntax())))
+                ) =>
+            {
+                let slot = match self.opt_slot(recv) {
+                    Some(s) => s,
+                    None => {
+                        let js = rf.plain();
+                        Frag::text(format!("κσ.$optSlot(κσ.$cell(() => {js}, ($v) => {{ {js} = $v; }}), 0, null)"))
+                    }
+                };
+                let t = self.temp();
+                let mut f = Frag::text(format!("(({t}) => {t} !== null && ("));
+                f.append(a(0))
+                    .push(format!(")({t}) ? "))
+                    .append(swap(self, Frag::text("null")))
+                    .push(" : null)(")
+                    .append(slot)
+                    .push(")");
+                (f, opt)
+            }
+            "take_if" => {
+                let mut f = rf.clone().wrap("(", " != null && (");
+                f.append(a(0))
+                    .push(")(κσ.$unsome(")
+                    .append(rf.clone())
+                    .push(")) ? ")
+                    .append(swap(self, Frag::text("null")))
+                    .push(" : null)");
+                (f, opt)
+            }
+            "xor" => (helper("optXor", vec![a(0)], None), opt),
             "replace" => (swap(self, a(0)), opt),
             // `*self.timer.as_mut().unwrap() += 1`: a slot over the place (null for `None`).
             "as_mut" | "as_deref_mut"
@@ -12265,5 +12404,22 @@ fn ty_pointee(t: &Option<Ty>) -> &Ty {
         Some(Ty::Ptr { inner, .. }) => inner,
         Some(t) => t,
         None => &Ty::Unknown,
+    }
+}
+
+/// `Some(..)` / `None` (or `Option::Some(..)`) written in place: a temporary option.
+fn is_option_literal(e: &ast::Expr) -> bool {
+    let last = |p: Option<ast::Path>| {
+        p.and_then(|p| p.segment())
+            .and_then(|s| s.name_ref())
+            .map(|n| n.text().to_string())
+    };
+    match e {
+        ast::Expr::PathExpr(p) => last(p.path()).as_deref() == Some("None"),
+        ast::Expr::CallExpr(c) => match c.expr() {
+            Some(ast::Expr::PathExpr(p)) => last(p.path()).as_deref() == Some("Some"),
+            _ => false,
+        },
+        _ => false,
     }
 }

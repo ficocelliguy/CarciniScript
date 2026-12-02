@@ -1034,6 +1034,7 @@ function decodeMappings(mappings) {
 // --- diagnostics: programs rustc rejects, and the error each must produce (line:col prefix).
 // The `fn main` wrapper is added; bodies start on line 2.
 const rejected = [
+  ["a type error in an `impl fmt::Octal` body", "}\nstruct X;\nimpl std::fmt::Octal for X {\n    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n        let x: i32 = \"s\";\n        Ok(())\n    }\n}\nfn f() {", "6:22 mismatched types"],
   ["a false `assert!` in a `const`", "}\nconst N: usize = 4;\nconst _: () = assert!(N > 5, \"too small\");\nfn f() {", "4:15 evaluation panicked: too small"],
   ["a false `const_assert!`", "}\nuse static_assertions::const_assert;\nconst N: usize = 4;\nconst_assert!(N > 5);\nfn f() {", "5:1 evaluation panicked: assertion failed: N > 5"],
   ["`assert_eq_size!` of different sizes", "}\nuse static_assertions::*;\nassert_eq_size!(u32, u64);\nfn f() {", "4:1 evaluation panicked: assertion failed: ::std::mem::size_of::<u32>() == ::std::mem::size_of::<u64>()"],
@@ -1124,6 +1125,8 @@ const rejected = [
     "3:5 cannot borrow `m` as mutable, as it is not declared as mutable",
   ],
   ["closure argument type", 'let f = |x: i32| x + 1;\n    f("a");', "3:7 mismatched types: expected `i32`, found `&str`"],
+  ["closure parameter `&` for a by-value item", "let b = (1..5).is_sorted_by_key(|x: &i32| -x);", "2:41 type mismatch in closure arguments: `is_sorted_by_key` passes `Self::Item`, but this parameter is `&i32`"],
+  ["closure parameter missing the `&` of `&Self::Item`", "let n = (1..5).filter(|x: i32| x > 2).count();", "2:31 type mismatch in closure arguments: `filter` passes `&Self::Item`, but this parameter is `i32`"],
   ["closure arity", "let f = |x: i32| x + 1;\n    f(1, 2);", "3:5 this closure takes 1 argument but 2 were supplied"],
   ["calling a non-function", "let x = 5;\n    x(1);", "3:5 expected function, found `{integer}`"],
   ["closure returning the wrong type", "let v = vec![1, 2];\n    v.iter().filter(|x| 1);", "3:25 mismatched types: expected `bool`, found integer"],
@@ -1224,6 +1227,8 @@ const rejected = [
   ["non-exhaustive match on an array names the missing value", "match [true, false] { [true, _] => {} }", "2:11 non-exhaustive patterns: `[false, true]` not covered"],
   ["array pattern of the wrong length", "match [1, 2, 3] { [a, b] => {} }", "2:11 non-exhaustive patterns: `[_, _, _]` not covered"],
   ["refutable array pattern in let", "let [a, 1] = [1, 2];", "2:9 refutable pattern in local binding"],
+  ["array::from_fn of an array, not a closure", "let p: [&str; 3] = [\"r\", \"g\", \"b\"];\n    let a: [&str; 3] = std::array::from_fn(p);", "3:44 expected an `FnMut(usize)` closure, found `p`"],
+  ["array::from_fn with no length written", "let a = std::array::from_fn(|i| i);\n    println!(\"{:?}\", a);", "2:13 type annotations needed"],
   ["refutable nested array pattern in for", "for [k, 0] in [[1, 2], [3, 4]] {}", "2:9 refutable pattern in `for` loop binding"],
   ["associated type bound not met", "}\nfn f<I: IntoIterator<Item: std::fmt::Display>>(i: I) {}\nfn g() {\n    f(vec![vec![1]]);", "5:5 the trait bound `Vec<i32>: Display` is not satisfied"],
   ["associated type bound in an argument not met", "}\nfn f(i: impl Iterator<Item: std::fmt::Display>) {}\nfn g() {\n    f(vec![vec![1]].into_iter());", "5:5 the trait bound `Vec<i32>: Display` is not satisfied"],
@@ -1756,6 +1761,46 @@ for (const [label, files, want] of rejectedFiles) {
       "Vec methods after `.`",
       () => completions(src.replace("    t.", "    v."), "svc.rs", 8, 7).some((c) => c.label === "binary_search"),
       true,
+    ],
+    [
+      "std completions include slice splitting and capacity methods",
+      () => {
+        const labels = completions(src.replace("    t.", "    v."), "svc.rs", 8, 7).map((c) => c.label);
+        return ["partition_point", "split_at_checked", "chunks_exact", "resize_with", "try_reserve"].filter((m) => !labels.includes(m)).join(",");
+      },
+      "",
+    ],
+    [
+      "hover on a slice method added to the docs",
+      () => hover(src.replace("    t.", "    let p = v.partition_point(|x| *x < 2);"), "svc.rs", 8, 17)?.contents,
+      "fn partition_point(&self, pred: impl FnMut(&i32) -> bool) -> usize\n```\n*[i32]*\n\nReturns the index of the partition point",
+    ],
+    [
+      "hover on an integer method added to the docs",
+      () => hover(src.replace("    t.", "    let m = 7u32.checked_next_power_of_two();"), "svc.rs", 8, 19)?.contents,
+      "fn checked_next_power_of_two(self) -> Option<u32>\n```\n*u32*\n\nReturns the smallest power of two",
+    ],
+    [
+      "bool methods after `.`",
+      () => completions(src.replace("    t.", "    let b = true;\n    b."), "svc.rs", 9, 7).map((c) => c.label).join(","),
+      "then,then_some,to_string",
+    ],
+    [
+      "range methods after `.` carry docs",
+      () => {
+        const c = completions(src.replace("    t.", "    let r = 0..3;\n    r."), "svc.rs", 9, 7);
+        const rev = c.find((c) => c.label === "rev");
+        return `${c.some((c) => c.label === "contains")} ${rev && rev.documentation}`;
+      },
+      "true Reverses an iterator's direction.",
+    ],
+    [
+      "completion details for a char method added to the docs",
+      () => {
+        const c = completions(src.replace("    t.", "    'a'."), "svc.rs", 8, 9).find((c) => c.label === "len_utf16");
+        return c && `${c.detail} | ${c.documentation}`;
+      },
+      "fn len_utf16(self) -> usize | Returns the number of 16-bit code units",
     ],
   ];
   // `///` doc comments show in hover.

@@ -74,6 +74,7 @@ pub fn is_std_error(name: &str) -> bool {
             | "DecodeUtf16Error"
             | "BorrowError"
             | "BorrowMutError"
+            | "GetDisjointMutError"
             | "serde_json::Error"
     )
 }

@@ -245,6 +245,10 @@ pub(crate) fn with_prelude(
         "NumBounded",
         "NumToPrimitive",
         "NumFromPrimitive",
+        "NumBig",
+        "NumToBig",
+        "NumParseBigIntError",
+        "NumNum",
         "__num_",
     ];
     if num_names.iter().any(|n| text.contains(n)) && !text.contains("// (num prelude)") {

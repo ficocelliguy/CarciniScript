@@ -1151,6 +1151,7 @@ pub(crate) const BUNDLED: &[&str] = &[
     "num",
     "num_traits",
     "num_integer",
+    "num_bigint",
     "tokio",
     "futures",
     "rand_distr",

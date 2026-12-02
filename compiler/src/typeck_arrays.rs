@@ -61,25 +61,168 @@ thread_local! {
 /// `[T; N]` with `N` a const parameter of a function or `impl` that holds the `try_into()` call
 /// being looked at (`PARAM_LEN`): records `N`.
 fn param_len(t: &ast::Type) -> Option<usize> {
-    use ra_ap_syntax::ast::HasGenericParams;
     let ast::Type::ArrayType(a) = t else { return None };
     let name = a.const_arg()?.syntax().text().to_string().trim().to_string();
     let call = PARAM_LEN.with(|p| p.borrow().0.clone())?;
-    let declares = |gl: Option<ast::GenericParamList>| {
-        gl.into_iter().flat_map(|l| l.generic_params()).any(|g| {
-            matches!(g, ast::GenericParam::ConstParam(cp)
-                if ra_ap_syntax::ast::HasName::name(&cp).is_some_and(|n| n.text() == name.as_str()))
-        })
-    };
-    let item = a.syntax().ancestors().find(|n| {
-        ast::Fn::cast(n.clone()).is_some_and(|f| declares(f.generic_param_list()))
-            || ast::Impl::cast(n.clone()).is_some_and(|i| declares(i.generic_param_list()))
-    })?;
+    let item = const_param_item(a.syntax(), &name)?;
     if !item.text_range().contains_range(call.text_range()) {
         return None;
     }
     PARAM_LEN.with(|p| p.borrow_mut().1 = Some(name));
     Some(PARAM_SENTINEL)
+}
+
+/// The function or `impl` around `at` that declares the const parameter `name`.
+fn const_param_item(at: &ra_ap_syntax::SyntaxNode, name: &str) -> Option<ra_ap_syntax::SyntaxNode> {
+    use ra_ap_syntax::ast::HasGenericParams;
+    let declares = |gl: Option<ast::GenericParamList>| {
+        gl.into_iter().flat_map(|l| l.generic_params()).any(|g| {
+            matches!(g, ast::GenericParam::ConstParam(cp)
+                if ra_ap_syntax::ast::HasName::name(&cp).is_some_and(|n| n.text() == name))
+        })
+    };
+    at.ancestors().find(|n| {
+        ast::Fn::cast(n.clone()).is_some_and(|f| declares(f.generic_param_list()))
+            || ast::Impl::cast(n.clone()).is_some_and(|i| declares(i.generic_param_list()))
+    })
+}
+
+thread_local! {
+    /// How many array levels into the type the code around it writes the length being looked
+    /// for sits: 1 for the inner `from_fn` of `from_fn(|i| from_fn(|j| ..))`, else 0.
+    static ARRAY_LEVEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The value of the const parameter `param` of the file's function `f` that its call `c` takes
+/// from what the code around the call writes, through `f`'s written return type:
+/// `let z: [u8; 3] = zeros();` with `fn zeros<const M: usize>() -> [u8; M]` (also `Option<[T; M]>`,
+/// `[[T; M]; 2]`, ..), as for `try_into()`.
+pub fn const_arg_from_ret(c: &ast::CallExpr, f: &ast::Fn, param: &str, ext: ExtParams) -> Option<TryLen> {
+    let ret = f.ret_type()?.ty()?;
+    let (path, level) = const_param_place(&ret, param)?;
+    PARAM_LEN.with(|p| *p.borrow_mut() = (Some(c.syntax().clone()), None));
+    ARRAY_LEVEL.with(|l| l.set(level));
+    let n = slot_len(c.syntax().clone(), path, 0, ext);
+    ARRAY_LEVEL.with(|l| l.set(0));
+    let (_, found) = PARAM_LEN.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    match (n, found) {
+        (Some(PARAM_SENTINEL), Some(name)) => Some(TryLen::Param(name)),
+        (Some(PARAM_SENTINEL), None) | (None, _) => None,
+        (Some(n), _) => Some(TryLen::Lit(n)),
+    }
+}
+
+/// Where in the type `t` an array of length `param` is: the generic arguments to take (as
+/// `len_at`'s path), then how many array levels in (`Option<[[u8; 2]; M]>` → `([0], 0)`,
+/// `[[u8; M]; 2]` → `([], 1)`).
+fn const_param_place(t: &ast::Type, param: &str) -> Option<(Vec<usize>, usize)> {
+    use ra_ap_syntax::ast::HasGenericArgs;
+    match t {
+        ast::Type::RefType(r) => const_param_place(&r.ty()?, param),
+        ast::Type::ParenType(p) => const_param_place(&p.ty()?, param),
+        ast::Type::ArrayType(a) => {
+            if a.const_arg().is_some_and(|c| c.syntax().text().to_string().trim() == param) {
+                return Some((Vec::new(), 0));
+            }
+            match const_param_place(&a.ty()?, param)? {
+                (p, l) if p.is_empty() => Some((p, l + 1)),
+                _ => None,
+            }
+        }
+        ast::Type::PathType(p) => {
+            let args = p.path()?.segment()?.generic_arg_list()?;
+            let tys = args.generic_args().filter_map(|a| match a {
+                ast::GenericArg::TypeArg(a) => a.ty(),
+                _ => None,
+            });
+            tys.enumerate().find_map(|(i, t)| {
+                let (mut p, l) = const_param_place(&t, param)?;
+                p.insert(0, i);
+                Some((p, l))
+            })
+        }
+        _ => None,
+    }
+}
+
+impl Checker<'_> {
+    /// `let z: [u8; 3] = zeros();`: the const arguments (`targs`, by `names`) of a call `c` of
+    /// the file's function `name` that nothing else settled, from the slot it fills.
+    pub(super) fn const_args_from_slot(&mut self, c: &ast::CallExpr, name: &str, names: &[String], targs: &[Ty]) {
+        use ra_ap_syntax::ast::HasGenericParams;
+        let unbound: Vec<(usize, &String)> = names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| targs.get(*i).is_some_and(|t| matches!(self.shallow(t), Ty::Var(_))))
+            .collect();
+        if unbound.is_empty() {
+            return;
+        }
+        // (In a re-parsed macro argument, `println!("{}", sum(zeros()))`, the whole file's.)
+        let in_macro = self.base != 0;
+        let f = file_fn(c.syntax(), name).or_else(|| {
+            let root = in_macro.then(|| {
+                self.file_root
+                    .get_or_init(|| {
+                        ast::SourceFile::parse(self.src, crate::macros::EDITION).tree().syntax().clone()
+                    })
+                    .clone()
+            })?;
+            file_fn(&root, name)
+        });
+        let Some(f) = f else { return };
+        let consts: Vec<String> = f
+            .generic_param_list()
+            .into_iter()
+            .flat_map(|l| l.generic_params())
+            .filter_map(|g| match g {
+                ast::GenericParam::ConstParam(cp) => {
+                    Some(ra_ap_syntax::ast::HasName::name(&cp)?.text().to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        for (i, n) in unbound {
+            if !consts.contains(n) {
+                continue;
+            }
+            let ext = |fname: &str| {
+                let sig = self.fns.get(fname).or_else(|| self.fns.get(fname.rsplit("::").next()?))?;
+                (in_macro || sig.module.is_some()).then(|| sig.written_params.clone())
+            };
+            let v = match const_arg_from_ret(c, &f, n, &ext) {
+                Some(TryLen::Lit(v)) => {
+                    // (`let [a, b] = idx();` with `-> [T; M]`: the array's length, for the
+                    // pattern.)
+                    let outer = f.ret_type().and_then(|r| r.ty()).and_then(|t| const_param_place(&t, n));
+                    if outer == Some((Vec::new(), 0)) {
+                        self.std_array_dims.insert(c.syntax().text_range(), vec![v]);
+                    }
+                    Ty::ConstVal(v.to_string())
+                }
+                Some(TryLen::Param(p)) => Ty::Param(p),
+                None => continue,
+            };
+            self.unify(&targs[i], &v);
+        }
+    }
+}
+
+/// The element type of an array type (through references), `levels` times.
+fn array_elem_at(t: &ast::Type, levels: usize) -> Option<ast::Type> {
+    let mut t = t.clone();
+    for _ in 0..levels {
+        loop {
+            t = match t {
+                ast::Type::RefType(r) => r.ty()?,
+                ast::Type::ParenType(p) => p.ty()?,
+                _ => break,
+            };
+        }
+        let ast::Type::ArrayType(a) = t else { return None };
+        t = a.ty()?;
+    }
+    Some(t)
 }
 
 /// The written parameter types of another file's function (`util::parse` / an imported `parse`).
@@ -163,6 +306,18 @@ fn slot_len(
                 if let Some(t) = l.ty() {
                     return len_at(&t, &path);
                 }
+                // `let [a, b, c] = s.try_into().unwrap();`: the pattern's element count.
+                if let Some(ast::Pat::SlicePat(sp)) = l.pat().map(|p| super::strip_pat(&p)) {
+                    if !path.is_empty() || ARRAY_LEVEL.with(|l| l.get()) > 0 {
+                        return None;
+                    }
+                    let rest = sp.pats().any(|p| match p {
+                        ast::Pat::RestPat(_) => true,
+                        ast::Pat::IdentPat(ip) => matches!(ip.pat(), Some(ast::Pat::RestPat(_))),
+                        _ => false,
+                    });
+                    return (!rest).then(|| sp.pats().count());
+                }
                 // `let a = s.try_into()?;`: where `a` goes after it.
                 let ast::Pat::IdentPat(ip) = l.pat()? else { return None };
                 let name = ra_ap_syntax::ast::HasName::name(&ip)?.text().to_string();
@@ -181,7 +336,7 @@ fn slot_len(
                     let name = fpath.segment()?.name_ref()?.text().to_string();
                     // `u32::from_le_bytes(..)`: the integer's size in bytes.
                     if matches!(name.as_str(), "from_le_bytes" | "from_be_bytes" | "from_ne_bytes") {
-                        if !path.is_empty() {
+                        if !path.is_empty() || ARRAY_LEVEL.with(|l| l.get()) > 0 {
                             return None;
                         }
                         let ty = fpath.qualifier()?.segment()?.name_ref()?.text().to_string();
@@ -286,7 +441,15 @@ fn slot_len(
                 {
                     return None;
                 }
-                return len_at(&place_written_type(&b.lhs()?)?, &path);
+                let lhs = b.lhs()?;
+                if let Some(t) = place_written_type(&lhs) {
+                    return len_at(&t, &path);
+                }
+                // `a = from_fn(..)` with `let mut a = [0u8; 4];`: the local's initializer.
+                if !path.is_empty() {
+                    return None;
+                }
+                return array_dims_in_file(&lhs, 0).get(ARRAY_LEVEL.with(|l| l.get())).copied();
             }
             // `match s.try_into() { Ok(b) => a = b, .. }` / `if let Ok(b) = s.try_into() { a = b }`
             // with `let mut a: [u8; 4]`: what the `Ok` binding is assigned to.
@@ -475,6 +638,7 @@ fn len_at(t: &ast::Type, path: &[usize]) -> Option<usize> {
             .nth(i)?;
         t = arg;
     }
+    let t = array_elem_at(&t, ARRAY_LEVEL.with(|l| l.get()))?;
     type_len(&t).or_else(|| param_len(&t))
 }
 
@@ -1242,8 +1406,12 @@ pub fn array_type_dims(t: &ast::Type) -> Vec<usize> {
 /// `[T; N]` with `const N: usize = 4;` in the file: 4.
 fn const_len(a: &ast::ArrayType) -> Option<usize> {
     let name = a.const_arg()?.syntax().text().to_string();
-    let name = name.trim();
-    let root = a.syntax().ancestors().last()?;
+    named_const_len(a.syntax(), name.trim())
+}
+
+/// The value of the `const name: usize` of the file that holds `at`, when it's a literal.
+fn named_const_len(at: &ra_ap_syntax::SyntaxNode, name: &str) -> Option<usize> {
+    let root = at.ancestors().last()?;
     let body = file_items(&root, |i| i.consts.get(name).cloned())?.body()?;
     body.syntax()
         .text()
@@ -1555,6 +1723,13 @@ impl Checker<'_> {
         {
             return Ty::Result(Box::new(self.with_dims(&t, &[n])), err);
         }
+        // `v.get_disjoint_mut([i, j])`: `Result<[&mut T; 2], _>`.
+        if let ast::Expr::MethodCallExpr(m) = super::strip_parens(e)
+            && let Some(dims) = self.std_array_dims.get(&m.syntax().text_range())
+            && let Ty::Result(t, err) = self.zonk(ty)
+        {
+            return Ty::Result(Box::new(self.with_dims(&t, dims)), err);
+        }
         let adt_of = |r: &ast::Expr| match self.raw.get(&self.range(r.syntax())).map(|t| self.zonk(t)) {
             Some(Ty::Adt(n, _)) => Some(n),
             _ => None,
@@ -1693,17 +1868,25 @@ fn struct_name(t: &ast::Type) -> Option<String> {
 }
 
 /// The length of the array `std::array::from_fn(f)` (the call `c`) makes: its turbofish
-/// (`from_fn::<u8, 3, _>`), else what the code around it writes, as for `try_into()`. An inner
-/// `from_fn` in the closure of an outer one (`from_fn(|i| from_fn(|j| ..))`) takes its length
-/// from one level into the outer one's `let` annotation (`[[i32; 2]; 3]`).
-pub fn array_from_fn_len(c: &ast::CallExpr, ext: ExtParams) -> Option<usize> {
+/// (`from_fn::<u8, 3, _>`, `from_fn::<_, N, _>` with a `const N` of the file or a const
+/// parameter), else what the code around it writes, as for `try_into()`. An inner `from_fn` in
+/// the closure of an outer one (`from_fn(|i| from_fn(|j| ..))`) takes its length from one level
+/// into the outer one's slot (`let c: [[i32; 2]; 3]`, a struct field, a parameter, ..).
+pub fn array_from_fn_len(c: &ast::CallExpr, ext: ExtParams) -> Option<TryLen> {
     use ra_ap_syntax::ast::HasGenericArgs;
     use ra_ap_syntax::SyntaxKind;
-    let turbofish = |c: &ast::CallExpr| -> Option<usize> {
+    let turbofish = |c: &ast::CallExpr| -> Option<TryLen> {
         let ast::Expr::PathExpr(pe) = c.expr()? else { return None };
         let gl = pe.path()?.segment()?.generic_arg_list()?;
         let n = gl.generic_args().nth(1)?;
-        n.syntax().text().to_string().trim().trim_end_matches("usize").replace('_', "").parse().ok()
+        let text = n.syntax().text().to_string().trim().to_string();
+        if let Ok(n) = text.trim_end_matches("usize").replace('_', "").parse() {
+            return Some(TryLen::Lit(n));
+        }
+        if let Some(n) = named_const_len(c.syntax(), &text) {
+            return Some(TryLen::Lit(n));
+        }
+        const_param_item(c.syntax(), &text).map(|_| TryLen::Param(text))
     };
     if let Some(n) = turbofish(c) {
         return Some(n);
@@ -1744,9 +1927,18 @@ pub fn array_from_fn_len(c: &ast::CallExpr, ext: ExtParams) -> Option<usize> {
         level += 1;
         call = outer;
     }
-    if level == 0 {
-        return slot_len(c.syntax().clone(), vec![], 0, ext);
+    // (An outer call's turbofish gives only its own length.)
+    if level > 0 && turbofish(&call).is_some() {
+        return None;
     }
-    let l = call.syntax().parent().and_then(ast::LetStmt::cast)?;
-    array_type_dims(&l.ty()?).get(level).copied()
+    PARAM_LEN.with(|p| *p.borrow_mut() = (Some(c.syntax().clone()), None));
+    ARRAY_LEVEL.with(|l| l.set(level));
+    let n = slot_len(call.syntax().clone(), vec![], 0, ext);
+    ARRAY_LEVEL.with(|l| l.set(0));
+    let (_, param) = PARAM_LEN.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    match (n, param) {
+        (Some(PARAM_SENTINEL), Some(name)) => Some(TryLen::Param(name)),
+        (Some(PARAM_SENTINEL), None) | (None, _) => None,
+        (Some(n), _) => Some(TryLen::Lit(n)),
+    }
 }

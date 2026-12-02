@@ -1408,6 +1408,19 @@ impl Checker<'_> {
                     };
                     Some(Conv::Wrap { js: js.into() })
                 }
+                // `[1, 2].into()` as a `HashSet` / `HashMap` (from an array, as std has it).
+                (Ty::Vec(e), Ty::Set(_) | Ty::Map(..)) if into_source_is_array(&node) => {
+                    let (items, js) = match &t {
+                        Ty::Set(x) => ((**x).clone(), "κσ.HashSet.from"),
+                        Ty::Map(k, v) => (
+                            Ty::Tuple(vec![(**k).clone(), (**v).clone()]),
+                            "κσ.HashMap.from",
+                        ),
+                        _ => unreachable!(),
+                    };
+                    self.unify(e, &items);
+                    Some(Conv::Wrap { js: js.into() })
+                }
                 (
                     Ty::Coll(crate::ty::Coll::VecDeque | crate::ty::Coll::BinaryHeap, view),
                     Ty::Vec(e),
@@ -2140,4 +2153,13 @@ impl Checker<'_> {
                 })
             })
     }
+}
+
+/// Whether what `x.into()` (or an `impl Into<T>` argument) converts is an array.
+fn into_source_is_array(node: &SyntaxNode) -> bool {
+    let src = match ast::MethodCallExpr::cast(node.clone()) {
+        Some(m) => m.receiver(),
+        None => ast::Expr::cast(node.clone()),
+    };
+    src.is_some_and(|e| !super::array_dims_in_file(&e, 0).is_empty())
 }

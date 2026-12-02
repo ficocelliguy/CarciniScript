@@ -209,7 +209,7 @@ node's `--cpu-prof`, which keeps the wasm's function names.
 
 ## Known bugs
 
-Found in passing and not fixed yet (checked against the current tree, 2026-11-30). Gaps that are
+Found in passing and not fixed yet (checked against the current tree, 2026-12-02). Gaps that are
 by design or long-standing differences from rustc are in `RUST_GAPS.md`.
 
 None open.

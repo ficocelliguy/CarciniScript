@@ -909,7 +909,7 @@ impl Checker<'_> {
                 }
                 match name.as_str() {
                     // A map's `iter_mut()` yields `(k, slot)`.
-                    "iter_mut" if self.slot_calls.contains(&self.range(m.syntax())) => {
+                    "iter_mut" | "range_mut" if self.slot_calls.contains(&self.range(m.syntax())) => {
                         let map = self.raw.get(&self.range(recv.syntax())).is_some_and(|t| {
                             match self.zonk(t) {
                                 Ty::Map(..) => true,

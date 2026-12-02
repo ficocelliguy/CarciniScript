@@ -2843,6 +2843,8 @@ impl Checker<'_> {
                             | "Hasher"
                             | "BuildHasher"
                     ) && crate::adt::op_method(t).is_none()
+                        // (`impl fmt::LowerHex`: its `fmt` is `fmt$LowerHex`.)
+                        && !crate::adt::is_num_fmt_trait(t)
                         && !self.adts.traits.contains_key(t)
                 })
             {

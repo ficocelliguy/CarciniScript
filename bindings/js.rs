@@ -384,6 +384,63 @@ pub fn __io_bytes(data: JsAny) -> Vec<u8>;
 #[js = "κσ.$exitWith"]
 pub fn __exit_with(code: i32, text: &str, to_stdout: bool) -> !;
 
+// ---- num-bigint (for the bundled `num`'s `BigUint` / `BigInt`: a JS BigInt in `__v`)
+
+/// (An operand as a BigInt: a number, a BigInt, or a `BigUint` / `BigInt`.)
+#[js = "κσ.$bn.of"]
+pub fn __bn_of(x: JsAny) -> u128;
+/// (`a op b`: `+ - * / % & | ^ << >>`, or `neg`; unsigned results below zero panic.)
+#[js = "κσ.$bn.op"]
+pub fn __bn_op(op: &str, a: JsAny, b: JsAny, signed: bool) -> u128;
+/// (`sqrt`, `cbrt`, `nth_root`, `pow`, `abs`, `signum`, `gcd`, `lcm`, `div_floor`, `mod_floor`, `div_ceil`.)
+#[js = "κσ.$bn.fn"]
+pub fn __bn_fn(name: &str, a: JsAny, b: JsAny, signed: bool) -> u128;
+/// (`a.modpow(e, m)`, floored as num-bigint's.)
+#[js = "κσ.$bn.modpow"]
+pub fn __bn_modpow(a: JsAny, e: JsAny, m: JsAny, signed: bool) -> u128;
+/// (`bits`, `count_ones`.)
+#[js = "κσ.$bn.num"]
+pub fn __bn_num(name: &str, a: JsAny) -> u64;
+/// (`trailing_zeros`: `None` for zero.)
+#[js = "κσ.$bn.num"]
+pub fn __bn_num_opt(name: &str, a: JsAny) -> Option<u64>;
+/// (Bit `i` of the two's complement value.)
+#[js = "κσ.$bn.bit"]
+pub fn __bn_bit(a: JsAny, i: u64) -> bool;
+/// (`a` with bit `i` set or cleared.)
+#[js = "κσ.$bn.setBit"]
+pub fn __bn_set_bit(a: JsAny, i: u64, value: bool) -> u128;
+/// (The value as a number when it's within [lo, hi].)
+#[js = "κσ.$bn.to"]
+pub fn __bn_to(a: JsAny, lo: i128, hi: u128) -> Option<f64>;
+/// (As `__bn_to`, for `to_u64` / `to_usize`: exact to 2^53, as a `u64` is.)
+#[js = "κσ.$bn.to"]
+pub fn __bn_to_u64(a: JsAny, lo: i128, hi: u128) -> Option<u64>;
+/// (As `__bn_to`, for `to_i64` / `to_isize`.)
+#[js = "κσ.$bn.to"]
+pub fn __bn_to_i64(a: JsAny, lo: i128, hi: u128) -> Option<i64>;
+/// (The nearest `f64`.)
+#[js = "κσ.$bn.toF64"]
+pub fn __bn_to_f64(a: JsAny) -> f64;
+/// (`to_biguint()`: `None` below zero.)
+#[js = "κσ.$bn.toUnsigned"]
+pub fn __bn_to_unsigned(x: JsAny) -> Option<u128>;
+/// (`to_bigint()`: `None` for a float that isn't finite.)
+#[js = "κσ.$bn.toSigned"]
+pub fn __bn_to_signed(x: JsAny) -> Option<u128>;
+/// (`from_str_radix`: `None` when it fails.)
+#[js = "κσ.$bn.parse"]
+pub fn __bn_parse(s: &str, radix: u32, signed: bool) -> Option<u128>;
+/// (Whether a failed parse was of an empty string.)
+#[js = "κσ.$bn.parseEmpty"]
+pub fn __bn_parse_empty(s: &str, signed: bool) -> bool;
+/// (`to_str_radix`.)
+#[js = "κσ.$bn.str"]
+pub fn __bn_str(a: JsAny, radix: u32) -> String;
+/// (Writes the value to a `Formatter` in `radix`, `prefix` with `{:#}`.)
+#[js = "κσ.$bn.fmt"]
+pub fn __bn_fmt(f: JsAny, a: JsAny, radix: u32, prefix: &str, upper: bool);
+
 // ---- React (for the bundled `react` crate and `jsx!`)
 
 /// A React node: what `jsx!` and `react::h` make, and what `ns.print_raw` shows.

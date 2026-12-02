@@ -87,6 +87,53 @@ impl Codegen<'_> {
     }
 
     /// Methods from `typeck_std`; `None` when `method` isn't one of them.
+    /// `s.capacity()` / `s.reserve(n)` / `s.shrink_to(n)` / .. on a `String` local with a
+    /// capacity variable (see `uses_capacity`). `None` otherwise: other strings' capacity is
+    /// their length.
+    pub(super) fn str_capacity(
+        &mut self,
+        m: &ast::MethodCallExpr,
+        rf: &Frag,
+        method: &str,
+    ) -> Option<Frag> {
+        let ast::Expr::PathExpr(p) = crate::typeck::strip_parens(&m.receiver()?) else {
+            return None;
+        };
+        let name = p.path()?.as_single_name_ref()?.text().to_string();
+        let local = self.lookup(&name)?;
+        let cap = self.str_caps.get(&local.js)?.clone();
+        let mut len = Frag::text("κσ.$utf8len(");
+        len.append(rf.clone()).push(")");
+        let arg = |cg: &mut Self| cg.arg_frags(m).into_iter().next().unwrap_or_else(|| Frag::text("0"));
+        let set = |how: &str, rest: Frag| {
+            let mut f = Frag::text(format!("({cap} = κσ.${how}("));
+            f.append(len.clone()).push(format!(", {cap}, ")).append(rest).push("))");
+            f
+        };
+        Some(match method {
+            "capacity" => {
+                let mut f = Frag::text(format!("({cap} = κσ.$capGrow("));
+                f.append(len.clone()).push(format!(", {cap}))"));
+                f
+            }
+            "reserve" | "reserve_exact" | "try_reserve" | "try_reserve_exact" => {
+                let mut rest = arg(self);
+                rest.push(format!(", {}, 8", method.ends_with("_exact")));
+                let f = set("capReserve", rest);
+                if method.starts_with("try_") {
+                    let mut t = Frag::text("(");
+                    t.append(f).push(", κσ.$okOf(undefined))");
+                    t
+                } else {
+                    f.wrap("void ", "")
+                }
+            }
+            "shrink_to" => set("capShrink", arg(self)).wrap("void ", ""),
+            "shrink_to_fit" => set("capShrink", Frag::text("0")).wrap("void ", ""),
+            _ => return None,
+        })
+    }
+
     pub(super) fn emit_std_method(
         &mut self,
         m: &ast::MethodCallExpr,
@@ -265,6 +312,21 @@ impl Codegen<'_> {
             | (Ty::Vec(_), "as_mut" | "borrow_mut") => rf.clone(),
             (Ty::Int(_), "is_multiple_of") => helper("isMultipleOf", self.arg_frags(m)),
             // ---- integers
+            (Ty::Int(_), "midpoint") => helper("midpoint", self.arg_frags(m)),
+            (Ty::Int(_), "checked_ilog2") => helper("checkedIlog", vec![Frag::text("2")]),
+            (Ty::Int(_), "checked_ilog10") => helper("checkedIlog", vec![Frag::text("10")]),
+            (Ty::Int(_), "checked_ilog") => helper("checkedIlog", self.arg_frags(m)),
+            (Ty::Int(_), "ilog") => {
+                let mut a = self.arg_frags(m);
+                a.push(Frag::text(loc.clone()));
+                helper("ilogBase", a)
+            }
+            (Ty::Float { f32 }, "midpoint") => {
+                let mut a = self.arg_frags(m);
+                a.push(Frag::text(f32.to_string()));
+                helper("fmidpoint", a)
+            }
+            (Ty::Float { .. }, "round_ties_even") => helper("roundTiesEven", vec![]),
             // `h.wrapping_mul(k)` on a BigInt kind with a BigInt argument: inline, wrapped to
             // the width (hash loops; `κσ.$big` parses the method name per call).
             (Ty::Int(k), m2 @ ("wrapping_add" | "wrapping_sub" | "wrapping_mul"))
@@ -454,7 +516,7 @@ impl Codegen<'_> {
                         .append(b)
                         .push(")")
                         .clone(),
-                    "neg" => Frag::text("(-").append(rf.clone()).push(")").clone(),
+                    "neg" => Frag::text("(-(").append(rf.clone()).push("))").clone(),
                     "abs" => Frag::text("Math.abs(").append(rf.clone()).push(")").clone(),
                     _ => return None,
                 };
@@ -484,6 +546,14 @@ impl Codegen<'_> {
                             f
                         }
                         Some((pre, post)) => raw.wrap(pre, post),
+                        // An unsigned 64-bit kind wraps below zero to near 2^64 (inexact, but
+                        // past every length, so `r.wrapping_sub(1) < h` is false as in rustc).
+                        None if kind == "wrapping"
+                            && matches!(k, IntKind::U64 | IntKind::Usize)
+                            && matches!(op, "add" | "sub" | "add_signed" | "sub_signed" | "neg") =>
+                        {
+                            raw.wrap("κσ.$wrapU64(", ")")
+                        }
                         None => raw,
                     },
                 }
@@ -729,6 +799,7 @@ impl Codegen<'_> {
                     vec![Frag::text(format!("\"internal error: entered unreachable code\", {loc}"))],
                 )
             }
+            ["process", "id"] => call("processId", vec![]),
             ["process", "exit"] => {
                 let code = emit(self, 0);
                 call("exit", vec![code])
@@ -897,10 +968,17 @@ impl Codegen<'_> {
                 call("itertools.repeatN", vec![x, n])
             }
             ["array", "from_fn"] => {
-                let n = self.types.flat_sizes.get(&self.range_of(c.syntax())).copied().unwrap_or(0);
+                let r = self.range_of(c.syntax());
+                // (A const parameter's length: `N` as the function received it.)
+                let n = match self.types.from_fn_params.get(&r) {
+                    Some(p) => super::const_js_of(p).unwrap_or_else(|| "0".into()),
+                    None => self.types.flat_sizes.get(&r).copied().unwrap_or(0).to_string(),
+                };
                 let f = emit(self, 0);
-                let mut out = Frag::mapped(start, format!("Array.from({{ length: {n} }}, (_, i) => ("));
-                out.append(f).push(")(i))");
+                // (`f` once, then called per index: `from_fn(make())` calls `make` once.)
+                let mut out = Frag::mapped(start, "((f) => Array.from({ length: ".to_string());
+                out.push(&format!("{n} }}, (_, i) => f(i)))("));
+                out.append(f).push(")");
                 out
             }
             ["iter", "from_fn"] => call("fromFn", vec![emit(self, 0)]),

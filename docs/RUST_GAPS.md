@@ -77,7 +77,7 @@ produce a compile error) are tracked in [FEATURES.md](FEATURES.md) instead.
   niche layouts come out larger, and generic / `HashMap` / `dyn` types are errors.
 - **`{:p}` prints a made-up address**, stable per object but not for numbers or strings.
 - **`catch_unwind`'s `Err` is the message string**, not a `Box<dyn Any>` (`downcast_ref::<&str>`
-  still works). `String::capacity` is the length.
+  still works).
 - **`CStr` / `CString` have no `as_ptr()`.**
 
 ## Garbage-collected memory
@@ -127,7 +127,9 @@ produce a compile error) are tracked in [FEATURES.md](FEATURES.md) instead.
 - **An owned value passed for `&T` is only flagged when ownership is certain**; `v[i]`, fields
   and match bindings pass silently.
 - **"Type annotations needed" only for `let`s.** `sum()` / `product()` default to the element type.
-- **Closures accept `|x|`, `|&x|` and `|&&x|` interchangeably.**
+- **Closures accept `|x|`, `|&x|` and `|&&x|` interchangeably.** A written parameter type
+  (`|x: &i32|`) is checked against an iterator method only when the items are certainly values
+  (a range, `chars()`, `enumerate()`, ..) or the `&` is missing before a type that can't be one.
 - **Exhaustiveness gives up on very large matches** and isn't checked for unbundled crates' enums.
 - **`T::Error` of `T: TryFrom<X>` is only checked for `Debug` / `Display`.**
 - **`RefCell` only tracks guards held by `let`.** Guards in fields, returned, pattern-bound, or
@@ -152,8 +154,18 @@ produce a compile error) are tracked in [FEATURES.md](FEATURES.md) instead.
   (slower) `Proxy`.
 - **Shared slices are copies**, except when passed to the file's own read-only `&[T]` params.
 - **`windows` / `chunks` yield copies.**
-- **`split_first_mut` / `split_last_mut` reject numbers, strings and bools.** `first_chunk` /
-  `last_chunk` need a turbofish length.
+- **`split_first_mut` / `split_last_mut` reject numbers, strings and bools.** `get_disjoint_mut`
+  over them must be destructured into names (`if let Ok([a, b]) = ..`, a `match` arm, or
+  `let [a, b] = ...unwrap();`).
+  `first_chunk` / `last_chunk` / `split_first_chunk` / `as_chunks` need a turbofish length.
+- **`select_nth_unstable` leaves the elements in rustc's order** only for elements of up to 96 bytes;
+  for larger ones std partitions differently.
+- **`capacity()` is std's only along the way std's growth can be replayed**: from what
+  `with_capacity` / `reserve` / `shrink_to` set, doubling as pushes pass it. A `Vec` built any
+  other way (`Vec::new()`, `vec![..]`, `collect`) has capacity `len()`; growth worked out when
+  `capacity()` is read misses a `truncate` in between; elements over 1 KiB reserve too much. A
+  `String`'s capacity is tracked only for a `let` binding whose capacity the same block reads or
+  sets; any other `String` (a field, a parameter, a moved value) has capacity `len()`.
 
 ## Collections
 
@@ -184,7 +196,8 @@ produce a compile error) are tracked in [FEATURES.md](FEATURES.md) instead.
 - **Non-`Copy` structs are shared by reference in JS**; only visible where rustc's borrow checker
   would have rejected the code.
 - **`None` is `null`, `Some(x)` is `x`**, with marker objects for `Some(None)`. JS `undefined`
-  reads as `None`.
+  reads as `None`. `take_if` on an `Option` that isn't a place (a call's result) gives its
+  closure a copy of a number, string or bool.
 - **`&mut` to a number / string / bool / `Option` inside a struct is a slot object.** A generic
   `-> &mut T` from a map (`get_mut`) returns a copy for numbers. Trait methods (`deref_mut`,
   `index_mut`) don't get slots.
@@ -296,7 +309,9 @@ produce a compile error) are tracked in [FEATURES.md](FEATURES.md) instead.
 - **once_cell / lazy_static / `LazyLock`:** initialized at script load, not first use.
   `OnceLock` / `OnceCell` have no `take` / `into_inner`.
 - **anyhow:** `ensure!(a == b)` doesn't append the values.
-- **num:** up to 64-bit only; no `BigInt`, `Rational` or `Complex`.
+- **num:** `BigUint` / `BigInt` are JS BigInts. `magnitude()` returns a `BigUint`, not a
+  reference. `to_u64()` rounds past 2^53, as a `u64` does. No `Rational`, `Complex`,
+  `RandBigInt`, byte or digit conversions (`to_bytes_be`, `to_u32_digits`).
 - **ordered_float:** `{}` of an `f32` wrapper prints `f64` digits. No `Sum` / `Product`, mixed
   arithmetic or comparison with plain floats, `NotNan::try_from` or serde.
 - **tap:** no `TryConv` or the `Borrow` / `AsRef` / `Deref` variants.

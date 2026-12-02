@@ -929,6 +929,93 @@ impl Checker<'_> {
         }
     }
 
+    /// rustc's E0631 for an iterator closure whose written parameter type has the wrong number of
+    /// `&`s: `(1..5).is_sorted_by_key(|x: &i32| -x)` (the key closure takes the item by value),
+    /// `(1..5).filter(|x: i32| ..)` (it takes `&Self::Item`). The types here erase references,
+    /// so this goes by syntax, and speaks only when it's certain: the item is a value when the
+    /// iterator is a range or `chars()` / `bytes()` / `char_indices()` / `enumerate()` / `zip()`
+    /// through adapters that keep the items; otherwise only a missing `&` before a type that
+    /// can't be a reference is an error.
+    fn check_closure_ref_depth(&mut self, m: &ast::MethodCallExpr, method: &str, args: &[ast::Expr]) {
+        // The closure argument, and how many `&`s the method adds before each of its parameters
+        // (`None`: not an item, as `fold`'s accumulator).
+        let (at, wraps): (usize, &[Option<usize>]) = match method {
+            "map" | "for_each" | "flat_map" | "filter_map" | "map_while" | "any" | "all"
+            | "find_map" | "position" | "rposition" | "try_for_each" | "is_sorted_by_key" => {
+                (0, &[Some(0)])
+            }
+            "filter" | "find" | "take_while" | "skip_while" | "inspect" | "partition"
+            | "max_by_key" | "min_by_key" => (0, &[Some(1)]),
+            "max_by" | "min_by" | "is_sorted_by" => (0, &[Some(1), Some(1)]),
+            "reduce" => (0, &[Some(0), Some(0)]),
+            "fold" | "try_fold" => (1, &[None, Some(0)]),
+            _ => return,
+        };
+        let Some(ast::Expr::ClosureExpr(c)) = args.get(at).map(super::strip_parens) else {
+            return;
+        };
+        let params: Vec<ast::Param> = c.param_list().map(|l| l.params().collect()).unwrap_or_default();
+        if params.len() != wraps.len() {
+            return;
+        }
+        let owned = m.receiver().is_some_and(|r| owned_items(&r));
+        for (p, w) in params.iter().zip(wraps) {
+            let (Some(w), Some(t)) = (w, p.ty()) else { continue };
+            let Some((depth, plain)) = self.written_ref_depth(&t) else { continue };
+            // (`plain`: the type under the `&`s can't itself be a reference.)
+            let wrong = if owned { depth > *w || (plain && depth < *w) } else { plain && depth < *w };
+            if !wrong {
+                continue;
+            }
+            let item = if owned { "Self::Item" } else { "_" };
+            let want = format!("{}{item}", "&".repeat(*w));
+            let msg = format!(
+                "type mismatch in closure arguments: `{method}` passes `{want}`, but this parameter is \
+                 `{}`",
+                t.syntax().text()
+            );
+            self.error(t.syntax(), msg);
+            return;
+        }
+    }
+
+    /// The `&`s written before a closure parameter's type, and whether what's under them is
+    /// certainly not a reference (a primitive, `String`, a tuple, an array, `Vec` / `Option`,
+    /// a struct or enum of this file; not an alias or a type parameter). `None` for `_`.
+    fn written_ref_depth(&self, t: &ast::Type) -> Option<(usize, bool)> {
+        let mut depth = 0;
+        let mut t = t.clone();
+        loop {
+            t = match t {
+                ast::Type::RefType(r) => {
+                    depth += 1;
+                    r.ty()?
+                }
+                ast::Type::ParenType(p) => p.ty()?,
+                _ => break,
+            };
+        }
+        let plain = match &t {
+            ast::Type::InferType(_) => return None,
+            ast::Type::TupleType(_) | ast::Type::ArrayType(_) => true,
+            ast::Type::PathType(p) => p
+                .path()
+                .and_then(|p| p.segment())
+                .and_then(|s| s.name_ref())
+                .is_some_and(|n| {
+                    let n = n.text().to_string();
+                    matches!(
+                        n.as_str(),
+                        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32"
+                            | "u64" | "u128" | "usize" | "f32" | "f64" | "bool" | "char"
+                            | "String" | "Vec" | "Option"
+                    ) || self.adts.defs.contains_key(&n)
+                }),
+            _ => false,
+        };
+        Some((depth, plain))
+    }
+
     fn iter_method(
         &mut self,
         m: &ast::MethodCallExpr,
@@ -939,6 +1026,7 @@ impl Checker<'_> {
         expected: Option<&Ty>,
     ) -> Option<Ty> {
         let a0 = args.first();
+        self.check_closure_ref_depth(m, method, args);
         let count = |c: &mut Self, n: usize| c.arg_count(m.syntax(), "method", n, args.len());
         let fresh = |c: &mut Self| c.fresh(VarKind::General);
         let iter = |elem: Ty| Ty::Iter {
@@ -1533,4 +1621,25 @@ pub fn char_predicate(m: &str) -> Option<&'static str> {
         "is_ascii_control" => r"/^[\0-\x1f\x7f]$/",
         _ => return None,
     })
+}
+
+/// Whether an iterator expression certainly yields values, not references: a range, or
+/// `chars()` / `bytes()` / `char_indices()` / `enumerate()` / `zip()` (whose tuples are values
+/// whatever is inside), through adapters that hand on the same items.
+fn owned_items(e: &ast::Expr) -> bool {
+    match super::strip_parens(e) {
+        ast::Expr::RangeExpr(_) => true,
+        ast::Expr::MethodCallExpr(m) => {
+            let Some(n) = m.name_ref() else { return false };
+            match n.text().to_string().as_str() {
+                "chars" | "bytes" | "char_indices" | "enumerate" | "zip" => true,
+                "filter" | "rev" | "skip" | "take" | "step_by" | "peekable" | "skip_while"
+                | "take_while" | "inspect" | "fuse" | "cycle" | "by_ref" => {
+                    m.receiver().is_some_and(|r| owned_items(&r))
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }

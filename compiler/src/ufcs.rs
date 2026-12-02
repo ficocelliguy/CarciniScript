@@ -100,7 +100,7 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
         {
             let unary = method.ends_with("_neg")
                 || method.ends_with("_abs")
-                || method == "checked_next_power_of_two";
+                || matches!(method, "checked_next_power_of_two" | "checked_ilog2" | "checked_ilog10");
             return Some(if unary { 0 } else { 1 });
         }
         return Some(match method {
@@ -114,14 +114,14 @@ fn arity(prim: &str, method: &str) -> Option<usize> {
             m if !float && (m.starts_with("is_ascii") || m.starts_with("to_ascii_")) => 0,
             "pow" | "min" | "max" | "rem_euclid" | "div_euclid" | "abs_diff" | "cmp"
             | "partial_cmp" | "rotate_left" | "rotate_right" | "div_ceil" | "next_multiple_of"
-            | "eq_ignore_ascii_case" => 1,
+            | "eq_ignore_ascii_case" | "midpoint" | "ilog" => 1,
             "clamp" => 2,
             _ if float => match method {
                 "sqrt" | "cbrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "exp"
                 | "exp2" | "exp_m1" | "ln" | "ln_1p" | "log10" | "log2" | "sin" | "cos" | "tan"
                 | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh"
                 | "atanh" | "recip" | "to_radians" | "to_degrees" | "is_nan" | "is_finite"
-                | "is_infinite" | "is_sign_negative" | "is_sign_positive" | "to_bits" | "classify" | "next_up" | "next_down" => 0,
+                | "is_infinite" | "is_sign_negative" | "is_sign_positive" | "to_bits" | "classify" | "next_up" | "next_down" | "round_ties_even" => 0,
                 "powi" | "powf" | "atan2" | "hypot" | "copysign" | "log" | "total_cmp" => 1,
                 "mul_add" => 2,
                 _ => return None,

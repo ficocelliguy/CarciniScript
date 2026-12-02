@@ -482,6 +482,11 @@ impl Codegen<'_> {
             f
         };
         let out = |f: Frag| Some((f, result_ty.view()));
+        if *rt == Ty::Str
+            && let Some(f) = self.str_capacity(m, rf, method)
+        {
+            return out(f);
+        }
         if let Some(r) = self.emit_std_method(m, rf, rt, method) {
             return Some(r);
         }

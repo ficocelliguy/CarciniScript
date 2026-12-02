@@ -206,6 +206,7 @@ macro_rules! docs {
 
 pub static DOCS: &[StdDoc] = docs! {
     "Vec" {
+        "extract_if" => "fn extract_if(&mut self, range: impl RangeBounds<usize>, filter: impl FnMut(&mut T) -> bool) -> impl Iterator<Item = T>", "Creates an iterator which uses a closure to determine if an element in the range should be removed.";
         "new" => "fn new() -> Vec<T>", "Constructs a new, empty `Vec<T>`.";
         "with_capacity" => "fn with_capacity(capacity: usize) -> Vec<T>", "Constructs a new, empty `Vec<T>` with at least the specified capacity.";
         "from" => "fn from(value: impl Into<Vec<T>>) -> Vec<T>", "Converts an array, slice or string into a `Vec`.";
@@ -237,8 +238,24 @@ pub static DOCS: &[StdDoc] = docs! {
         "reserve_exact" => "fn reserve_exact(&mut self, additional: usize)", "Reserves the minimum capacity for at least `additional` more elements to be inserted in the given `Vec<T>`.";
         "shrink_to_fit" => "fn shrink_to_fit(&mut self)", "Shrinks the capacity of the vector as much as possible.";
         "clone" => "fn clone(&self) -> Vec<T>", "Returns a copy of the value.";
+        "resize_with" => "fn resize_with(&mut self, new_len: usize, f: impl FnMut() -> T)", "Resizes the `Vec` in-place so that `len` is equal to `new_len`.";
+        "shrink_to" => "fn shrink_to(&mut self, min_capacity: usize)", "Shrinks the capacity of the vector with a lower bound.";
+        "try_reserve" => "fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>", "Tries to reserve capacity for at least `additional` more elements to be inserted in the given `Vec<T>`.";
     }
     "slice" {
+        "chunk_by" => "fn chunk_by(&self, pred: impl FnMut(&T, &T) -> bool) -> impl Iterator<Item = &[T]>", "Returns an iterator over the slice producing non-overlapping runs of elements using the predicate to separate them.";
+        "rchunks" => "fn rchunks(&self, chunk_size: usize) -> impl Iterator<Item = &[T]>", "Returns an iterator over `chunk_size` elements of the slice at a time, starting at the end of the slice.";
+        "rchunks_exact" => "fn rchunks_exact(&self, chunk_size: usize) -> impl Iterator<Item = &[T]>", "Returns an iterator over `chunk_size` elements of the slice at a time, starting at the end of the slice, skipping a remainder.";
+        "splitn" => "fn splitn(&self, n: usize, pred: impl FnMut(&T) -> bool) -> impl Iterator<Item = &[T]>", "Returns an iterator over subslices separated by elements that match `pred`, limited to returning at most `n` items.";
+        "rsplitn" => "fn rsplitn(&self, n: usize, pred: impl FnMut(&T) -> bool) -> impl Iterator<Item = &[T]>", "Returns an iterator over subslices separated by elements that match `pred` limited to returning at most `n` items, starting from the end of the slice.";
+        "select_nth_unstable" => "fn select_nth_unstable(&mut self, index: usize) -> (&mut [T], &mut T, &mut [T])", "Reorders the slice such that the element at `index` is at a sort-order position.";
+        "select_nth_unstable_by" => "fn select_nth_unstable_by(&mut self, index: usize, compare: impl FnMut(&T, &T) -> Ordering) -> (&mut [T], &mut T, &mut [T])", "Reorders the slice with a comparator function such that the element at `index` is at a sort-order position.";
+        "select_nth_unstable_by_key" => "fn select_nth_unstable_by_key<K: Ord>(&mut self, index: usize, f: impl FnMut(&T) -> K) -> (&mut [T], &mut T, &mut [T])", "Reorders the slice with a key extraction function such that the element at `index` is at a sort-order position.";
+        "split_first_chunk" => "fn split_first_chunk<const N: usize>(&self) -> Option<(&[T; N], &[T])>", "Returns an array reference to the first `N` items in the slice and the remaining slice.";
+        "split_last_chunk" => "fn split_last_chunk<const N: usize>(&self) -> Option<(&[T], &[T; N])>", "Returns an array reference to the last `N` items in the slice and the remaining slice.";
+        "as_chunks" => "fn as_chunks<const N: usize>(&self) -> (&[[T; N]], &[T])", "Splits the slice into a slice of `N`-element arrays, starting at the beginning of the slice, and a remainder slice with length strictly less than `N`.";
+        "as_rchunks" => "fn as_rchunks<const N: usize>(&self) -> (&[T], &[[T; N]])", "Splits the slice into a slice of `N`-element arrays, starting at the end of the slice, and a remainder slice with length strictly less than `N`.";
+        "get_disjoint_mut" => "fn get_disjoint_mut<const N: usize>(&mut self, indices: [usize; N]) -> Result<[&mut T; N], GetDisjointMutError>", "Returns mutable references to many indices at once.";
         "len" => "fn len(&self) -> usize", "Returns the number of elements in the slice.";
         "is_empty" => "fn is_empty(&self) -> bool", "Returns `true` if the slice has a length of 0.";
         "first" => "fn first(&self) -> Option<&T>", "Returns the first element of the slice, or `None` if it is empty.";
@@ -291,8 +308,22 @@ pub static DOCS: &[StdDoc] = docs! {
         "strip_suffix" => "fn strip_suffix(&self, suffix: &[T]) -> Option<&[T]>", "Returns a subslice with the suffix removed.";
         "max" => "fn max(self, other: Self) -> Self", "Compares and returns the maximum of two values.";
         "min" => "fn min(self, other: Self) -> Self", "Compares and returns the minimum of two values.";
+        "first_chunk" => "fn first_chunk<const N: usize>(&self) -> Option<&[T; N]>", "Returns an array reference to the first `N` items in the slice.";
+        "last_chunk" => "fn last_chunk<const N: usize>(&self) -> Option<&[T; N]>", "Returns an array reference to the last `N` items in the slice.";
+        "partition_point" => "fn partition_point(&self, pred: impl FnMut(&T) -> bool) -> usize", "Returns the index of the partition point according to the given predicate (the index of the first element of the second partition).";
+        "rchunks_mut" => "fn rchunks_mut(&mut self, chunk_size: usize) -> impl Iterator<Item = &mut [T]>", "Returns an iterator over `chunk_size` elements of the slice at a time, starting at the end of the slice.";
+        "split" => "fn split(&self, pred: impl FnMut(&T) -> bool) -> impl Iterator<Item = &[T]>", "Returns an iterator over subslices separated by elements that match `pred`.";
+        "rsplit" => "fn rsplit(&self, pred: impl FnMut(&T) -> bool) -> impl Iterator<Item = &[T]>", "Returns an iterator over subslices separated by elements that match `pred`, starting at the end of the slice and working backwards.";
+        "split_inclusive" => "fn split_inclusive(&self, pred: impl FnMut(&T) -> bool) -> impl Iterator<Item = &[T]>", "Returns an iterator over subslices separated by elements that match `pred`.";
+        "split_at_checked" => "fn split_at_checked(&self, mid: usize) -> Option<(&[T], &[T])>", "Divides one slice into two at an index, returning `None` if the slice is too short.";
+        "split_at_mut_checked" => "fn split_at_mut_checked(&mut self, mid: usize) -> Option<(&mut [T], &mut [T])>", "Divides one mutable slice into two at an index, returning `None` if the slice is too short.";
+        "sort_by_cached_key" => "fn sort_by_cached_key<K: Ord>(&mut self, f: impl FnMut(&T) -> K)", "Sorts the slice in ascending order with a key extraction function, preserving initial order of equal elements.";
     }
     "VecDeque" {
+        "rotate_left" => "fn rotate_left(&mut self, n: usize)", "Rotates the double-ended queue `n` places to the left.";
+        "rotate_right" => "fn rotate_right(&mut self, n: usize)", "Rotates the double-ended queue `n` places to the right.";
+        "range" => "fn range(&self, range: impl RangeBounds<usize>) -> impl Iterator<Item = &T>", "Creates an iterator that covers the specified range in the deque.";
+        "range_mut" => "fn range_mut(&mut self, range: impl RangeBounds<usize>) -> impl Iterator<Item = &mut T>", "Creates an iterator that covers the specified mutable range in the deque.";
         "new" => "fn new() -> VecDeque<T>", "Creates an empty deque.";
         "with_capacity" => "fn with_capacity(capacity: usize) -> VecDeque<T>", "Creates an empty deque with space for at least `capacity` elements.";
         "from" => "fn from(value: Vec<T>) -> VecDeque<T>", "Turns a `Vec<T>` into a `VecDeque<T>`.";
@@ -317,6 +348,13 @@ pub static DOCS: &[StdDoc] = docs! {
         "make_contiguous" => "fn make_contiguous(&mut self) -> &mut [T]", "Rearranges the internal storage of this deque so it is one contiguous slice, which is then returned.";
         "into_iter" => "fn into_iter(self) -> impl Iterator<Item = T>", "Consumes the deque into a front-to-back iterator yielding elements by value.";
         "clone" => "fn clone(&self) -> VecDeque<T>", "Returns a copy of the value.";
+        "capacity" => "fn capacity(&self) -> usize", "Returns the number of elements the deque can hold without reallocating.";
+        "reserve" => "fn reserve(&mut self, additional: usize)", "Reserves capacity for at least `additional` more elements to be inserted in the given deque.";
+        "resize" => "fn resize(&mut self, new_len: usize, value: T)", "Modifies the deque in-place so that `len()` is equal to new_len, either by removing excess elements from the back or by appending clones of `value` to the back.";
+        "resize_with" => "fn resize_with(&mut self, new_len: usize, generator: impl FnMut() -> T)", "Modifies the deque in-place so that `len()` is equal to `new_len`, either by removing excess elements from the back or by appending elements generated by calling `generator` to the back.";
+        "shrink_to_fit" => "fn shrink_to_fit(&mut self)", "Shrinks the capacity of the deque as much as possible.";
+        "split_off" => "fn split_off(&mut self, at: usize) -> VecDeque<T>", "Splits the deque into two at the given index.";
+        "as_slices" => "fn as_slices(&self) -> (&[T], &[T])", "Returns a pair of slices which contain, in order, the contents of the deque.";
     }
     "BinaryHeap" {
         "new" => "fn new() -> BinaryHeap<T>", "Creates an empty `BinaryHeap` as a max-heap.";
@@ -378,6 +416,7 @@ pub static DOCS: &[StdDoc] = docs! {
         "values" => "fn values(&self) -> impl Iterator<Item = &V>", "Gets an iterator over the values of the map, in order by key.";
         "iter" => "fn iter(&self) -> impl Iterator<Item = (&K, &V)>", "Gets an iterator over the entries of the map, sorted by key.";
         "clone" => "fn clone(&self) -> BTreeMap<K, V>", "Returns a copy of the value.";
+        "into_iter" => "fn into_iter(self) -> impl Iterator<Item = (K, V)>", "Gets an owning iterator over the entries of the map, sorted by key.";
     }
     "HashSet" {
         "new" => "fn new() -> HashSet<T>", "Creates an empty `HashSet`.";
@@ -420,6 +459,7 @@ pub static DOCS: &[StdDoc] = docs! {
         "difference" => "fn difference(&self, other: &BTreeSet<T>) -> impl Iterator<Item = &T>", "Visits the elements representing the difference, i.e., the elements that are in `self` but not in `other`, in ascending order.";
         "symmetric_difference" => "fn symmetric_difference(&self, other: &BTreeSet<T>) -> impl Iterator<Item = &T>", "Visits the elements representing the symmetric difference, i.e., the elements that are in `self` or in `other` but not in both, in ascending order.";
         "clone" => "fn clone(&self) -> BTreeSet<T>", "Returns a copy of the value.";
+        "into_iter" => "fn into_iter(self) -> impl Iterator<Item = T>", "Gets an iterator for moving out the `BTreeSet`'s contents in ascending order.";
     }
     "String" {
         "new" => "fn new() -> String", "Creates a new empty `String`.";
@@ -447,6 +487,10 @@ pub static DOCS: &[StdDoc] = docs! {
         "write_str" => "fn write_str(&mut self, s: &str) -> fmt::Result", "Writes a string slice into this writer, returning whether the write succeeded.";
         "write_char" => "fn write_char(&mut self, c: char) -> fmt::Result", "Writes a `char` into this writer, returning whether the write succeeded.";
         "clone" => "fn clone(&self) -> String", "Returns a copy of the value.";
+        "reserve_exact" => "fn reserve_exact(&mut self, additional: usize)", "Reserves the minimum capacity for at least `additional` bytes more than the current length.";
+        "shrink_to" => "fn shrink_to(&mut self, min_capacity: usize)", "Shrinks the capacity of this `String` with a lower bound.";
+        "replace_range" => "fn replace_range(&mut self, range: impl RangeBounds<usize>, replace_with: &str)", "Removes the specified range in the string, and replaces it with the given string.";
+        "split_off" => "fn split_off(&mut self, at: usize) -> String", "Splits the string into two at the given byte index.";
     }
     "str" {
         "len" => "fn len(&self) -> usize", "Returns the length of `self`, in bytes, not `char`s or graphemes.";
@@ -501,6 +545,11 @@ pub static DOCS: &[StdDoc] = docs! {
         "char_at" => "fn char_at(&self, i: usize) -> char", "The character at a position.";
         "cmp" => "fn cmp(&self, other: &str) -> Ordering", "This method returns an `Ordering` between `self` and `other`.";
         "eq" => "fn eq(&self, other: &str) -> bool", "Tests for `self` and `other` values to be equal.";
+        "rmatch_indices" => "fn rmatch_indices(&self, pat: impl Pattern) -> impl Iterator<Item = (usize, &str)>", "Returns an iterator over the disjoint matches of a pattern within `self`, yielded in reverse order along with the index of the match.";
+        "encode_utf16" => "fn encode_utf16(&self) -> impl Iterator<Item = u16>", "Returns an iterator of `u16` over the string encoded as native endian UTF-16 (without byte-order mark).";
+        "escape_debug" => "fn escape_debug(&self) -> impl Iterator<Item = char>", "Returns an iterator that escapes each char in `self` with `char::escape_debug`.";
+        "escape_default" => "fn escape_default(&self) -> impl Iterator<Item = char>", "Returns an iterator that escapes each char in `self` with `char::escape_default`.";
+        "escape_unicode" => "fn escape_unicode(&self) -> impl Iterator<Item = char>", "Returns an iterator that escapes each char in `self` with `char::escape_unicode`.";
     }
     "Option" {
         "is_some" => "fn is_some(&self) -> bool", "Returns `true` if the option is a `Some` value.";
@@ -542,6 +591,8 @@ pub static DOCS: &[StdDoc] = docs! {
         "iter" => "fn iter(&self) -> impl Iterator<Item = &T>", "Returns an iterator over the possibly contained value.";
         "into_iter" => "fn into_iter(self) -> impl Iterator<Item = T>", "Returns a consuming iterator over the possibly contained value.";
         "clone" => "fn clone(&self) -> Option<T>", "Returns a copy of the value.";
+        "as_deref_mut" => "fn as_deref_mut(&mut self) -> Option<&mut T::Target>", "Converts from `Option<T>` (or `&mut Option<T>`) to `Option<&mut T::Target>`.";
+        "transpose" => "fn transpose(self) -> Result<Option<T>, E>", "Transposes an `Option` of a `Result` into a `Result` of an `Option`.";
     }
     "Result" {
         "is_ok" => "fn is_ok(&self) -> bool", "Returns `true` if the result is `Ok`.";
@@ -573,6 +624,8 @@ pub static DOCS: &[StdDoc] = docs! {
         "copied" => "fn copied(self) -> Result<T, E>", "Maps a `Result<&T, E>` to a `Result<T, E>` by copying the contents of the `Ok` part.";
         "cloned" => "fn cloned(self) -> Result<T, E>", "Maps a `Result<&T, E>` to a `Result<T, E>` by cloning the contents of the `Ok` part.";
         "clone" => "fn clone(&self) -> Result<T, E>", "Returns a copy of the value.";
+        "into_iter" => "fn into_iter(self) -> impl Iterator<Item = T>", "Returns a consuming iterator over the possibly contained value.";
+        "transpose" => "fn transpose(self) -> Option<Result<T, E>>", "Transposes a `Result` of an `Option` into an `Option` of a `Result`.";
     }
     "Iterator" {
         "next" => "fn next(&mut self) -> Option<T>", "Advances the iterator and returns the next value.";
@@ -637,6 +690,14 @@ pub static DOCS: &[StdDoc] = docs! {
         "peek" => "fn peek(&mut self) -> Option<&T>", "Returns a reference to the `next()` value without advancing the iterator.";
         "next_if" => "fn next_if(&mut self, func: impl FnOnce(&T) -> bool) -> Option<T>", "Consume and return the next value of this iterator if a condition is true.";
         "next_if_eq" => "fn next_if_eq(&mut self, expected: &T) -> Option<T>", "Consume and return the next item if it is equal to `expected`.";
+        "partial_cmp" => "fn partial_cmp(self, other: impl IntoIterator<Item = T>) -> Option<Ordering>", "Lexicographically compares the `PartialOrd` elements of this `Iterator` with those of another.";
+        "ne" => "fn ne(self, other: impl IntoIterator<Item = T>) -> bool", "Determines if the elements of this `Iterator` are not equal to those of another.";
+        "le" => "fn le(self, other: impl IntoIterator<Item = T>) -> bool", "Determines if the elements of this `Iterator` are lexicographically less or equal to those of another.";
+        "gt" => "fn gt(self, other: impl IntoIterator<Item = T>) -> bool", "Determines if the elements of this `Iterator` are lexicographically greater than those of another.";
+        "ge" => "fn ge(self, other: impl IntoIterator<Item = T>) -> bool", "Determines if the elements of this `Iterator` are lexicographically greater than or equal to those of another.";
+        "is_sorted_by" => "fn is_sorted_by(self, compare: impl FnMut(&T, &T) -> bool) -> bool", "Checks if the elements of this iterator are sorted using the given comparator function.";
+        "is_sorted_by_key" => "fn is_sorted_by_key<K: PartialOrd>(self, f: impl FnMut(T) -> K) -> bool", "Checks if the elements of this iterator are sorted using the given key extraction function.";
+        "try_rfold" => "fn try_rfold<B, R>(&mut self, init: B, f: impl FnMut(B, T) -> R) -> R", "This is the reverse version of `Iterator::try_fold()`: it takes elements starting from the back of the iterator.";
     }
     "Itertools" {
         "join" => "fn join(&mut self, sep: &str) -> String", "Combine all iterator elements into one `String`, separated by `sep`.";
@@ -692,6 +753,8 @@ pub static DOCS: &[StdDoc] = docs! {
         "end" => "fn end(&self) -> &T", "Returns the upper bound of the range.";
     }
     "int" {
+        "midpoint" => "fn midpoint(self, rhs: Self) -> Self", "Calculates the midpoint (average) between `self` and `rhs`.";
+        "checked_ilog" => "fn checked_ilog(self, base: Self) -> Option<u32>", "Returns the logarithm of the number with respect to an arbitrary base, rounded down, or `None` if the number is zero or negative or the base is less than 2.";
         "MAX" => "const MAX: Self", "The largest value that can be represented by this integer type.";
         "MIN" => "const MIN: Self", "The smallest value that can be represented by this integer type.";
         "BITS" => "const BITS: u32", "The size of this integer type in bits.";
@@ -761,8 +824,31 @@ pub static DOCS: &[StdDoc] = docs! {
         "from" => "fn from(value: impl Into<Self>) -> Self", "Converts to this type from the input type.";
         "checked_ilog2" => "fn checked_ilog2(self) -> Option<u32>", "Returns the base 2 logarithm of the number, rounded down, or `None` if the number is zero or negative.";
         "checked_ilog10" => "fn checked_ilog10(self) -> Option<u32>", "Returns the base 10 logarithm of the number, rounded down, or `None` if the number is zero or negative.";
+        "checked_shl" => "fn checked_shl(self, rhs: u32) -> Option<Self>", "Checked shift left. Computes `self << rhs`, returning `None` if `rhs` is larger than or equal to the number of bits in `self`.";
+        "checked_shr" => "fn checked_shr(self, rhs: u32) -> Option<Self>", "Checked shift right. Computes `self >> rhs`, returning `None` if `rhs` is larger than or equal to the number of bits in `self`.";
+        "checked_abs" => "fn checked_abs(self) -> Option<Self>", "Checked absolute value. Computes `self.abs()`, returning `None` if `self == MIN`.";
+        "checked_div_euclid" => "fn checked_div_euclid(self, rhs: Self) -> Option<Self>", "Checked Euclidean division. Computes `self.div_euclid(rhs)`, returning `None` if `rhs == 0` or the division results in overflow.";
+        "checked_rem_euclid" => "fn checked_rem_euclid(self, rhs: Self) -> Option<Self>", "Checked Euclidean remainder. Computes `self.rem_euclid(rhs)`, returning `None` if `rhs == 0` or the division results in overflow.";
+        "checked_next_power_of_two" => "fn checked_next_power_of_two(self) -> Option<Self>", "Returns the smallest power of two greater than or equal to `self`.";
+        "is_multiple_of" => "fn is_multiple_of(self, rhs: Self) -> bool", "Returns `true` if `self` is an integer multiple of `rhs`, and false otherwise.";
+        "overflowing_neg" => "fn overflowing_neg(self) -> (Self, bool)", "Negates self, overflowing if this is equal to the minimum value.";
+        "overflowing_pow" => "fn overflowing_pow(self, exp: u32) -> (Self, bool)", "Raises self to the power of `exp`, using exponentiation by squaring.";
+        "saturating_div" => "fn saturating_div(self, rhs: Self) -> Self", "Saturating integer division. Computes `self / rhs`, saturating at the numeric bounds instead of overflowing.";
+        "saturating_neg" => "fn saturating_neg(self) -> Self", "Saturating integer negation. Computes `-self`, returning `MAX` if `self == MIN` instead of overflowing.";
+        "saturating_abs" => "fn saturating_abs(self) -> Self", "Saturating absolute value. Computes `self.abs()`, returning `MAX` if `self == MIN` instead of overflowing.";
+        "to_be" => "fn to_be(self) -> Self", "Swaps bytes of `self` on little endian targets.";
+        "to_le" => "fn to_le(self) -> Self", "Swaps bytes of `self` on big endian targets.";
+        "wrapping_div" => "fn wrapping_div(self, rhs: Self) -> Self", "Wrapping (modular) division. Computes `self / rhs`, wrapping around at the boundary of the type.";
+        "wrapping_rem" => "fn wrapping_rem(self, rhs: Self) -> Self", "Wrapping (modular) remainder. Computes `self % rhs`, wrapping around at the boundary of the type.";
+        "wrapping_shl" => "fn wrapping_shl(self, rhs: u32) -> Self", "Panic-free bitwise shift-left; yields `self << mask(rhs)`, where `mask` removes any high-order bits of `rhs` that would cause the shift to exceed the bitwidth of the type.";
+        "wrapping_shr" => "fn wrapping_shr(self, rhs: u32) -> Self", "Panic-free bitwise shift-right; yields `self >> mask(rhs)`, where `mask` removes any high-order bits of `rhs` that would cause the shift to exceed the bitwidth of the type.";
+        "wrapping_abs" => "fn wrapping_abs(self) -> Self", "Wrapping (modular) absolute value. Computes `self.abs()`, wrapping around at the boundary of the type.";
+        "cast_signed" => "fn cast_signed(self) -> iN", "Returns the bit pattern of `self` reinterpreted as a signed integer of the same size.";
+        "cast_unsigned" => "fn cast_unsigned(self) -> uN", "Returns the bit pattern of `self` reinterpreted as an unsigned integer of the same size.";
     }
     "float" {
+        "midpoint" => "fn midpoint(self, other: Self) -> Self", "Calculates the middle point of `self` and `other`.";
+        "round_ties_even" => "fn round_ties_even(self) -> Self", "Returns the nearest integer to a number. Rounds half-way cases to the number with an even least significant digit.";
         "MAX" => "const MAX: Self", "Largest finite value of this floating-point type.";
         "MIN" => "const MIN: Self", "Smallest finite value of this floating-point type.";
         "MIN_POSITIVE" => "const MIN_POSITIVE: Self", "Smallest positive normal value of this floating-point type.";
@@ -823,6 +909,14 @@ pub static DOCS: &[StdDoc] = docs! {
         "from_bits" => "fn from_bits(v: u64) -> Self", "Raw transmutation from an integer of the same size.";
         "to_string" => "fn to_string(&self) -> String", "Converts the given value to a `String`.";
         "from" => "fn from(value: impl Into<Self>) -> Self", "Converts to this type from the input type.";
+        "acosh" => "fn acosh(self) -> Self", "Inverse hyperbolic cosine function.";
+        "asinh" => "fn asinh(self) -> Self", "Inverse hyperbolic sine function.";
+        "atanh" => "fn atanh(self) -> Self", "Inverse hyperbolic tangent function.";
+        "exp_m1" => "fn exp_m1(self) -> Self", "Returns `e^(self) - 1` in a way that is accurate even if the number is close to zero.";
+        "ln_1p" => "fn ln_1p(self) -> Self", "Returns `ln(1+n)` (natural logarithm) more accurately than if the operations were performed separately.";
+        "to_be_bytes" => "fn to_be_bytes(self) -> [u8; N]", "Returns the memory representation of this floating point number as a byte array in big-endian (network) byte order.";
+        "to_le_bytes" => "fn to_le_bytes(self) -> [u8; N]", "Returns the memory representation of this floating point number as a byte array in little-endian byte order.";
+        "to_ne_bytes" => "fn to_ne_bytes(self) -> [u8; N]", "Returns the memory representation of this floating point number as a byte array in native byte order.";
     }
     "char" {
         "MAX" => "const MAX: char", "The highest valid code point a `char` can have, `'\\u{10FFFF}'`.";
@@ -857,6 +951,11 @@ pub static DOCS: &[StdDoc] = docs! {
         "escape_debug" => "fn escape_debug(self) -> impl Iterator<Item = char>", "Returns an iterator that yields the literal escape code of a character as `char`s.";
         "to_string" => "fn to_string(&self) -> String", "Converts the given value to a `String`.";
         "cmp" => "fn cmp(&self, other: &char) -> Ordering", "This method returns an `Ordering` between `self` and `other`.";
+        "escape_default" => "fn escape_default(self) -> impl Iterator<Item = char>", "Returns an iterator that yields the literal escape code of a character as `char`s.";
+        "escape_unicode" => "fn escape_unicode(self) -> impl Iterator<Item = char>", "Returns an iterator that yields the hexadecimal Unicode escape of a character as `char`s.";
+        "is_ascii_graphic" => "fn is_ascii_graphic(&self) -> bool", "Checks if the value is an ASCII graphic character (i.e. not whitespace or control): U+0021 '!' ..= U+007E '~'.";
+        "is_ascii_control" => "fn is_ascii_control(&self) -> bool", "Checks if the value is an ASCII control character: U+0000 NUL ..= U+001F UNIT SEPARATOR, or U+007F DELETE.";
+        "len_utf16" => "fn len_utf16(self) -> usize", "Returns the number of 16-bit code units this `char` would need if encoded in UTF-16.";
     }
     "bool" {
         "then" => "fn then<T>(self, f: impl FnOnce() -> T) -> Option<T>", "Returns `Some(f())` if the `bool` is `true`, or `None` otherwise.";
@@ -946,6 +1045,8 @@ mod coverage {
             Ty::Int(IntKind::I32),
             Ty::Float { f32: false },
             Ty::Char,
+            Ty::Bool,
+            Ty::Range(i32_.clone(), crate::ty::RangeKind::Range),
         ];
         let mut missing = Vec::new();
         for t in &types {

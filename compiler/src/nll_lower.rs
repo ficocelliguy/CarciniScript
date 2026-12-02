@@ -2773,7 +2773,7 @@ impl<'e, 'a> Lower<'e, 'a> {
                         | "sum_by" | "group_by" | "chunk_by",
                         0,
                     ) => {
-                        if matches!(name, "partition" | "max_by_key" | "min_by_key" | "is_sorted_by_key") {
+                        if matches!(name, "partition" | "max_by_key" | "min_by_key") {
                             vec![(0, r(e, false, self))]
                         } else {
                             vec![(0, e)]

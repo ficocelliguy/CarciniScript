@@ -421,6 +421,183 @@
     return a < b ? -1 : a > b ? 1 : 0;
   }
 
+  // std's `select_nth_unstable` (core/src/slice/sort/select.rs and the `choose_pivot`,
+  // `partition` and `insertion_sort_shift_left` it uses), over `a[lo..lo + len]`, comparing with
+  // `less` in the same order, so the elements end where rustc leaves them. (The partition is
+  // `partition_lomuto_branchless_cyclic`, which std uses for elements of up to 96 bytes.)
+  function selectNthImpl(a, index, less) {
+    const len = a.length;
+    const swap = (i, j) => {
+      const t = a[i];
+      a[i] = a[j];
+      a[j] = t;
+    };
+    const minIndex = (lo, n) => {
+      let m = lo;
+      for (let i = lo + 1; i < lo + n; i++) if (less(a[i], a[m])) m = i;
+      return m;
+    };
+    const maxIndex = (lo, n) => {
+      let m = lo;
+      for (let i = lo + 1; i < lo + n; i++) if (less(a[m], a[i])) m = i;
+      return m;
+    };
+    const insertionSort = (lo, n) => {
+      for (let t = lo + 1; t < lo + n; t++) {
+        if (!less(a[t], a[t - 1])) continue;
+        const tmp = a[t];
+        let dst = t;
+        let sift = t - 1;
+        for (;;) {
+          a[dst] = a[sift];
+          dst = sift;
+          if (sift === lo) break;
+          sift--;
+          if (!less(tmp, a[sift])) break;
+        }
+        a[dst] = tmp;
+      }
+    };
+    // `partition(v, pivot, is_less)`: the pivot first, the rest Lomuto-partitioned around it
+    // (cyclically, through a gap), the pivot swapped between; how many are less than it.
+    const partition = (lo, n, pivot, lt) => {
+      if (n === 0) return 0;
+      swap(lo, lo + pivot);
+      const p = a[lo];
+      const w = lo + 1;
+      const wn = n - 1;
+      let numLt = 0;
+      if (wn > 0) {
+        const tmp = a[w];
+        let gap = w;
+        for (let r = 1; r <= wn; r++) {
+          const x = r < wn ? a[w + r] : tmp;
+          const isLt = lt(x, p);
+          a[gap] = a[w + numLt];
+          a[w + numLt] = x;
+          gap = w + r;
+          if (isLt) numLt++;
+        }
+      }
+      swap(lo, lo + numLt);
+      return numLt;
+    };
+    const median3 = (x, y, z) => {
+      const p = less(a[x], a[y]);
+      const q = less(a[x], a[z]);
+      if (p === q) return less(a[y], a[z]) !== p ? z : y;
+      return x;
+    };
+    const median3Rec = (x, y, z, n) => {
+      if (n * 8 >= 64) {
+        const n8 = Math.floor(n / 8);
+        x = median3Rec(x, x + n8 * 4, x + n8 * 7, n8);
+        y = median3Rec(y, y + n8 * 4, y + n8 * 7, n8);
+        z = median3Rec(z, z + n8 * 4, z + n8 * 7, n8);
+      }
+      return median3(x, y, z);
+    };
+    const choosePivot = (lo, n) => {
+      const n8 = Math.floor(n / 8);
+      const x = lo;
+      const y = lo + n8 * 4;
+      const z = lo + n8 * 7;
+      return (n < 64 ? median3(x, y, z) : median3Rec(x, y, z, n8)) - lo;
+    };
+    const medianIdx = (x, y, z) => {
+      if (less(a[z], a[x])) [x, z] = [z, x];
+      if (less(a[z], a[y])) return z;
+      if (less(a[y], a[x])) return x;
+      return y;
+    };
+    const ninther = (x, b, c, d, e, f, g, h, i) => {
+      b = medianIdx(x, b, c);
+      h = medianIdx(g, h, i);
+      if (less(a[h], a[b])) [b, h] = [h, b];
+      if (less(a[f], a[d])) [d, f] = [f, d];
+      if (less(a[e], a[d])) {
+        // (`d` stays.)
+      } else if (less(a[f], a[e])) {
+        d = f;
+      } else {
+        if (less(a[e], a[b])) swap(e, b);
+        else if (less(a[h], a[e])) swap(e, h);
+        return;
+      }
+      if (less(a[d], a[b])) d = b;
+      else if (less(a[h], a[d])) d = h;
+      swap(d, e);
+    };
+    const medianOfNinthers = (lo, n) => {
+      const frac = n <= 1024 ? Math.floor(n / 12) : n <= 128 * 1024 ? Math.floor(n / 64) : Math.floor(n / 1024);
+      const pivot = Math.floor(frac / 2);
+      const l = Math.floor(n / 2) - pivot;
+      const hi = frac + l;
+      const gap = Math.floor((n - 9 * frac) / 4);
+      let x = l - 4 * frac - gap;
+      let y = hi + gap;
+      for (let i = l; i < hi; i++) {
+        ninther(lo + x, lo + i - frac, lo + y, lo + x + 1, lo + i, lo + y + 1, lo + x + 2, lo + i + frac, lo + y + 2);
+        x += 3;
+        y += 3;
+      }
+      medianOfMedians(lo + l, frac, pivot);
+      return partition(lo, n, l + pivot, less);
+    };
+    const medianOfMedians = (lo, n, k) => {
+      for (;;) {
+        if (n <= 16) {
+          if (n >= 2) insertionSort(lo, n);
+          return;
+        }
+        if (k === n - 1) return swap(maxIndex(lo, n), lo + k);
+        if (k === 0) return swap(minIndex(lo, n), lo + k);
+        const p = medianOfNinthers(lo, n);
+        if (p === k) return;
+        if (p > k) n = p;
+        else {
+          lo += p + 1;
+          n -= p + 1;
+          k -= p + 1;
+        }
+      }
+    };
+    if (index === len - 1) return swap(maxIndex(0, len), index);
+    if (index === 0) return swap(minIndex(0, len), index);
+    // `partition_at_index_loop`.
+    let lo = 0;
+    let n = len;
+    let ancestor = undefined;
+    let hasAncestor = false;
+    for (let limit = 16; ; ) {
+      if (n <= 16) {
+        if (n >= 2) insertionSort(lo, n);
+        return;
+      }
+      if (limit === 0) return medianOfMedians(lo, n, index);
+      limit--;
+      const pp = choosePivot(lo, n);
+      if (hasAncestor && !less(ancestor, a[lo + pp])) {
+        const mid = partition(lo, n, pp, (x, y) => !less(y, x)) + 1;
+        if (mid > index) return;
+        lo += mid;
+        n -= mid;
+        index -= mid;
+        hasAncestor = false;
+        continue;
+      }
+      const mid = partition(lo, n, pp, less);
+      if (mid < index) {
+        ancestor = a[lo + mid];
+        hasAncestor = true;
+        lo += mid + 1;
+        n -= mid + 1;
+        index -= mid + 1;
+      } else if (mid > index) n = mid;
+      else return;
+    }
+  }
+
   function clone(v) {
     if (v instanceof HashSet || v instanceof HashMap) return v.$clone();
     if (v != null && typeof v.$clone === "function") return v.$clone();
@@ -784,6 +961,7 @@
   // A `usize` index as rustc shows it: one below zero (an underflowed `i - 1`; usize arithmetic
   // doesn't wrap here) is the wrapped value, `-1` printing 18446744073709551615.
   function usz(i) {
+    if (i >= 2 ** 53 && Number.isInteger(i)) return rt.$fmtI64(i);
     return i < 0 && Number.isInteger(i) ? String(18446744073709551616n + BigInt(i)) : String(i);
   }
   // A `usize` index for comparing: below zero is past every length, as the wrapped value is.
@@ -2101,6 +2279,8 @@
     "Error:": "an error occurred when formatting an argument",
     "BorrowError:": "RefCell already mutably borrowed",
     "BorrowMutError:": "RefCell already borrowed",
+    "GetDisjointMutError:IndexOutOfBounds": "an index is out of bounds",
+    "GetDisjointMutError:OverlappingIndices": "there were overlapping indices",
   };
   class ParseError {
     constructor(type, kind) {
@@ -2111,6 +2291,7 @@
       return this.type === o.type && this.kind === o.kind;
     }
     $dbg() {
+      if (this.type === "GetDisjointMutError") return this.kind;
       if (this.type === "TryFromIntError") return `TryFromIntError(${this.kind})`;
       if (this.type === "TryFromSliceError" || this.type === "CharTryFromError" || this.type === "TryFromCharError") return `${this.type}(())`;
       return this.kind ? `${this.type} { kind: ${this.kind} }` : this.type;
@@ -2792,6 +2973,9 @@
   function strBytes(info) {
     return (info.bytes ??= new TextEncoder().encode(info.s));
   }
+  // `Vec` capacity beyond `len()`, set by `with_capacity` / `reserve` and kept through `clear`
+  // and pops, as in std. Arrays not in the table have capacity `len()`.
+  const vecCaps = new WeakMap();
 
 
   const rt = {
@@ -2804,6 +2988,10 @@
     },
     $envArgs() {
       return rt.$iter(argv.slice());
+    },
+    // `std::process::id()`: node's pid; 1 where there is no process (a browser, Bitburner).
+    $processId() {
+      return globalThis.process?.pid ?? 1;
     },
     $exit(code) {
       rt.$flush();
@@ -3029,6 +3217,30 @@
       for (let v = typeof x === "bigint" ? x : Math.trunc(x); v >= base; v = typeof v === "bigint" ? v / BigInt(base) : Math.floor(v / base)) n++;
       return n;
     },
+    // `checked_ilog2` / `checked_ilog10` / `checked_ilog(base)`: `None` for zero, negatives or a
+    // base below 2.
+    $checkedIlog(x, base) {
+      return x <= 0 || base < 2 ? null : rt.$ilog(x, Number(base));
+    },
+    $ilogBase(x, base, location) {
+      if (base < 2) throw new CarciniPanic("base of integer logarithm must be at least 2", location);
+      return rt.$ilog(x, Number(base));
+    },
+    // `a.midpoint(b)` on integers: `(a + b) / 2` without overflow, rounded towards zero.
+    $midpoint(a, b) {
+      return typeof a === "bigint" ? (a + b) / 2n : Math.trunc((a + b) / 2);
+    },
+    // `a.midpoint(b)` on floats: halve first when the sum overflows.
+    $fmidpoint(a, b, f32) {
+      if (f32) return Math.fround((a + b) / 2);
+      const s = a + b;
+      return Number.isFinite(s) || !Number.isFinite(a) || !Number.isFinite(b) ? s / 2 : a / 2 + b / 2;
+    },
+    // `x.round_ties_even()`: half-way cases go to the even neighbour.
+    $roundTiesEven(x) {
+      const r = Math.round(x);
+      return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r;
+    },
     // `x.next_up()` (`dir` 1) / `x.next_down()` (-1), at `f32`'s or `f64`'s precision.
     $floatStep(x, dir, f32) {
       if (Number.isNaN(x) || x === dir * Infinity) return x;
@@ -3067,6 +3279,189 @@
     },
     $clamp(x, lo, hi) {
       return Math.min(Math.max(x, lo), hi);
+    },
+    // `f64::max` / `f64::min`: a NaN operand gives the other one.
+    $fmax(a, b) {
+      return a >= b || b !== b ? a : b;
+    },
+    $fmin(a, b) {
+      return a <= b || b !== b ? a : b;
+    },
+    // `u64` / `usize` `wrapping_add` / `wrapping_sub`: into [0, 2^64) (a double past 2^53).
+    $wrapU64(x) {
+      return x < 0 ? x + 2 ** 64 : x >= 2 ** 64 ? x - 2 ** 64 : x;
+    },
+    // The bundled num-bigint's `BigUint` / `BigInt` (num_prelude.rs): a struct whose `__v` is a
+    // JS BigInt. `signed` says which type, for underflow and the panics' wording.
+    $bn: {
+      // An operand as a BigInt: a number (truncated, as `to_biguint` on a float), a BigInt, or
+      // a `BigUint` / `BigInt` value.
+      of(x) {
+        return typeof x === "bigint" ? x : typeof x === "number" ? BigInt(Math.trunc(x)) : x.__v;
+      },
+      op(op, a, b, signed) {
+        a = rt.$bn.of(a);
+        b = rt.$bn.of(b);
+        let r;
+        switch (op) {
+          case "+": r = a + b; break;
+          case "-": r = a - b; break;
+          case "*": r = a * b; break;
+          case "/":
+          case "%":
+            if (b === 0n) throw new CarciniPanic(op === "/" ? "attempt to divide by zero" : "attempt to calculate the remainder with a divisor of zero");
+            r = op === "/" ? a / b : a % b;
+            break;
+          case "&": r = a & b; break;
+          case "|": r = a | b; break;
+          case "^": r = a ^ b; break;
+          case "<<": r = a << b; break;
+          case ">>": r = a >> b; break;
+          case "neg": r = -a; break;
+        }
+        if (!signed && r < 0n) throw new CarciniPanic("Cannot subtract b from a because b is larger than a.");
+        return r;
+      },
+      root(v, n, signed) {
+        if (n === 0) throw new CarciniPanic("root degree cannot be zero");
+        const neg = v < 0n;
+        if (neg && n % 2 === 0) throw new CarciniPanic(n === 2 ? "imaginary square root" : "root of degree " + n + " is imaginary");
+        if (neg) return -rt.$bn.root(-v, n, signed);
+        if (v < 2n || n === 1) return v;
+        const N = BigInt(n);
+        // Newton's method from above (2^ceil(bits / n) is past the root) decreases to the floor.
+        let x = 1n << BigInt(Math.ceil(v.toString(2).length / n));
+        for (;;) {
+          const y = ((N - 1n) * x + v / x ** (N - 1n)) / N;
+          if (y >= x) return x;
+          x = y;
+        }
+      },
+      // A one-argument method: `name(a, b)`.
+      fn(name, a, b, signed) {
+        a = rt.$bn.of(a);
+        const B = b === undefined || b === null ? 0n : rt.$bn.of(b);
+        const floorDiv = (x, y) => {
+          if (y === 0n) throw new CarciniPanic("attempt to divide by zero");
+          const q = x / y;
+          return (x % y !== 0n) && ((x < 0n) !== (y < 0n)) ? q - 1n : q;
+        };
+        const gcd = (x, y) => {
+          x = x < 0n ? -x : x;
+          y = y < 0n ? -y : y;
+          while (y) [x, y] = [y, x % y];
+          return x;
+        };
+        switch (name) {
+          case "sqrt": return rt.$bn.root(a, 2, signed);
+          case "cbrt": return rt.$bn.root(a, 3, signed);
+          case "nth_root": return rt.$bn.root(a, Number(B), signed);
+          case "pow": return a ** B;
+          case "abs": return a < 0n ? -a : a;
+          case "signum": return a < 0n ? -1n : a > 0n ? 1n : 0n;
+          case "gcd": return gcd(a, B);
+          case "lcm": return a === 0n || B === 0n ? 0n : (a < 0n ? -a : a) / gcd(a, B) * (B < 0n ? -B : B);
+          case "div_floor": return floorDiv(a, B);
+          case "mod_floor": return a - floorDiv(a, B) * B;
+          case "div_ceil": return -floorDiv(-a, B);
+        }
+        throw new Error("$bn.fn: " + name);
+      },
+      modpow(a, e, m, signed) {
+        a = rt.$bn.of(a);
+        e = rt.$bn.of(e);
+        m = rt.$bn.of(m);
+        if (m === 0n) throw new CarciniPanic("attempt to calculate with zero modulus!");
+        if (e < 0n) throw new CarciniPanic("negative exponentiation is not supported!");
+        const am = m < 0n ? -m : m;
+        let base = ((a % am) + am) % am;
+        let r = 1n % am;
+        while (e > 0n) {
+          if (e & 1n) r = (r * base) % am;
+          base = (base * base) % am;
+          e >>= 1n;
+        }
+        // Like `mod_floor`: in [0, m) for m > 0, (m, 0] for m < 0.
+        return m < 0n && r !== 0n ? r + m : r;
+      },
+      // Numeric facts: `bits` (of the magnitude), `count_ones`, `trailing_zeros` (null for 0).
+      num(name, a) {
+        a = rt.$bn.of(a);
+        const m = a < 0n ? -a : a;
+        switch (name) {
+          case "bits": return m === 0n ? 0 : m.toString(2).length;
+          case "count_ones": return m.toString(2).replace(/0/g, "").length;
+          case "trailing_zeros": {
+            if (m === 0n) return null;
+            const s = m.toString(2);
+            return s.length - 1 - s.lastIndexOf("1");
+          }
+        }
+        throw new Error("$bn.num: " + name);
+      },
+      bit(a, i) {
+        return ((rt.$bn.of(a) >> BigInt(i)) & 1n) === 1n;
+      },
+      setBit(a, i, value) {
+        const b = 1n << BigInt(i);
+        return value ? a | b : a & ~b;
+      },
+      // A primitive's value when it fits in [lo, hi] (BigInt bounds), else `None`.
+      to(a, lo, hi) {
+        a = rt.$bn.of(a);
+        return a >= lo && a <= hi ? Number(a) : null;
+      },
+      toF64(a) {
+        return Number(rt.$bn.of(a));
+      },
+      // `to_biguint()` of a primitive or a `BigInt`: `None` below zero.
+      toUnsigned(x) {
+        if (typeof x === "number" && !Number.isFinite(x)) return null;
+        const v = rt.$bn.of(x);
+        return v < 0n ? null : v;
+      },
+      toSigned(x) {
+        return typeof x === "number" && !Number.isFinite(x) ? null : rt.$bn.of(x);
+      },
+      // num-bigint's `from_str_radix`: an optional `+` (or `-` when signed), then digits with
+      // `_` between them. `null` when that fails.
+      parse(s, radix, signed) {
+        let neg = false;
+        if (s.startsWith("+") && !s.startsWith("++")) s = s.slice(1);
+        else if (signed && s.startsWith("-") && !s.startsWith("-+") && !s.startsWith("--")) {
+          neg = true;
+          s = s.slice(1);
+        }
+        if (s === "" || s.startsWith("_")) return null;
+        let v = 0n;
+        const R = BigInt(radix);
+        for (const c of s) {
+          if (c === "_") continue;
+          const d = parseInt(c, 36);
+          if (Number.isNaN(d) || d >= radix) return null;
+          v = v * R + BigInt(d);
+        }
+        return neg ? -v : v;
+      },
+      // Whether a failed parse was of an empty string (`Empty`, else `InvalidDigit`).
+      parseEmpty(s, signed) {
+        if (s.startsWith("+") && !s.startsWith("++")) s = s.slice(1);
+        else if (signed && s.startsWith("-") && !s.startsWith("-+") && !s.startsWith("--")) s = s.slice(1);
+        return s === "";
+      },
+      str(a, radix) {
+        return rt.$bn.of(a).toString(radix);
+      },
+      // `{}`, `{:x}`, `{:#b}`, ..: sign, prefix, then the width (zeros after the sign and prefix).
+      fmt(f, a, radix, prefix, upper) {
+        const v = rt.$bn.of(a);
+        const o = f.o;
+        let digits = (v < 0n ? -v : v).toString(radix);
+        if (upper) digits = digits.toUpperCase();
+        let s = (v < 0n ? "-" : o?.plus ? "+" : "") + (o?.alt ? prefix : "") + digits;
+        if (o && o.w != null) s = rt.$pad(s, o.w, o.align, o.fill, o.zero, true);
+        return rt.$write(f, s, false);
+      },
     },
 
     // Vec (JS arrays). Panic messages match rustc's.
@@ -3296,6 +3691,49 @@
         return null;
       }
     },
+    // Capacities, as std's `RawVec` sets them. `cap` was set by `with_capacity` / `reserve` /
+    // `shrink_to` (0: never); pushes since then that passed it doubled it, as std's do.
+    $capGrow(len, cap) {
+      if (cap >= len) return cap;
+      if (cap === 0) return len;
+      while (cap < len) cap *= 2;
+      return cap;
+    },
+    // `reserve(n)` (`exact`: `reserve_exact`): at least double, and at least `min` (std's
+    // smallest non-zero capacity: 8 for bytes, else 4).
+    $capReserve(len, cap, n, exact, min) {
+      cap = rt.$capGrow(len, cap);
+      const need = len + n;
+      if (need <= cap) return cap;
+      return exact ? need : Math.max(need, cap * 2, min);
+    },
+    // `shrink_to(n)` / `shrink_to_fit()` (`n` = 0).
+    $capShrink(len, cap, n) {
+      cap = rt.$capGrow(len, cap);
+      return cap <= n ? cap : Math.max(len, n);
+    },
+    // `Vec::with_capacity(n)`.
+    $withCap(n) {
+      const v = [];
+      if (n > 0) vecCaps.set(v, n);
+      return v;
+    },
+    $capacity(v) {
+      const c = vecCaps.get(v);
+      if (c === undefined) return v.length;
+      const g = rt.$capGrow(v.length, c);
+      if (g !== c) vecCaps.set(v, g);
+      return g;
+    },
+    $reserve(v, n, exact, min) {
+      const c = rt.$capReserve(v.length, vecCaps.get(v) ?? v.length, n, exact, min);
+      if (c > 0) vecCaps.set(v, c);
+    },
+    $shrinkTo(v, n) {
+      const c = rt.$capShrink(v.length, vecCaps.get(v) ?? v.length, n);
+      if (c > 0) vecCaps.set(v, c);
+      else vecCaps.delete(v);
+    },
     $resize(v, n, x) {
       if (n < v.length) v.length = n;
       while (v.length < n) v.push(clone(x));
@@ -3408,6 +3846,124 @@
       if (mode !== 1 || lo < v.length) out.push(v.slice(lo));
       if (mode === 2) out.reverse();
       return new Iter(out[Symbol.iterator]());
+    },
+    // `v.chunk_by(|a, b| ..)`: the runs whose neighbours `same` joins.
+    $chunkBy(v, same) {
+      v = arr(v);
+      const out = [];
+      let lo = 0;
+      for (let i = 1; i <= v.length; i++) {
+        if (i < v.length && same(v[i - 1], v[i])) continue;
+        out.push(v.slice(lo, i));
+        lo = i;
+      }
+      return new Iter(out[Symbol.iterator]());
+    },
+    // `v.rchunks(n)` / `rchunks_exact(n)` (with `.remainder()`: what's before the last whole one).
+    $rchunks(v, n, exact, location) {
+      if (n === 0) throw new CarciniPanic("chunk size must be non-zero", location);
+      v = arr(v);
+      const out = [];
+      for (let hi = v.length; hi > 0; hi -= n) {
+        if (hi < n) {
+          if (!exact) out.push(v.slice(0, hi));
+          break;
+        }
+        out.push(v.slice(hi - n, hi));
+      }
+      const it = out[Symbol.iterator]();
+      if (exact) it.remainder = () => v.slice(0, v.length % n);
+      return new Iter(it);
+    },
+    // `v.splitn(n, pred)` / `rsplitn` (`rev`): at most `n` runs, the last one the rest.
+    $sliceSplitN(v, n, pred, rev) {
+      v = arr(v);
+      const out = [];
+      if (n === 0) return new Iter(out[Symbol.iterator]());
+      if (rev) {
+        let hi = v.length;
+        for (let i = v.length - 1; i >= 0 && out.length < n - 1; i--) {
+          if (!pred(v[i])) continue;
+          out.push(v.slice(i + 1, hi));
+          hi = i;
+        }
+        out.push(v.slice(0, hi));
+      } else {
+        let lo = 0;
+        for (let i = 0; i < v.length && out.length < n - 1; i++) {
+          if (!pred(v[i])) continue;
+          out.push(v.slice(lo, i));
+          lo = i + 1;
+        }
+        out.push(v.slice(lo));
+      }
+      return new Iter(out[Symbol.iterator]());
+    },
+    // `v.select_nth_unstable(i)` (`mode` 0), `_by(i, cmp)` (1), `_by_key(i, key)` (2): std's
+    // `partition_at_index` (core/src/slice/sort/select.rs), so the elements are left in the
+    // order rustc leaves them, and views of the two sides and `v[i]`.
+    $selectNth(v, i, f, mode, location) {
+      const n = v.length;
+      if (i >= n) throw new CarciniPanic(`partition_at_index index ${i} greater than length of slice ${n}`, "<std>");
+      const a = arr(v);
+      const less =
+        mode === 0 ? (x, y) => cmp(x, y) < 0 : mode === 1 ? (x, y) => f(x, y) < 0 : (x, y) => cmp(f(x), f(y)) < 0;
+      selectNthImpl(a, i, less);
+      if (a !== v) v.$sync();
+      return [rt.$sliceMut(v, 0, i, false, location), a[i], rt.$sliceMut(v, i + 1, null, false, location)];
+    },
+    // `v.split_first_chunk::<n>()` / `split_last_chunk` (`mut`: views, so writes reach `v`).
+    $splitChunk(v, n, last, mut, location) {
+      if (n > v.length) return null;
+      const at = last ? v.length - n : n;
+      const part = (lo, hi) => (mut ? rt.$sliceMut(v, lo, hi, false, location) : arr(v).slice(lo, hi ?? undefined));
+      return [part(0, at), part(at, null)];
+    },
+    // `v.as_chunks::<n>()`: the whole chunks and the rest (`rev`, `as_rchunks`: the rest first).
+    $asChunks(v, n, rev, mut, location) {
+      const len = v.length;
+      const k = Math.floor(len / n);
+      const r = len % n;
+      const part = (lo, hi) => (mut ? rt.$sliceMut(v, lo, hi, false, location) : arr(v).slice(lo, hi));
+      const off = rev ? r : 0;
+      const chunks = [];
+      for (let j = 0; j < k; j++) chunks.push(part(off + j * n, off + (j + 1) * n));
+      return rev ? [part(0, r), chunks] : [chunks, part(k * n, len)];
+    },
+    // `v.get_disjoint_mut([i, j])`: the elements (JS objects, so writes stick), checked as std
+    // checks them.
+    $getDisjointMut(v, idx, slots) {
+      if (slots) {
+        const r = rt.$getDisjointMut(v, idx, false);
+        return r.$tag === 0 ? rt.Ok(idx.map((i) => rt.$vecSlot(v, i))) : r;
+      }
+      v = arr(v);
+      for (let a = 0; a < idx.length; a++) {
+        if (idx[a] >= v.length) return rt.Err(new ParseError("GetDisjointMutError", "IndexOutOfBounds"));
+        for (let b = 0; b < a; b++) {
+          if (idx[a] === idx[b]) return rt.Err(new ParseError("GetDisjointMutError", "OverlappingIndices"));
+        }
+      }
+      return rt.Ok(idx.map((i) => v[i]));
+    },
+    // `v.extract_if(lo..hi, pred)`: removes and yields the matches as it's iterated (what's
+    // left unvisited stays, as when std's iterator is dropped early).
+    $extractIf(v, lo, hi, inclusive, pred, location) {
+      const n = v.length;
+      let end = hi === null ? n : inclusive ? hi + 1 : hi;
+      if (lo > end) throw new CarciniPanic(`slice index starts at ${lo} but ends at ${end}`, location);
+      if (end > n) throw new CarciniPanic(`range end index ${end} out of range for slice of length ${n}`, location);
+      function* gen() {
+        let i = lo;
+        while (i < end) {
+          if (pred(v[i])) {
+            const [x] = v.splice(i, 1);
+            end--;
+            yield x;
+          } else i++;
+        }
+      }
+      return new Iter(gen());
     },
     // `v.first_chunk::<n>()` / `last_chunk` (`mut`: a view, so writes reach `v`).
     $firstChunk(v, n, last, mut, location) {
@@ -4524,6 +5080,9 @@
     $optOr(x, y) {
       return x == null ? y : x;
     },
+    $optXor(x, y) {
+      return x == null ? y : y == null ? x : null;
+    },
     $optZip(x, y) {
       return x == null || y == null ? null : [unsome(x), unsome(y)];
     },
@@ -4827,7 +5386,9 @@
     },
     // A 64-bit integer: past 2^53 the double's exact digits (`1 << 60` is
     // 1152921504606846976, where JS prints 1152921504606847000).
+    // 2^64 itself (`0usize.wrapping_sub(1)` as a double) isn't a 64-bit value: `u64::MAX`.
     $fmtI64(x) {
+      if (x === 2 ** 64) return "18446744073709551615";
       return typeof x === "number" && !Number.isSafeInteger(x) && Number.isInteger(x) ? BigInt(x).toString() : String(x);
     },
     // `{:.p}`: like `toFixed`, except that an exact tie rounds to even, as Rust does
@@ -6352,9 +6913,22 @@
       }
       for (let i = 0; i < v.length; i++) v[i] = clone(src[i]);
     },
+    // `d.range(lo..hi)` of a `VecDeque`, with slicing's panics.
+    $dequeRange(d, lo, hi, inclusive, location) {
+      return new Iter(rt.$slice(d.$arr(), lo, hi, inclusive, location)[Symbol.iterator]());
+    },
+    // `d.range_mut(r)` of numbers, strings or bools: slots over the elements in the range.
+    $dequeRangeSlots(d, lo, hi, inclusive, location) {
+      const n = rt.$slice(d.$arr(), lo, hi, inclusive, location).length;
+      const start = lo ?? 0;
+      const slots = [];
+      for (let i = start; i < start + n; i++) slots.push(rt.$vecSlot(d, i));
+      return new Iter(slots[Symbol.iterator]());
+    },
     $rotate(v, k, left, location) {
       if (k > v.length) {
-        throw new CarciniPanic(left ? "assertion failed: mid <= self.len()" : "assertion failed: k <= self.len()", location);
+        const what = v instanceof Deque ? "n" : left ? "mid" : "k";
+        throw new CarciniPanic(`assertion failed: ${what} <= self.len()`, location);
       }
       const n = left ? k : v.length - k;
       // (A view can't grow or shrink: rotate a copy and write it back.)

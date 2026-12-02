@@ -4,6 +4,26 @@ All notable changes to CarciniScript are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.4
+
+- **`num::BigUint` / `BigInt`** (num-bigint), exact at any size: operators, `pow`, `modpow`,
+  roots, parsing and formatting, `Integer`, `ToPrimitive`, `Sum` / `Product`.
+- **More std:** slice `chunk_by`, `rchunks`, `splitn` / `rsplitn` with a predicate,
+  `select_nth_unstable`, `split_first_chunk` / `split_last_chunk`, `as_chunks`,
+  `get_disjoint_mut`, `extract_if`; `VecDeque::rotate_*` / `range` / `range_mut`;
+  `Option::xor` / `take_if`; `midpoint`, `ilog`, `checked_ilog*`, `round_ties_even`;
+  `Ordering as i32`; `[..].into()` as a `HashSet` / `HashMap`; `std::process::id()`.
+- **`Vec::capacity()` and `String::capacity()`** follow std from `with_capacity` / `reserve` /
+  `shrink_to`, doubling as pushes pass it (they were always `len()`).
+- **Closure parameters with the wrong number of `&`s** for an iterator method
+  (`(1..5).filter(|x: i32| ..)`) are rustc's E0631 where the item type is certain.
+- **Editor support:** hover docs and completions for about 200 more std methods.
+- **Fixes:** writes through `get_disjoint_mut`, `VecDeque::range_mut` and `take_if`'s closure
+  reach the collection; `select_nth_unstable` orders elements as rustc does, and the borrow
+  checker follows its references; `f64::max` / `min` ignore NaN; `usize` `wrapping_sub` below
+  zero wraps; `i32::MIN.wrapping_neg()` no longer emits invalid JS; `fmt::LowerHex` / `Octal` /
+  .. impl bodies are type-checked.
+
 ## 0.1.3
 
 - **New bundled crates:** `base64`, `strsim`, `tap` and `static_assertions` (its assertions are

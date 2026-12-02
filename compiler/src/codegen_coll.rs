@@ -116,6 +116,17 @@ impl Codegen<'_> {
                 Coll::BTreeMap,
                 "first_key_value" | "last_key_value" | "pop_first" | "pop_last" | "append",
             ) => method,
+            (Coll::VecDeque, "range" | "range_mut") => {
+                let arg = m.arg_list().and_then(|l| l.args().next());
+                let r = self.gap_range(arg.as_ref())?;
+                let at = m.name_ref().map(|n| self.off(n.syntax())).unwrap_or(0);
+                let loc = super::js_string(&self.location_at(at));
+                let slots = self.types.slot_calls.contains(&self.range_of(m.syntax()));
+                let mut f = Frag::text(if slots { "κσ.$dequeRangeSlots(" } else { "κσ.$dequeRange(" });
+                f.append(rf.clone()).push(", ").append(r).push(format!(", {loc})"));
+                let ty = self.ty_of(m.syntax()).unwrap_or(Ty::Unknown);
+                return Some((f.at(self.off(m.syntax())), ty));
+            }
             (Coll::BTreeMap | Coll::BTreeSet, "range") => {
                 return Some(self.emit_btree_range(m, &rf));
             }

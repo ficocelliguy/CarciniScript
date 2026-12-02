@@ -68,6 +68,8 @@ fn shared(kind: Coll, method: &str) -> bool {
                 | "capacity"
                 | "resize"
                 | "resize_with"
+                | "rotate_left"
+                | "rotate_right"
         ),
         Coll::BinaryHeap => matches!(method, "len" | "is_empty" | "iter" | "clear"),
         // (Never a value's type: see `Coll::FixedArray`.)
@@ -536,6 +538,24 @@ impl Checker<'_> {
             }
             (Coll::VecDeque, "pop_back" | "pop_front" | "front" | "back") => {
                 sig(self, &[], opt(elem))
+            }
+            // `d.range(1..4)`: the elements in the range (`range_mut`: JS objects, so writes
+            // through them stick, or slots over numbers, strings and bools).
+            (Coll::VecDeque, "range" | "range_mut") => {
+                self.arg_count(m.syntax(), "method", 1, args.len());
+                self.range_bounds(args.first());
+                if method == "range_mut" {
+                    self.check_mutable(recv, Mutation::Borrow);
+                    let el = self.zonk(&elem);
+                    if self.prim(&el) {
+                        let r = self.range(m.syntax());
+                        self.slot_calls.insert(r);
+                    }
+                }
+                Ty::Iter {
+                    elem: Box::new(elem),
+                    mutable: method == "range_mut",
+                }
             }
             (Coll::VecDeque, "insert") => sig(self, &[USIZE, elem], Ty::Unit),
             (Coll::VecDeque, "remove") => sig(self, &[USIZE], opt(elem)),

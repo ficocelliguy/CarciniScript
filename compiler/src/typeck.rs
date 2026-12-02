@@ -172,6 +172,9 @@ pub struct Types {
     /// Rust's `size_hint` counts the items still to come by (rand's `iter.choose` reads it). Also
     /// the length of the array a `std::array::from_fn(f)` call makes.
     pub flat_sizes: std::collections::HashMap<(usize, usize), usize>,
+    /// A `std::array::from_fn(f)` whose length is a const parameter of the function (or `impl`)
+    /// it's in (`fn f<const N: usize>() -> [T; N]`): that parameter's name.
+    pub from_fn_params: std::collections::HashMap<(usize, usize), String>,
     /// Bindings (by name range) that a mutation needed declared `mut`: an assignment, a `&mut`
     /// borrow or a `&mut self` method call rooted at them (rustc's `unused_mut` reads it).
     pub mut_roots: std::collections::HashSet<(usize, usize)>,
@@ -519,6 +522,7 @@ impl<'a> Checker<'a> {
             iter_of_args: Default::default(),
             opt_iter_args: Default::default(),
             flat_sizes: Default::default(),
+            from_fn_params: Default::default(),
             mut_roots: Default::default(),
             cell_returns: Default::default(),
             index_places: Default::default(),
@@ -1015,6 +1019,7 @@ pub fn check(
             iter_of_args,
             opt_iter_args: std::mem::take(&mut c.opt_iter_args),
             flat_sizes: std::mem::take(&mut c.flat_sizes),
+            from_fn_params: std::mem::take(&mut c.from_fn_params),
             mut_roots: std::mem::take(&mut c.mut_roots),
             cell_returns,
             index_places,
@@ -1254,6 +1259,7 @@ struct Checker<'a> {
     array_reads: std::collections::HashSet<(usize, usize)>,
     iter_of_args: std::collections::HashSet<(usize, usize)>,
     flat_sizes: std::collections::HashMap<(usize, usize), usize>,
+    from_fn_params: std::collections::HashMap<(usize, usize), String>,
     opt_iter_args: std::collections::HashSet<(usize, usize)>,
     mut_roots: std::collections::HashSet<(usize, usize)>,
     cell_returns: std::collections::HashSet<(usize, usize)>,
@@ -4343,6 +4349,15 @@ impl<'a> Checker<'a> {
                             | "peek_mut"
                             | "split_first_mut"
                             | "split_last_mut"
+                            | "get_disjoint_mut"
+                            | "select_nth_unstable"
+                            | "select_nth_unstable_by"
+                            | "select_nth_unstable_by_key"
+                            | "split_first_chunk_mut"
+                            | "split_last_chunk_mut"
+                            | "as_chunks_mut"
+                            | "as_rchunks_mut"
+                            | "range_mut"
                             | "as_mut_slice"
                             | "into_remainder"
                             | "into_slice"
@@ -4698,6 +4713,8 @@ impl<'a> Checker<'a> {
         // `Some(x)` against a slot (`map.get_mut(..)` of numbers): `x` aliases the slot's value.
         if let Some(ast::Expr::MethodCallExpr(m)) = scrutinee.map(strip_parens)
             && self.slot_calls.contains(&self.range(m.syntax()))
+            // (`get_disjoint_mut`'s slots are the array's elements, bound where it's checked.)
+            && !m.name_ref().is_some_and(|n| n.text() == "get_disjoint_mut")
             && let ast::Pat::TupleStructPat(tp) = pat
             && let Some(ast::Pat::IdentPat(ip)) = tp.fields().next()
             && let Some(n) = ip.name()
@@ -8877,6 +8894,9 @@ impl<'a> Checker<'a> {
             if let Some(caller) = self.cur_fn.clone() {
                 let r = self.range(c.syntax());
                 let targs = std::mem::take(&mut self.last_type_args);
+                // (`let z: [u8; 3] = zeros();`: a const argument from the slot.)
+                let names: Vec<String> = type_params.iter().map(|(n, _)| n.clone()).collect();
+                self.const_args_from_slot(c, name, &names, &targs);
                 let turbo_tys: Vec<ast::Type> = path
                     .segment()
                     .and_then(|s| s.generic_arg_list())
@@ -10431,6 +10451,23 @@ impl<'a> Checker<'a> {
                         self.check_mutable(&recv, Mutation::Borrow);
                         sig(self, &[], t)
                     }
+                    "take_if" => {
+                        self.check_mutable(&recv, Mutation::Borrow);
+                        self.arg_count(m.syntax(), "method", 1, args.len());
+                        // `o.take_if(|x| { *x += 1; .. })` of a number, string or bool in a
+                        // place: the closure's parameter is a slot over the place, so its
+                        // writes reach the option (codegen passes `κσ.$optSlot`).
+                        let resolved = self.zonk(&inner);
+                        if self.prim(&resolved)
+                            && is_place_expr(&strip_parens(&recv))
+                            && matches!(args.first().map(strip_parens), Some(ast::Expr::ClosureExpr(_)))
+                        {
+                            self.closure_slots = vec![(0, slots::SlotShape::Slot)];
+                        }
+                        self.closure_arg(args.first(), vec![inner], Ty::Bool);
+                        t
+                    }
+                    "xor" => sig(self, &[t.clone()], t),
                     "replace" => {
                         self.check_mutable(&recv, Mutation::Borrow);
                         sig(self, &[inner], t)
@@ -13915,7 +13952,7 @@ impl Checker<'_> {
                 errs.push(RawDiag {
                     start: r.0,
                     end: r.1,
-                    message: format!("type annotations needed: cannot infer the value of the const parameter `{n}` declared on {on} (give it with `::<..>`: array lengths in types don't inform it here)"),
+                    message: format!("type annotations needed: cannot infer the value of the const parameter `{n}` declared on {on} (give it with `::<..>`, or write the array's type where the result goes: `let a: [T; 3] = ..`)"),
                     severity: "error",
                     help: None,
                     spans: Vec::new(),

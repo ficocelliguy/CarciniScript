@@ -307,6 +307,35 @@ impl Checker<'_> {
                 rt.clone()
             }
             // ---- integers
+            (Ty::Int(k), "midpoint") => {
+                count(self, 1);
+                if let Some(a) = a0 {
+                    self.check(a, &Ty::Int(k));
+                }
+                Ty::Int(k)
+            }
+            (Ty::Int(_), "checked_ilog2" | "checked_ilog10") => {
+                count(self, 0);
+                opt(U32)
+            }
+            (Ty::Int(k), "ilog" | "checked_ilog") => {
+                count(self, 1);
+                if let Some(a) = a0 {
+                    self.check(a, &Ty::Int(k));
+                }
+                if method == "ilog" { U32 } else { opt(U32) }
+            }
+            (Ty::Float { f32 }, "midpoint") => {
+                count(self, 1);
+                if let Some(a) = a0 {
+                    self.check(a, &Ty::Float { f32 });
+                }
+                Ty::Float { f32 }
+            }
+            (Ty::Float { f32 }, "round_ties_even") => {
+                count(self, 0);
+                Ty::Float { f32 }
+            }
             // (`unchecked_*` overflows into undefined behavior; here it wraps.)
             (Ty::Int(k), m2)
                 if m2.starts_with("checked_")
@@ -676,6 +705,11 @@ impl Checker<'_> {
                 count(self, 0);
                 Ty::Never
             }
+            // `process::id()`: node's pid, or 1 where there is none (a browser).
+            ["process", "id"] => {
+                count(self, 0);
+                U32
+            }
             ["process", "exit"] => {
                 count(self, 1);
                 if let Some(a) = a0 {
@@ -938,14 +972,48 @@ impl Checker<'_> {
             ["array", "from_fn"] => {
                 count(self, 1);
                 let t = self.fresh(VarKind::General);
-                self.closure_arg(a0, vec![USIZE], t.clone());
+                // (Not a closure, function or type parameter: an array, a number, ..)
+                if let Some(a) = a0
+                    && !matches!(super::strip_parens(a), ast::Expr::ClosureExpr(_))
+                {
+                    let at = self.infer(a, None);
+                    let data = matches!(
+                        self.shallow(&at),
+                        Ty::Int(_) | Ty::IntLit | Ty::Float { .. } | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit
+                            | Ty::Vec(_) | Ty::Option(_) | Ty::Tuple(_) | Ty::Set(_) | Ty::Map(..)
+                            | Ty::Result(..) | Ty::Adt(..) | Ty::Range(..) | Ty::Ordering
+                    );
+                    if data {
+                        let msg = format!(
+                            "expected an `FnMut(usize)` closure, found `{}` (`array::from_fn` calls it with each index for that element: `from_fn(|i| ..)`)",
+                            a.syntax().text()
+                        );
+                        self.error(a.syntax(), msg);
+                        return Some(Ty::Vec(Box::new(t)));
+                    }
+                    let expected = Ty::Closure { params: vec![USIZE], ret: Box::new(t.clone()) };
+                    self.expect(a.syntax(), &at, &expected);
+                } else {
+                    self.closure_arg(a0, vec![USIZE], t.clone());
+                }
+                // (Inside a re-parsed macro argument, `println!("{}", f(from_fn(..)))`, the
+                // file's own functions too: the argument's syntax can't reach them.)
+                let in_macro = self.base != 0;
                 let ext = |name: &str| {
                     let sig = self.fns.get(name).or_else(|| self.fns.get(name.rsplit("::").next()?))?;
-                    sig.module.is_some().then(|| sig.written_params.clone())
+                    (in_macro || sig.module.is_some()).then(|| sig.written_params.clone())
                 };
-                if let Some(n) = super::arrays::array_from_fn_len(c, &ext) {
+                if let Some(len) = super::arrays::array_from_fn_len(c, &ext) {
                     let r = self.range(c.syntax());
-                    self.flat_sizes.insert(r, n);
+                    match len {
+                        super::TryLen::Lit(n) => {
+                            self.flat_sizes.insert(r, n);
+                            self.std_array_dims.insert(c.syntax().text_range(), vec![n]);
+                        }
+                        super::TryLen::Param(p) => {
+                            self.from_fn_params.insert(r, p);
+                        }
+                    }
                 } else {
                     self.error(
                         c.syntax(),

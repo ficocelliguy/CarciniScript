@@ -66,11 +66,14 @@ crates, and the JS-specific additions. Smaller gaps, each with a workaround, are
 - **`i64` / `u64` / `usize` / `isize` are JS numbers**, exact up to 2^53. Past that, values round
   and `+ - *` don't wrap at 2^64; `i64::MAX` is 2^53 − 1. Bitwise operators and shifts are exact
   to 64 bits. For 64-bit hashes or RNGs (FNV, xorshift) use `u128`. The `inexact_64bit` warning
-  flags code that relies on 64-bit wrapping.
+  flags code that relies on 64-bit wrapping. An unsigned `wrapping_sub` / `wrapping_add` below
+  zero gives a value near 2^64, so `i.wrapping_sub(1) < len` is false as in rustc, but the
+  value's low digits are lost.
 - `i128` / `u128` are BigInts and match rustc exactly.
 - Overflow checks are **off by default** (release-build wrapping). A host can turn on debug-build
   panics with `setOverflowChecks(true)`, which also enables `debug_assert!`.
-- `f64::mul_add` isn't fused.
+- `f64::mul_add` isn't fused. Transcendental functions (`atanh`, `sinh`, ..) use JS `Math`, which can
+  differ from rustc's libm in the last digit (`0.5f64.atanh()`).
 
 ### Single-threaded
 
@@ -162,7 +165,7 @@ These work with no `Cargo.toml`. Most are diff-tested against the real crates.
 | `rayon` | Runs sequentially |
 | `clap` | Derive and builder APIs; reads `std::env::args()` |
 | `log`, `env_logger`, `simple_logger` | |
-| `num`, `num-traits`, `num-integer` | |
+| `num`, `num-traits`, `num-integer`, `num-bigint` | `BigUint` / `BigInt` are exact at any size (JS BigInts) |
 | `petgraph` | |
 | `bitflags`, `once_cell`, `lazy_static`, `either`, `cfg_if`, `indexmap`, `ordered-float`, `strsim` | |
 | `tap` | `Tap`, `Pipe`, `Conv`, `TapOptional`, `TapFallible`; not `TryConv` |

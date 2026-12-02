@@ -18,6 +18,71 @@ pub(super) fn fmt_result() -> Ty {
     )
 }
 
+/// The names `v.get_disjoint_mut([..])` is destructured into, when it's matched with `Ok([a,
+/// b])` (`if let`, `while let`, `match`) or unwrapped into `let [a, b] = ..;`; `None` when it's
+/// used any other way, or a pattern element is more than a name, `_` or `..`.
+fn disjoint_slot_names(m: &ast::MethodCallExpr) -> Option<Vec<ast::Name>> {
+    use ra_ap_syntax::SyntaxKind;
+    let up = |n: &ra_ap_syntax::SyntaxNode| {
+        let mut n = n.clone();
+        while let Some(p) = n.parent().filter(|p| p.kind() == SyntaxKind::PAREN_EXPR) {
+            n = p;
+        }
+        n
+    };
+    let slice_names = |p: &ast::Pat, out: &mut Vec<ast::Name>| -> bool {
+        let ast::Pat::SlicePat(s) = p else { return false };
+        for f in s.pats() {
+            match f {
+                ast::Pat::IdentPat(ip) if ip.pat().is_none() => match ip.name() {
+                    Some(n) => out.push(n),
+                    None => return false,
+                },
+                ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => {}
+                _ => return false,
+            }
+        }
+        true
+    };
+    // `Ok([a, b])`.
+    let ok_names = |p: &ast::Pat, out: &mut Vec<ast::Name>| -> bool {
+        let ast::Pat::TupleStructPat(t) = p else { return false };
+        let is_ok = t.path().and_then(|p| p.segment()).is_some_and(|s| s.syntax().text() == "Ok");
+        let fields: Vec<ast::Pat> = t.fields().collect();
+        is_ok && fields.len() == 1 && slice_names(&fields[0], out)
+    };
+    let n = up(m.syntax());
+    let parent = n.parent()?;
+    let mut names = Vec::new();
+    if let Some(l) = ast::LetExpr::cast(parent.clone()) {
+        return ok_names(&l.pat()?, &mut names).then_some(names);
+    }
+    if let Some(me) = ast::MatchExpr::cast(parent.clone()) {
+        for arm in me.match_arm_list()?.arms() {
+            let p = arm.pat()?;
+            let ok = match &p {
+                ast::Pat::TupleStructPat(_) => ok_names(&p, &mut names),
+                // (`_` binds no element.)
+                ast::Pat::WildcardPat(_) => true,
+                _ => false,
+            };
+            let err = matches!(&p, ast::Pat::TupleStructPat(t)
+                if t.path().and_then(|p| p.segment()).is_some_and(|s| s.syntax().text() == "Err"));
+            if !ok && !err {
+                return None;
+            }
+        }
+        return Some(names);
+    }
+    // `let [a, b] = v.get_disjoint_mut(..).unwrap();`
+    let u = ast::MethodCallExpr::cast(parent)?;
+    if !u.name_ref().is_some_and(|n| matches!(n.text(), "unwrap" | "expect")) {
+        return None;
+    }
+    let l = ast::LetStmt::cast(up(u.syntax()).parent()?)?;
+    slice_names(&l.pat()?, &mut names).then_some(names)
+}
+
 /// The unsigned kind of the same width.
 fn unsigned(k: IntKind) -> IntKind {
     match k {
@@ -390,6 +455,139 @@ impl Checker<'_> {
                     mutable: false,
                 }
             }
+            // `v.chunk_by(|a, b| ..)`: the runs whose neighbours the predicate joins.
+            (Ty::Vec(e), "chunk_by") => {
+                count(self, 1);
+                self.closure_arg(a0, vec![(*e).clone(), (*e).clone()], Ty::Bool);
+                Ty::Iter {
+                    elem: Box::new(Ty::Vec(e)),
+                    mutable: false,
+                }
+            }
+            (Ty::Vec(e), "rchunks" | "rchunks_exact") => {
+                count(self, 1);
+                if let Some(a) = a0 {
+                    self.check(a, &USIZE);
+                }
+                Ty::Iter {
+                    elem: Box::new(Ty::Vec(e)),
+                    mutable: false,
+                }
+            }
+            // `v.splitn(n, |x| ..)` / `rsplitn`: at most `n` runs.
+            (Ty::Vec(e), "splitn" | "rsplitn") => {
+                count(self, 2);
+                if let Some(a) = a0 {
+                    self.check(a, &USIZE);
+                }
+                self.closure_arg(a1, vec![(*e).clone()], Ty::Bool);
+                Ty::Iter {
+                    elem: Box::new(Ty::Vec(e)),
+                    mutable: false,
+                }
+            }
+            // `v.select_nth_unstable(i)`: (before, &mut v[i], after), sorted around `i`.
+            (Ty::Vec(e), "select_nth_unstable" | "select_nth_unstable_by" | "select_nth_unstable_by_key") => {
+                self.check_mutable(recv, Mutation::Borrow);
+                count(self, if method == "select_nth_unstable" { 1 } else { 2 });
+                if let Some(a) = a0 {
+                    self.check(a, &USIZE);
+                }
+                match method {
+                    "select_nth_unstable" => self.require_ord(m.syntax(), &e, "select_nth_unstable"),
+                    "select_nth_unstable_by" => {
+                        self.closure_arg(a1, vec![(*e).clone(), (*e).clone()], Ty::Ordering);
+                    }
+                    _ => {
+                        let k = self.fresh(VarKind::General);
+                        self.closure_arg(a1, vec![(*e).clone()], k.clone());
+                        self.require_ord(m.syntax(), &k, "select_nth_unstable_by_key");
+                    }
+                }
+                Ty::Tuple(vec![Ty::Vec(e.clone()), (*e).clone(), Ty::Vec(e)])
+            }
+            // `v.split_first_chunk::<N>()`: the first `N` and the rest (`last`: the rest first).
+            (
+                Ty::Vec(e),
+                "split_first_chunk" | "split_last_chunk" | "split_first_chunk_mut" | "split_last_chunk_mut"
+                | "as_chunks" | "as_rchunks" | "as_chunks_mut" | "as_rchunks_mut",
+            ) => {
+                if method.ends_with("_mut") {
+                    self.check_mutable(recv, Mutation::Borrow);
+                }
+                count(self, 0);
+                if m.generic_arg_list().is_none() {
+                    self.error(
+                        m.syntax(),
+                        format!("`{method}` needs its length written: `{method}::<N>()`"),
+                    );
+                }
+                let v = Ty::Vec(e.clone());
+                let vv = Ty::Vec(Box::new(v.clone()));
+                match method.trim_end_matches("_mut") {
+                    "split_first_chunk" | "split_last_chunk" => opt(Ty::Tuple(vec![v.clone(), v])),
+                    "as_chunks" => Ty::Tuple(vec![vv, v]),
+                    _ => Ty::Tuple(vec![v, vv]),
+                }
+            }
+            // `v.get_disjoint_mut([i, j])`: the elements themselves (JS objects), so writes stick.
+            (Ty::Vec(e), "get_disjoint_mut") => {
+                self.check_mutable(recv, Mutation::Borrow);
+                count(self, 1);
+                if let Some(a) = a0 {
+                    self.check(a, &Ty::Vec(Box::new(USIZE)));
+                }
+                // (Numbers, strings and bools: slots over the elements, which the names the
+                // array is destructured into read and write.)
+                let el = self.zonk(&e);
+                if self.prim(&el) {
+                    match disjoint_slot_names(m) {
+                        Some(names) => {
+                            let r = self.range(m.syntax());
+                            self.slot_calls.insert(r);
+                            for n in names {
+                                let r = self.range(n.syntax());
+                                self.slot_bindings.insert(r);
+                            }
+                        }
+                        None => self.error(
+                            m.syntax(),
+                            "`get_disjoint_mut` over numbers, strings or bools is only supported destructured into names here: `if let Ok([a, b]) = v.get_disjoint_mut([i, j])`, a `match` with `Ok([a, b])`, or `let [a, b] = v.get_disjoint_mut([i, j]).unwrap();`".to_string(),
+                        ),
+                    }
+                }
+                // (`[&mut T; N]`, its length that of the indices, so `let [a, b] = ..unwrap()` and
+                // `Ok([a, b])` arms cover it.)
+                let n = match a0.map(super::strip_parens) {
+                    Some(ast::Expr::ArrayExpr(arr)) if arr.semicolon_token().is_none() => Some(arr.exprs().count()),
+                    Some(a) => super::arrays::array_dims_in_file(&a, 0).first().copied(),
+                    None => None,
+                };
+                if let Some(n) = n {
+                    self.std_array_dims.insert(m.syntax().text_range(), vec![n]);
+                    // (And `v.get_disjoint_mut(..).unwrap()`, a `let` initializer.)
+                    if let Some(u) = m.syntax().parent().and_then(ast::MethodCallExpr::cast)
+                        && u.name_ref().is_some_and(|n| matches!(n.text(), "unwrap" | "expect"))
+                    {
+                        self.std_array_dims.insert(u.syntax().text_range(), vec![n]);
+                    }
+                }
+                Ty::Result(
+                    Box::new(Ty::Vec(e)),
+                    Box::new(Ty::Extern("GetDisjointMutError".into())),
+                )
+            }
+            // `v.extract_if(.., |x| ..)`: removes and yields the matches in the range, lazily.
+            (Ty::Vec(e), "extract_if") => {
+                self.check_mutable(recv, Mutation::Borrow);
+                count(self, 2);
+                self.range_bounds(a0);
+                self.closure_arg(a1, vec![(*e).clone()], Ty::Bool);
+                Ty::Iter {
+                    elem: e,
+                    mutable: false,
+                }
+            }
             (Ty::Vec(_), "try_reserve" | "try_reserve_exact") => {
                 self.check_mutable(recv, Mutation::Borrow);
                 count(self, 1);
@@ -550,7 +748,7 @@ impl Checker<'_> {
     }
 
     /// The bounds of a range argument (`1..3`, `..`) as `usize`s.
-    fn range_bounds(&mut self, a: Option<&ast::Expr>) {
+    pub(super) fn range_bounds(&mut self, a: Option<&ast::Expr>) {
         use ra_ap_syntax::ast::RangeItem;
         match a {
             Some(ast::Expr::RangeExpr(r)) => {
